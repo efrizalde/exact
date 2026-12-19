@@ -142,7 +142,11 @@ fn geometry_resource_tracks_adjustment_only_on_the_mounted_scroll() {
     let plan = compile(
         r#"
 type Insets = { top: number, right: number, bottom: number, left: number }
-type ScrollFact = { adjustedContentInset: Insets }
+type Rect = { x: number, y: number, width: number, height: number }
+type ScrollFact = { adjustedContentInset: Insets, frameLayoutGuide: Rect, contentLayoutGuide: Rect }
+type Guide = { contentLayoutGuide: Rect }
+type GuideBox = { scroll: Guide? }
+fn describe(r: Rect) -> string = `${r.x},${r.y},${r.width},${r.height}`
 type Box = { scroll: ScrollFact? }
 fn edges(b: Box) -> string = match b.scroll { case some(s) => `${s.adjustedContentInset.top} ${s.adjustedContentInset.right} ${s.adjustedContentInset.bottom} ${s.adjustedContentInset.left}`, case none => "absent" }
 component App
@@ -150,6 +154,7 @@ component App
   action toggle
     visible = !visible
   resource port = exactGeometry("port") as shape Box
+  resource guide = exactGeometry("port") as shape GuideBox
   resource child = exactGeometry("child") as shape Box
   view
     column
@@ -158,6 +163,8 @@ component App
           column id="child" testId="child" height=400
       text edges(port) testId="answer"
       text edges(child) testId="inside"
+      text (match port.scroll { case some(s) => describe(s.frameLayoutGuide), case none => "absent" }) testId="frame"
+      text (match guide.scroll { case some(s) => describe(s.contentLayoutGuide), case none => "absent" }) testId="extent"
       button "Toggle" press=toggle testId="toggle"
 "#,
     );
@@ -170,15 +177,22 @@ component App
     let revision = scene.header.revision;
     assert_eq!(node_text(&mut engine, &scene, "answer"), "absent");
     let mut cursor = 0;
-    let first = engine.next_scroll_geometry(&mut cursor).unwrap();
+    let (first, fields) = engine.next_scroll_geometry(&mut cursor).unwrap();
+    assert_eq!(fields, 31);
     assert_eq!((first.node, first.generation), (port.node, port.generation));
     assert!(engine.next_scroll_geometry(&mut cursor).is_none());
-    let edges = Some(SafeAreaInsets {
-        top: 58.5,
-        right: -3.,
-        bottom: 21.,
-        left: 4.25,
-    });
+    use exact_engine_api::{ScrollMeasurement, SegmentRect};
+    let measured = ScrollMeasurement {
+        frame: SegmentRect::new(-4.25, 8.5, 200., 120.),
+        content: SegmentRect::new(1., -2.5, 200., 400.5),
+        adjusted: SafeAreaInsets {
+            top: 58.5,
+            right: -3.,
+            bottom: 21.,
+            left: 4.25,
+        },
+    };
+    let edges = Some(measured);
     let stale = ContentOwnerId {
         generation: port.generation + 1,
         ..port
@@ -189,15 +203,50 @@ component App
             Verdict::Accepted
         );
     }
-    assert_eq!(
-        engine.update_scroll_geometry(revision, port, Some(insets(f32::NAN))),
-        Verdict::AppRefused
-    );
+    for invalid in [
+        ScrollMeasurement {
+            adjusted: insets(f32::NAN),
+            ..measured
+        },
+        ScrollMeasurement {
+            frame: SegmentRect::new(0., 0., -1., 0.),
+            ..measured
+        },
+        ScrollMeasurement {
+            content: SegmentRect::new(f32::INFINITY, 0., 0., 0.),
+            ..measured
+        },
+    ] {
+        assert_eq!(
+            engine.update_scroll_geometry(revision, port, Some(invalid)),
+            Verdict::AppRefused
+        );
+    }
     assert!(engine.take_revision().unwrap().is_none());
-    for (value, answer) in [
-        (edges, "58.5 -3 21 4.25"),
-        (None, "absent"),
-        (Some(insets(0.)), "0 0 0 0"),
+    let longer = ScrollMeasurement {
+        content: SegmentRect::new(1., -2.5, 200., 500.5),
+        ..measured
+    };
+    for (value, answer, frame, extent) in [
+        (
+            edges,
+            "58.5 -3 21 4.25",
+            "-4.25,8.5,200,120",
+            "1,-2.5,200,400.5",
+        ),
+        (
+            Some(longer),
+            "58.5 -3 21 4.25",
+            "-4.25,8.5,200,120",
+            "1,-2.5,200,500.5",
+        ),
+        (None, "absent", "absent", "absent"),
+        (
+            Some(ScrollMeasurement::default()),
+            "0 0 0 0",
+            "0,0,0,0",
+            "0,0,0,0",
+        ),
     ] {
         assert_eq!(
             engine.update_scroll_geometry(scene.header.revision, port, value),
@@ -207,8 +256,10 @@ component App
         assert_eq!(node_text(&mut engine, &scene, "answer"), answer);
         assert_eq!(
             engine.next_projected_scroll_geometry(&mut 0),
-            Some((port, value))
+            Some((port, 31, value))
         );
+        assert_eq!(node_text(&mut engine, &scene, "frame"), frame);
+        assert_eq!(node_text(&mut engine, &scene, "extent"), extent);
         assert_eq!(node_text(&mut engine, &scene, "inside"), "absent");
         let pass = engine.viewport_layout_pass();
         assert_eq!(
@@ -230,6 +281,51 @@ component App
             Verdict::Accepted
         );
     }
+}
+
+#[test]
+fn size_only_scroll_geometry_ignores_motion_and_unrequested_adjustment() {
+    use exact_engine_api::{ScrollMeasurement, SegmentRect};
+    let plan = compile(
+        r#"
+type Size = { width: number, height: number }
+type Guides = { frameLayoutGuide: Size, contentLayoutGuide: Size }
+type Box = { scroll: Guides? }
+component App
+  resource box = exactGeometry("port") as shape Box
+  view
+    column
+      scroll id="port" testId="port" height=100
+        column height=300
+      text (match box.scroll { case some(s) => `${s.frameLayoutGuide.height},${s.contentLayoutGuide.height}`, case none => "absent" }) testId="answer"
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(402., 874.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let (port, fields) = engine.next_scroll_geometry(&mut 0).unwrap();
+    assert_eq!(fields, 6);
+    let mut sample = ScrollMeasurement {
+        frame: SegmentRect::new(0., 0., 200., 100.),
+        content: SegmentRect::new(0., 0., 200., 324.25),
+        ..Default::default()
+    };
+    assert_eq!(
+        engine.update_scroll_geometry(scene.header.revision, port, Some(sample)),
+        Verdict::Accepted
+    );
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_text(&mut engine, &scene, "answer"), "100,324.25");
+    sample.frame.y = 70.;
+    sample.adjusted.top = 58.;
+    let pass = engine.viewport_layout_pass();
+    assert_eq!(
+        engine.update_scroll_geometry(scene.header.revision, port, Some(sample)),
+        Verdict::Idle
+    );
+    assert!(engine.take_revision().unwrap().is_none());
+    assert_eq!(engine.viewport_layout_pass(), pass);
 }
 
 #[test]

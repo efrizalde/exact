@@ -127,20 +127,32 @@ fn relative_module(
             "app.ts needs a relative named TypeScript import for {name:?}"
         ));
     }
-    let mut path = parent.join(name);
-    if path.extension().is_none() {
-        path.set_extension("ts");
+    let extension = Path::new(name).extension().and_then(|v| v.to_str());
+    let mut file = parent.join(name);
+    let index = if extension == Some("ts") {
+        None
+    } else {
+        let index = file.join("index.ts");
+        file.as_mut_os_string().push(".ts");
+        Some(index)
+    };
+    let mut invalid = false;
+    for candidate in std::iter::once(file).chain(index) {
+        let Ok(path) = resolve(&candidate) else {
+            continue;
+        };
+        if path.starts_with(root) && path.is_file() {
+            return Ok(path);
+        }
+        invalid = true;
     }
-    if path.extension().and_then(|v| v.to_str()) != Some("ts") {
-        return Err(format!("expected a .ts module for {name:?}"));
-    }
-    let path = resolve(&path).map_err(|_| format!("missing TypeScript module {name:?}"))?;
-    if !path.starts_with(root) || !path.is_file() {
-        return Err(format!(
-            "TypeScript module {name:?} must be a file inside the app directory"
-        ));
-    }
-    Ok(path)
+    Err(if invalid {
+        format!("TypeScript module {name:?} must be a file inside the app directory")
+    } else if matches!(extension, None | Some("ts")) {
+        format!("missing TypeScript module {name:?}")
+    } else {
+        format!("expected a .ts module for {name:?}")
+    })
 }
 
 /// Link native ESM imports by module index. Hashing the linked group allows

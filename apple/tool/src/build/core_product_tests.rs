@@ -1,5 +1,9 @@
 use super::*;
 
+#[path = "core_product_recipe_tests.rs"]
+mod recipes;
+use recipes::{recipe, recipe_with_options};
+
 #[test]
 fn seeded_manifest_id_survives_directory_changes_and_rejects_invalid_names() {
     let action = BuildAction::LinkSimulatorApp;

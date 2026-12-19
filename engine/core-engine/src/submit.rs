@@ -4,7 +4,7 @@ use super::*;
 use exact_plan::{BindingKind, NodesId};
 use exact_plan::{EventKind, Value};
 #[cfg(exact_native)]
-use exact_scene::{flag, Text};
+use exact_scene::{flag, NativeEvent, Text};
 #[cfg(exact_native)]
 use exact_schema::{NodeType, PropId};
 
@@ -29,6 +29,8 @@ pub enum ExternalHrefOutcome {
 }
 
 pub(super) struct Receiver {
+    #[cfg(exact_geometry_observers)]
+    pub readings: input::observations::Readings,
     pub(super) epoch: reply_authority::ReplyEpoch,
     pub captured: bool,
     #[cfg(exact_native)]
@@ -43,6 +45,8 @@ pub(super) struct Receiver {
 impl Receiver {
     pub fn new(epoch: reply_authority::ReplyEpoch) -> Self {
         Self {
+            #[cfg(exact_geometry_observers)]
+            readings: Default::default(),
             epoch,
             captured: false,
             #[cfg(exact_native)]
@@ -492,12 +496,28 @@ where
     }
 
     #[cfg(exact_native)]
-    pub(super) fn validate_scroll_action(
+    pub(super) fn native_receiver(&self, kind: NativeEvent) -> bool {
+        match kind {
+            NativeEvent::Key => self.view.key_receiver_installed,
+            NativeEvent::HoverEnter | NativeEvent::HoverLeave => self.view.sites.hover,
+            _ => true,
+        }
+    }
+
+    #[cfg(exact_native)]
+    pub(super) fn native_payload(
         &self,
-        target: Option<Target>,
+        kind: NativeEvent,
         request: u64,
         value: &str,
+        target: Option<Target>,
     ) -> Option<Verdict> {
+        if kind == NativeEvent::Key && value.len() > MAX_NATIVE_KEY_BYTES {
+            return Some(Verdict::AppRefused);
+        }
+        if !matches!(kind, NativeEvent::Refresh | NativeEvent::ScrollDragStart) {
+            return None;
+        }
         if request != 0 || !value.is_empty() {
             return Some(Verdict::AppRefused);
         }
@@ -519,7 +539,9 @@ where
         value: &str,
         writes: &mut Vec<Write>,
     ) -> Verdict {
-        if let Some(verdict) = self.validate_scroll_action(Some(target), request, value) {
+        if let Some(verdict) =
+            self.native_payload(NativeEvent::Refresh, request, value, Some(target))
+        {
             return verdict;
         }
         let Some(id) = self.live_native_slot(target, true) else {
@@ -572,33 +594,16 @@ where
                 request,
                 value,
             } => {
-                if *kind == exact_scene::NativeEvent::Key {
-                    if !self.view.key_receiver_installed {
-                        return Verdict::AppRefused;
-                    }
-                    if value.len() > MAX_NATIVE_KEY_BYTES {
-                        return Verdict::AppRefused;
-                    }
-                }
-                if matches!(
-                    kind,
-                    exact_scene::NativeEvent::HoverEnter | exact_scene::NativeEvent::HoverLeave
-                ) && !self.view.sites.hover
-                {
+                if !self.native_receiver(*kind) {
                     return Verdict::AppRefused;
                 }
-                if matches!(
-                    kind,
-                    exact_scene::NativeEvent::Refresh | exact_scene::NativeEvent::ScrollDragStart
-                ) {
-                    if let Some(verdict) =
-                        self.validate_scroll_action(Some(target), *request, value)
-                    {
-                        return verdict;
-                    }
-                    if *native_target != target {
-                        return Verdict::Dropped;
-                    }
+                if let Some(v) = self.native_payload(*kind, *request, value, Some(target)) {
+                    return v;
+                }
+                if matches!(kind, NativeEvent::Refresh | NativeEvent::ScrollDragStart)
+                    && *native_target != target
+                {
+                    return Verdict::Dropped;
                 }
             }
             _ => {}
@@ -637,19 +642,11 @@ where
             Event::Submit { .. } if !self.view.sites.submit => return Verdict::AppRefused,
             #[cfg(exact_native)]
             Event::Native {
-                kind: exact_scene::NativeEvent::Key,
-                ref value,
-                ..
-            } if value.len() > MAX_NATIVE_KEY_BYTES => {
-                return Verdict::AppRefused;
-            }
-            #[cfg(exact_native)]
-            Event::Native {
-                kind: exact_scene::NativeEvent::Refresh | exact_scene::NativeEvent::ScrollDragStart,
+                kind,
                 request,
                 ref value,
                 ..
-            } if self.validate_scroll_action(None, request, value).is_some() => {
+            } if self.native_payload(kind, request, value, None).is_some() => {
                 return Verdict::AppRefused;
             }
             Event::Observed { record, .. } => {
@@ -692,20 +689,16 @@ where
         }
         #[cfg(exact_native)]
         if !captured {
-            if matches!(event, Event::Submit { .. }) {
-                return Err(Verdict::AppRefused);
-            }
-            if let Event::Native {
-                target,
-                kind:
-                    kind @ (exact_scene::NativeEvent::Refresh
-                    | exact_scene::NativeEvent::ScrollDragStart),
-                ..
-            } = &event
-            {
-                if self.navigable(*target, *kind).is_none() {
-                    return Err(Verdict::Dropped);
+            match &event {
+                Event::Submit { .. } => return Err(Verdict::AppRefused),
+                Event::Native {
+                    target,
+                    kind: kind @ (NativeEvent::Refresh | NativeEvent::ScrollDragStart),
+                    ..
+                } => {
+                    self.navigable(*target, *kind).ok_or(Verdict::Dropped)?;
                 }
+                _ => {}
             }
         }
         let Event::Shown {
@@ -716,6 +709,8 @@ where
         else {
             return Ok(event);
         };
+        #[cfg(exact_native)]
+        let mut input = input;
         match *input {
             #[cfg(exact_native)]
             Event::Submit { target } if captured => {
@@ -734,43 +729,43 @@ where
                 .ok_or(Verdict::Dropped)?;
                 Ok(*input)
             }
+            // Origin posts directly. Both paths still validate the live site in observe.
+            #[cfg(all(exact_native, exact_geometry_observers))]
+            Event::Native {
+                target,
+                kind: exact_scene::NativeEvent::Resize | exact_scene::NativeEvent::Intersect,
+                ..
+            } => (revision == target.revision && generation == target.generation)
+                .then_some(*input)
+                .ok_or(Verdict::Dropped),
             #[cfg(exact_native)]
-            Event::Native { target, kind, .. } if captured => {
-                if kind == exact_scene::NativeEvent::IntrinsicSize {
-                    return (revision == target.revision && generation == target.generation)
-                        .then_some(*input)
-                        .ok_or(Verdict::Dropped);
-                }
-                if kind == exact_scene::NativeEvent::Key && !self.view.key_receiver_installed {
-                    return Err(Verdict::AppRefused);
-                }
-                if matches!(
-                    kind,
-                    exact_scene::NativeEvent::HoverEnter | exact_scene::NativeEvent::HoverLeave
-                ) && !self.view.sites.hover
-                {
+            Event::Native {
+                target,
+                ref mut kind,
+                ..
+            } if captured => {
+                if !self.native_receiver(*kind) {
                     return Err(Verdict::AppRefused);
                 }
                 if revision != target.revision || generation != target.generation {
                     return Err(Verdict::Dropped);
                 }
-                if self.navigable(target, kind).is_some() {
+                // Only handler events require an interactive target. Intrinsic size
+                // validates the displayed native view at delivery.
+                if *kind == NativeEvent::IntrinsicSize {
+                    return Ok(*input);
+                }
+                if self.navigable(target, *kind).is_some() {
                     return Ok(*input);
                 }
                 // A worker may have disabled a previewed target since release.
                 // Admit only its cleanup, even if it becomes enabled again.
-                let leave = exact_scene::NativeEvent::LocalLeave;
-                if kind == exact_scene::NativeEvent::LocalDropPreviewed
+                let leave = NativeEvent::LocalLeave;
+                if *kind == NativeEvent::LocalDropPreviewed
                     && self.navigable(target, leave).is_some()
                 {
-                    if let Event::Native { request, value, .. } = *input {
-                        return Ok(Event::Native {
-                            target,
-                            kind: leave,
-                            request,
-                            value,
-                        });
-                    }
+                    *kind = leave;
+                    return Ok(*input);
                 }
                 Err(Verdict::Dropped)
             }

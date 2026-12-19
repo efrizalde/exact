@@ -192,21 +192,23 @@ extension SessionView {
   }
 
   // Only inherited input and accessibility changed. Leave the content and frame alone.
-  private func applyInheritedState(_ id: UInt32, _ snapshot: Snapshot) -> Bool {
-    guard let view = views[id], !macHeaderCovered(snapshot, id) else { return false }
+  private func applyInheritedState(
+    _ id: UInt32, _ snapshot: Snapshot, inert: Bool, hidden: Bool
+  ) -> Bool {
+    guard let view = views[id] else { return true }
+    guard !macHeaderCovered(snapshot, id) else { return false }
     if let box = view as? SceneBoxView, !macTabContainer(snapshot, id),
       let node = snapshot.node(id)
     {
       // The default glass interaction follows the pressable owner's enabled state.
       if box.isPressable && macHasMaterial(snapshot, id) { return false }
-      let inert = snapshot.inert(id)
       box.isDisabled = inert || node.flags & SceneFlag.disabled != 0
-      box.syncAccessibilityState(
-        enabled: !box.isDisabled, hidden: inert || snapshot.hiddenByAuthor(id))
+      box.syncAccessibilityState(enabled: !box.isDisabled, hidden: hidden)
       return true
     }
-    guard let artwork = view as? MacAccessibilityLeaf else { return false }
-    artwork.axHidden = snapshot.isAccessibilityHidden(id)
+    if let text = view as? SceneTextView, MacParagraph.reader(text) != nil { return false }
+    guard let leaf = view as? MacAccessibilityLeaf else { return false }
+    leaf.axHidden = hidden
     return true
   }
 
@@ -484,13 +486,28 @@ extension SessionView {
       if inertRoots.isEmpty && accessibilityRoots.isEmpty {
         touched = set
       } else {
-        let inherited = snapshot.subtree(inertRoots + accessibilityRoots)
-        touched = set.union(inherited)
-        for id in inherited where !set.contains(id) {
-          if placementSet.contains(id) || !applyInheritedState(id, snapshot) {
+        let direct = !macosHasRouter && !macosHasNavChrome && !macosHasDialogs
+        let hasHidden = snapshot.hasHiddenRoots
+        var seen = Set<UInt32>()
+        var stack = (inertRoots + accessibilityRoots).map {
+          ($0, snapshot.inert($0), hasHidden && snapshot.hiddenByAuthor($0))
+        }
+        while let (id, upInert, upHidden) = stack.popLast() {
+          guard seen.insert(id).inserted else { continue }
+          let inert =
+            direct
+            ? (upInert || ((snapshot.node(id)?.flags ?? 0) & SceneFlag.authoredInert) != 0)
+            : snapshot.inert(id)
+          let hidden = upHidden || (hasHidden && snapshot.hiddenRoots.contains(id))
+          if !set.contains(id)
+            && (placementSet.contains(id)
+              || !applyInheritedState(id, snapshot, inert: inert, hidden: inert || hidden))
+          {
             set.insert(id)
           }
+          for child in snapshot.children(id) { stack.append((child, inert, hidden)) }
         }
+        touched = set.union(seen)
       }
       updates = Array(set)
       placementSet.formUnion(set)

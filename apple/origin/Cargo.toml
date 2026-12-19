@@ -37,4 +37,4 @@ contract = { path = "../../contract/cli" }
 tempfile = "3"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)', 'cfg(exact_host_appkit)', 'cfg(exact_canvas_images)', 'cfg(exact_vectors)', 'cfg(exact_typography)', 'cfg(exact_scene_admission)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)', 'cfg(exact_host_appkit)', 'cfg(exact_geometry_observers)', 'cfg(exact_canvas_images)', 'cfg(exact_vectors)', 'cfg(exact_typography)', 'cfg(exact_scene_admission)'] }

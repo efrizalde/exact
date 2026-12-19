@@ -223,6 +223,31 @@ An entry change reconfigures each root whose visibility changed even if its node
 
 Every structural bottleneck observed in exact2's AppKit host is prevented by design while respecting AppKit's actual view, layer, responder, scrolling, and accessibility contracts:
 
+**Geometry observers.** A compiled `resize` or `intersect` handler selects the scene fields,
+native input and AppKit observer together (LLP 1047.001). After acknowledgement, sample
+only mounted listener sites. Deliver the displayed content size. Compare the live size
+immediately before and after each callback to suppress only that callback's own resize.
+Report the initial intersection and crossings of the nearest scroll clip or viewport,
+including edge contact. Resolve all percentage margins against the unexpanded root
+width, following [Intersection Observer](https://www.w3.org/TR/intersection-observer/#intersectionobserver-root-intersection-rectangle).
+A window resize or page zoom can cross a target without a scene change. Sample the
+logical viewport when the frame or bounds size changes. A target with
+`display: none` is outside even when it has no view of its own and its parent is visible.
+An accessibility exclusion leaves visual intersection unchanged. A clip move visits
+only its registered targets, even inside a quiet scroll interval. Reuse and detach
+invalidate the old mount. Each session owns its readings and pending delivery. Origin
+and captured inputs check the displayed revision and generation against the live site.
+Report earlier worker input errors separately. Resample after worker backpressure
+even if another input failed. Report a failed callback once for that reading and
+continue with later listeners. Coalesce pending resizes. After sixteen readings, resume
+at the first unposted listener on the next main queue turn. Revisit a moving clip after
+the batch finishes. If the worker cannot accept a reading, retry after 8 ms or as soon
+as the next revision is acknowledged. Before capturing a window with mounted listeners,
+wait for both the main queue deliveries and the worker replies.
+`cargo test -p exact-macos --test geometry_observers` checks selection and native delivery.
+`cargo test -p exact-macos --test appkit_hardware geometry:: -- --ignored` checks a
+release window and a virtualized list on the worker.
+
 1. **Lazy `nextKeyView` Tab-loop rebuild (hooked at AppKit's actual traversal entry points):**
    - Set `window.autorecalculatesKeyViewLoop = false` and set `window.initialFirstResponder = sessionView` at attach time so AppKit never builds an implicit loop on first key.
    - Invalidate the cached order when controls move, appear, disappear or change focus eligibility. Compare focus and editing flags and crossings between empty and positive sizes on changed nodes. When an ancestor gains or loses `inert`, refresh its descendants even through layout-only groups. The scene publishes the flag on the ancestor and each native control holds its own enabled state. Text, colour and highlight edits alone keep the cached order.
@@ -2352,7 +2377,13 @@ including padding. Each scroll view retains at most 128 images. Images
 up to 64 KiB share a 2 MiB allowance. Recycling the scroll view releases
 the cache.
 
-A mounted list can extend well beyond the clip. During a live scroll,
+A mounted list can extend well beyond the clip. Defer drawing a new
+label bitmap outside the clip and its preparation margin. Keep the
+label’s layout and accessibility state current. When the clip moves
+or a row moves into view, request display for the returning labels.
+A window snapshot draws all deferred labels.
+
+During a live scroll,
 cache prepared labels on the same terms as visible ones so a reversal
 can reuse them. When the list is stationary, a label outside the clip
 can reuse any cached image and can add one up to 16 KiB, the average
@@ -2642,6 +2673,16 @@ Display intervals measure callback timing. A single automatic comparison
 does not establish physical input latency.
 
 ## 11. Drawing and ordering during live scrolling
+
+For wheel events without a gesture phase or momentum, the receiving
+scroll view stays live until 120 ms after the last event. A native
+gesture takes over settlement if it begins during that interval.
+The navigation check moves the clip eight times inside the quiet
+band and expects one final report.
+
+A native button keeps the cell’s drawing on its layer. Reuse the
+bitmap across scroll redraws while the caption, symbol, bezel,
+highlight, size, raster scale and appearance stay the same.
 
 In a painted row, layout requests another draw only when the bounds
 differ from the last draw. A solid fill can use the backing layer alone.

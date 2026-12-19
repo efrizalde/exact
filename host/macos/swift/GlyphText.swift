@@ -16,19 +16,6 @@ final class MacGlyphTextView: SceneIdentifiedView, MacAccessibilityLeaf {
   private var selectionAnchor: Int?
   var axHidden: Bool = false
 
-  override init(frame: NSRect) {
-    super.init(frame: frame)
-    translatesAutoresizingMaskIntoConstraints = false
-    wantsLayer = true
-    layerContentsRedrawPolicy = .onSetNeedsDisplay
-  }
-
-  required init?(coder: NSCoder) {
-    preconditionFailure("create MacGlyphTextView programmatically")
-  }
-
-  override var isFlipped: Bool { true }
-  override var isOpaque: Bool { false }
   /// Static text never enters the Tab key-view loop (`LLP 1252` D3.1).
   override var acceptsFirstResponder: Bool { false }
 

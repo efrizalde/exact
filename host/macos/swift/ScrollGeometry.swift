@@ -3,7 +3,16 @@
 @MainActor final class MacScrollGeometry {
   private enum Reading: Equatable {
     case detached
-    case mounted(SIMD4<Float>)
+    case mounted(SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
+
+    static func mounted(_ sample: ExactScrollMeasurement) -> Reading {
+      let e = sample.adjusted
+      let f = sample.frame
+      let c = sample.content
+      return .mounted(
+        SIMD4(e.top, e.right, e.bottom, e.left), SIMD4(f.x, f.y, f.width, f.height),
+        SIMD4(c.x, c.y, c.width, c.height))
+    }
   }
 
   private var pending = false
@@ -35,29 +44,45 @@
     refused = false
     var cursor = 0
     var id = ExactContentOwnerId()
-    var prior = ExactSafeAreaInsets()
+    var fields: UInt8 = 0
+    var prior = ExactScrollMeasurement()
     var changed = false
     while true {
-      let target = nextMacScrollGeometry(session, &cursor, &id, &prior)
+      let target = nextMacScrollGeometry(session, &cursor, &id, &fields, &prior)
       guard target != 0 else { break }
       guard let port = host.views[id.node] as? SceneScrollView,
         host.snapshot?.node(id.node)?.generation == id.generation
       else { continue }
       if macCoreOffMain && reported[id.node] == nil {
-        reported[id.node] =
-          target == 2
-          ? .mounted(SIMD4(prior.top, prior.right, prior.bottom, prior.left)) : .detached
+        reported[id.node] = target == 2 ? .mounted(prior) : .detached
       }
-      let e = port.contentView.contentInsets
-      let reading: Reading =
-        port.window == nil
-        ? .detached : .mounted(SIMD4(Float(e.top), Float(e.right), Float(e.bottom), Float(e.left)))
+      let reading: Reading
+      var sample = ExactScrollMeasurement()
+      if port.window != nil {
+        func rect(_ r: CGRect) -> ExactSegmentRect {
+          ExactSegmentRect(
+            x: Float(r.origin.x), y: Float(r.origin.y), width: Float(r.width),
+            height: Float(r.height))
+        }
+        if fields & 1 != 0 {
+          let e = port.contentView.contentInsets
+          sample.adjusted = ExactSafeAreaInsets(
+            top: Float(e.top), right: Float(e.right), bottom: Float(e.bottom), left: Float(e.left))
+        }
+        if fields & 2 != 0 {
+          sample.frame = rect(port.bounds)
+          if fields & 8 == 0 { sample.frame.x = 0 }
+          if fields & 16 == 0 { sample.frame.y = 0 }
+        }
+        if fields & 4 != 0 { sample.content = rect(port.documentView?.frame ?? .zero) }
+        reading = .mounted(sample)
+      } else {
+        reading = .detached
+      }
       guard reading != reported[id.node] else { continue }
       let status: Int32
       switch reading {
-      case .mounted(let edges):
-        var sample = ExactSafeAreaInsets(
-          top: edges.x, right: edges.y, bottom: edges.z, left: edges.w)
+      case .mounted:
         status = exact_session_update_scroll_geometry(session, current, id, &sample)
       case .detached:
         status = exact_session_update_scroll_geometry(session, current, id, nil)

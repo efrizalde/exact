@@ -234,20 +234,23 @@ fn collect_inner(
     let built_pos: FastMap<u32, usize> = if held_pos.is_some() {
         fast_map_with_capacity(0)
     } else {
-        let mut wanted: FastSet<u32> =
-            fast_set_with_capacity(removed.len() + candidate_parents.len() + rev.roles.len());
-        wanted.extend(removed.iter().copied());
-        wanted.extend(candidate_parents.iter().copied());
+        let mut extra_wanted: FastSet<u32> = fast_set_with_capacity(candidate_parents.len() + 8);
+        extra_wanted.extend(candidate_parents.iter().copied());
         // A node gaining a list item role can have moved here from another parent.
-        wanted.extend(rev.roles.iter().filter(|r| r.role == LISTITEM_ROLE).map(|r| r.node));
-        let mut map = fast_map_with_capacity(wanted.len());
+        for r in &rev.roles {
+            if r.role == LISTITEM_ROLE && !removed.contains(&r.node) {
+                extra_wanted.insert(r.node);
+            }
+        }
+        let mut map = fast_map_with_capacity(removed.len() + candidate_parents.len());
         for (idx, item) in held.items.iter().enumerate() {
             #[cfg(test)]
             if let Some(c) = held_visits {
                 c.set(c.get() + 1);
             }
-            if wanted.contains(&item.node.node) {
-                map.insert(item.node.node, idx);
+            let id = item.node.node;
+            if removed.contains(&id) || extra_wanted.contains(&id) {
+                map.insert(id, idx);
             }
         }
         map
@@ -272,6 +275,7 @@ fn collect_inner(
         rev_roles.insert(r.node, r.role);
     }
 
+    let track_used = candidate_parents.len() > 1;
     let mut replaces = Vec::new();
     let mut used_from: FastSet<u32> = fast_set_with_capacity(0);
     let mut used_node: FastSet<u32> = fast_set_with_capacity(0);
@@ -368,6 +372,8 @@ fn collect_inner(
 
         // Build preorder shapes into the flat arena for each eligible leaving and entering row.
         shape_arena.clear();
+        let est_nodes = leaving_roots.len().saturating_add(entering_roots.len()).saturating_mul(8);
+        shape_arena.reserve(est_nodes);
         let mut leaving: Vec<RowSlot> = Vec::with_capacity(leaving_roots.len());
         for root in leaving_roots {
             let Some(start) = lookup_held(root) else {
@@ -423,6 +429,7 @@ fn collect_inner(
                 }
             }
         }
+        replaces.reserve(leaving.len().min(entering.len()));
         let mut matched_count = 0usize;
         for ent in &mut entering {
             let ent_slice = &shape_arena[ent.shape.clone()];
@@ -444,8 +451,10 @@ fn collect_inner(
                         leaving[cur].matched = true;
                         ent.matched = true;
                         matched_count += 1;
-                        used_from.insert(leaving[cur].root);
-                        used_node.insert(ent.root);
+                        if track_used {
+                            used_from.insert(leaving[cur].root);
+                            used_node.insert(ent.root);
+                        }
                         replaces.push(Replace::new(ent.root, leaving[cur].root));
                         break;
                     }
@@ -821,35 +830,29 @@ fn leaf_run_edit_distance(a: &[ShapeNode], b: &[ShapeNode], max_edits: usize) ->
     }
 }
 
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0100_0000_01b3;
+const SHAPE_HASH_SEED: u64 = 0xcbf2_9ce4_8422_2325;
+const SHAPE_HASH_MUL: u64 = 0x517c_c1b7_2722_0a95;
 
 #[inline]
-fn fnv_u32(mut hash: u64, value: u32) -> u64 {
-    for byte in value.to_le_bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(FNV_PRIME);
-    }
-    hash
+fn mix_u64(hash: u64, word: u64) -> u64 {
+    (hash.rotate_left(5) ^ word).wrapping_mul(SHAPE_HASH_MUL)
 }
 
 fn hash_shape(shape: &[ShapeNode]) -> u64 {
-    let mut h = fnv_u32(FNV_OFFSET, shape.len() as u32);
+    let mut h = mix_u64(SHAPE_HASH_SEED, shape.len() as u64);
     for n in shape {
-        h = fnv_u32(h, n.kind);
-        h = fnv_u32(h, n.tier);
-        h = fnv_u32(h, n.shape_flags);
-        h = fnv_u32(h, n.children);
+        let w0 = u64::from(n.kind) | (u64::from(n.tier) << 32);
+        let w1 = u64::from(n.shape_flags) | (u64::from(n.children) << 32);
+        h = mix_u64(mix_u64(h, w0), w1);
     }
     h
 }
 
 fn hash_skeleton(skeleton: &[NonLeafKey]) -> u64 {
-    let mut h = fnv_u32(FNV_OFFSET, skeleton.len() as u32);
+    let mut h = mix_u64(SHAPE_HASH_SEED, skeleton.len() as u64);
     for &(k, t, f) in skeleton {
-        h = fnv_u32(h, k);
-        h = fnv_u32(h, t);
-        h = fnv_u32(h, f);
+        let w0 = u64::from(k) | (u64::from(t) << 32);
+        h = mix_u64(mix_u64(h, w0), u64::from(f));
     }
     h
 }

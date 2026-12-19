@@ -412,6 +412,52 @@ fn seeded_horizontal_ink_includes_advances_offsets_and_both_font_edges() {
 mod color;
 
 #[test]
+fn seeded_color_clip_requires_the_whole_glyph_outside_the_strip() {
+    use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+    let clip = D2D_RECT_F {
+        left: 0.125,
+        top: -0.875,
+        right: 1.125,
+        bottom: 0.125,
+    };
+    // At 16 pixels per em the glyph spans -14 to +2 from its baseline.
+    // Touching either two-pixel margin requires a draw.
+    let outside = |y| color::outside(clip, y, 22., 16.);
+    assert!(outside(-5.));
+    assert!(!outside(-4.));
+    assert!(!outside(38.));
+    assert!(outside(39.));
+    assert!(!color::outside(clip, 39., 22., 24.));
+    assert!(!color::outside(D2D_RECT_F::default(), 39., 22., 16.));
+    assert!(!color::outside(
+        D2D_RECT_F { right: 0., ..clip },
+        -5.,
+        22.,
+        16.
+    ));
+}
+
+#[test]
+fn seeded_color_reader_keeps_unbounded_glyphs_and_other_faces() -> windows_core::Result<()> {
+    use windows_core::Interface;
+
+    let picture = reference::layout(&[0xd83e, 0xdd8a])?;
+    let glyph = picture.glyphs[0].id;
+    let emoji = picture.face.cast()?;
+    let letter = reference::layout(&[65])?.face.cast()?;
+    assert_ne!(letter, emoji);
+    let batch = color::Batch::default();
+    let clipped = |face, y, glyphs: &[u16]| unsafe {
+        batch.clipped(face, y, 22., 16., glyphs).unwrap_or(false)
+    };
+    assert!(!clipped(&emoji, 17., &[glyph]));
+    // Glyph zero has no guaranteed color clip. A whole run depends on every glyph.
+    assert!(!clipped(&emoji, -50., &[glyph, 0]));
+    assert!(!clipped(&letter, -50., &[glyph]));
+    Ok(())
+}
+
+#[test]
 fn seeded_color_runs_join_only_at_the_same_pen() -> windows_core::Result<()> {
     use windows::Win32::Graphics::DirectWrite::*;
     use windows_numerics::Vector2;
