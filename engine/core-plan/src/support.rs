@@ -86,7 +86,7 @@ const HOST_TOOL: bool = !cfg!(any(
     target_os = "ios",
     target_os = "android",
     target_family = "wasm",
-    exact_host_appkit
+    all(exact_host_appkit, exact_core_product)
 ));
 pub(crate) const URL_ROWS: bool = HOST_TOOL || crate::ANDROID_URL_BRIDGE;
 pub(crate) const WAKE_ROWS: bool = HOST_TOOL || cfg!(exact_wakelock);

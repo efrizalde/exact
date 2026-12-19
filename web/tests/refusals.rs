@@ -111,11 +111,9 @@ fn seeded_split_carrier_without_its_parse_event_refuses_the_handoff() {
     let mut payloads = refusals::payloads(std::slice::from_ref(case));
     assert!(differences(&refusals::hostless(&payloads)).is_empty());
     let release = payloads[0]["release"].as_str().unwrap();
-    let anchor = "addEventListener('DOMContentLoaded',()=>import(";
+    let anchor = "addEventListener('DOMContentLoaded',";
     assert_eq!(release.matches(anchor).count(), 1);
-    payloads[0]["release"] = release
-        .replace(anchor, "addEventListener('load',()=>import(")
-        .into();
+    payloads[0]["release"] = release.replace(anchor, "addEventListener('load',").into();
     let record = refusals::hostless(&payloads);
     assert!(
         differences(&record).iter().any(|difference| {

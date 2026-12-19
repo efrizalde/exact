@@ -436,10 +436,11 @@ impl CoreEngine {
         test: bool,
     ) -> Result<Self, String> {
         use exact_core_plan::StyleColumn;
-        let hostless = test && exact_core_plan::lists::uses_window(&app.plan);
+        let plan = &app.plan;
+        let hostless = test && exact_core_plan::lists::uses_window(plan);
         let links = |column| {
             let mut links =
-                exact_core_link::development(&app.plan, column, accounts).with_wakelock(true);
+                exact_core_link::development(plan, column, accounts).with_wakelock(true);
             if let Some(regions) = &mut links.regions {
                 regions.hostless_lists = hostless;
             }
@@ -452,7 +453,7 @@ impl CoreEngine {
                 column,
             };
             if accounts || !matches!(column, StyleColumn::Web) {
-                return Self::selected(&app.plan, session, host, links);
+                return Self::selected(plan, session, host, links);
             }
             Self::product_with(app.plan.clone(), session, host, links, |plan, links| {
                 app.portable[usize::from(hostless)]
@@ -462,9 +463,8 @@ impl CoreEngine {
         };
         let portable = start(StyleColumn::Web, links(StyleColumn::Web));
         let mut engine = match (portable, test) {
-            #[cfg(not(exact_native))]
             (Err(_), true) => {
-                let writer = exact_core_link::app_clipboard_writer(&app.plan, &app.manifest)?;
+                let writer = exact_core_link::app_clipboard_writer(plan, &app.manifest)?;
                 let ios = Links {
                     native: Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST),
                     ..links(StyleColumn::Ios)
@@ -479,13 +479,14 @@ impl CoreEngine {
             if engine.admitted.used().contains_key("prop.autofocus") {
                 dev.autofocus = Some(Box::default());
             }
-            dev.scroll_requests = authored_scroll::bound(&app.plan).then(BTreeMap::new);
-            if app
-                .plan
-                .handlers
-                .iter()
-                .any(|h| h.event == EventKind::Resize)
+            dev.scroll_requests = authored_scroll::bound(plan).then(BTreeMap::new);
+            #[cfg(exact_native)]
             {
+                engine.select_declared_back_guards();
+                // The authored menu driver owns popovers, even without a UIKit presenter.
+                engine.view.sites.dialogs = false;
+            }
+            if plan.handlers.iter().any(|h| h.event == EventKind::Resize) {
                 dev.sizes = Some(Box::default());
             }
         }
@@ -626,14 +627,15 @@ where
         if listens(kind) {
             return kind;
         }
-        let authored = self.inspect.dev.as_ref().is_some_and(|dev| dev.authored);
+        let authored = self.authored_test();
         let root = self.view.sites.roots.first() == Some(&id);
         let control = self.view.sites.site(session.core(), id).map(|(k, _)| k);
         match (kind, control) {
             (Input, _) if authored && root && listens(Navigate) => Navigate,
             (Press, Some(Kind::Field)) if authored => Focus,
-            #[cfg(not(exact_native))]
-            (Press, Some(Kind::Checkbox | Kind::Switch)) => self.edit_kind(id).unwrap_or(kind),
+            (Press, Some(Kind::Checkbox | Kind::Switch)) if self.hostless_input() => {
+                self.edit_kind(id).unwrap_or(kind)
+            }
             _ => kind,
         }
     }
@@ -1181,6 +1183,10 @@ where
         let admitted = Admitted::<DATA, SELECT>::new(shared.clone(), self.links)?;
         let mut sites = publication::Sites::new(shared.clone(), admitted.used(), self.links)?;
         sites.back_guards = self.view.sites.back_guards;
+        #[cfg(exact_native)]
+        if self.authored_test() {
+            sites.dialogs = false;
+        }
         sites.drawn_bars = self.view.sites.drawn_bars;
         #[cfg(exact_canvas_images)]
         {

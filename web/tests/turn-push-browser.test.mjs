@@ -67,9 +67,9 @@ describe('routed push work', () => {
     temp = mkdtempSync(resolve(tmpdir(), 'retained-push-'));
     exact = process.env.EXACT_PUSH_PUBLISHER ?? tool(resolve(import.meta.dir, '../..'), 'exact', ['-p', 'exact-cli', '--bin', 'exact']);
     visible = variant('visible', source => {
-      const unkeyed = once(source, /^          column navigationKey=[^\n]+$/m, () => '          column');
+      const unkeyed = once(source, /^          column navigationKey=[^\n]+$/m, () => '          column:');
       const nested = once(unkeyed, /        for visit in tab\.stack[\s\S]*?(?=\ncomponent ListRow)/,
-        block => '        if size >= 8\n' + block.split('\n').map(line => line ? '  ' + line : line).join('\n'));
+        block => '        if size >= 8:\n' + block.split('\n').map(line => line ? '  ' + line : line).join('\n'));
       return once(once(nested, /for group in/, () => 'for group, index in'),
         /\$\{group\}\.\$\{item\}/, () => '${index + 1}.${item}');
     });
@@ -178,6 +178,15 @@ describe('routed push work', () => {
     }
   }, 60000);
 
+  // Each page has its own history and server. Let every probe clean up before reporting an error.
+  async function together(jobs) {
+    const outcomes = await Promise.allSettled(jobs.map(run => run()));
+    return outcomes.map(outcome => {
+      if (outcome.status === 'rejected') throw outcome.reason;
+      return outcome.value;
+    });
+  }
+
   async function deepPush(depth, publication) {
     const server = Bun.serve({hostname: '127.0.0.1', port: 0, fetch: () => new Response(publication.home,
       {headers: {'content-type': 'text/html'}})});
@@ -228,14 +237,14 @@ describe('routed push work', () => {
     const app = variant('retained-visits', source => {
       const action = [
         '  state sequence = 0',
-        '  action arrive',
+        '  action arrive:',
         '    let destination = sequence + 1',
         '    sequence = destination',
         '    nav = push(nav, path("detail", `${destination}`))',
       ].join('\n');
       const actions = once(source, /  action open/, match => action + '\n' + match);
       return once(actions, /    main navigationKey=[^\n]+/, match =>
-        match + '\n      button press=arrive testId="arrive"\n        text "Open next"');
+        match + '\n      button press=arrive testId="arrive":\n        text "Open next"');
     });
     // With the arriving pane and visibility changes fixed, each retained
     // visit adds at most one kept read, retirement check and DOM comparison.
@@ -255,17 +264,7 @@ describe('routed push work', () => {
         read => '(' + read + ',' + read + ')');
       jobs.push(() => deepPush(sizes.at(-1), {...dev, home}), () => deepPush(sizes.at(-1), {...dev, home: extra}));
     }
-    const results = [];
-    if (engine === 'webkit') {
-      // Each context has its own history window. The four large cases wait together.
-      const outcomes = await Promise.allSettled(jobs.map(run => run()));
-      for (const outcome of outcomes) {
-        if (outcome.status === 'rejected') throw outcome.reason;
-        results.push(outcome.value);
-      }
-    } else {
-      for (const run of jobs) results.push(await run());
-    }
+    const results = await together(jobs);
     const rows = results.slice(0, sizes.length);
     console.info('PUSH_VISITS=' + JSON.stringify(rows));
     expect(rows.map(over)).toEqual(rows.map(() => []));
@@ -309,44 +308,44 @@ describe('routed push work', () => {
   function turnFixture(layout) {
     return variant('pane-turns-' + layout, source => {
       source = once(source, /^  tab other "\/other"$/m, line =>
-        line + '\n    otherDetail "/other/:id"');
-      source = once(source, /^  action grow$/m, line => [
-        '  action swap',
+        line + ':\n    otherDetail "/other/:id"');
+      source = once(source, /^  action grow:$/m, line => [
+        '  action swap:',
         '    nav = replace(nav, "/detail/1")',
-        '  action refuse',
+        '  action refuse:',
         '    nav = replace(nav, "/detail/2")',
-        '  action pick(name: string)',
+        '  action pick(name: string):',
         '    nav = select(nav, name)',
-        '  action openOther(id: number)',
+        '  action openOther(id: number):',
         '    nav = push(nav, path("otherDetail", `${id}`))',
         line,
       ].join('\n'));
       source = once(source, /^    main navigationKey=[^\n]+$/m, line => [
         line,
-        '      button press=swap testId="replace"',
+        '      button press=swap testId="replace":',
         '        text "Replace"',
-        '      button press=refuse testId="refuse"',
+        '      button press=refuse testId="refuse":',
         '        text "Refuse"',
-        '      button press=pick("home") testId="select-home"',
+        '      button press=pick("home") testId="select-home":',
         '        text "Home"',
-        '      button press=pick("other") testId="select-other"',
+        '      button press=pick("other") testId="select-other":',
         '        text "Other"',
-        '      button press=openOther(0) testId="other-first"',
+        '      button press=openOther(0) testId="other-first":',
         '        text "Open other first"',
-        '      button press=openOther(1) testId="other-next"',
+        '      button press=openOther(1) testId="other-next":',
         '        text "Open other next"',
       ].join('\n'));
       source = once(source, /^( +)text visit\.params\.id$/m, (line, indent) =>
-        line + '\n' + indent + 'for rejected in range(visit.params.id == "2" ? -1 : 0) key=rejected\n'
+        line + '\n' + indent + 'for rejected in range(visit.params.id == "2" ? -1 : 0) key=rejected:\n'
           + indent + '  text rejected.toString()');
-      return once(source, /^( +)column(?: navigationKey=[^\n]+)?\n( +)if visit\.name == "home"$/m,
+      return once(source, /^( +)column(?: navigationKey=[^\n]+)?:\n( +)if visit\.name == "home":$/m,
         (_, indent, child) => indent + 'column '
           + (layout === 'covered' ? 'navigationKey=`${visit.id}` ' : '')
-          + 'testId=`pane-${visit.id}`\n'
+          + 'testId=`pane-${visit.id}`:\n'
           + child + 'text visit.name\n'
-          + child + 'if visit.name == "otherDetail"\n'
+          + child + 'if visit.name == "otherDetail":\n'
           + child + '  text visit.params.id\n'
-          + child + 'if visit.name == "home"');
+          + child + 'if visit.name == "home":');
     }, layout === 'covered' ? fixture : visible);
   }
 
@@ -637,6 +636,7 @@ theme
       const cold = await page.context().newPage();
       await cold.goto(new URL('/detail/0', url).href);
       expect(await cold.getByTestId('detail').innerText()).toBe(await detail.innerText());
+      await cold.close();
       await page.goBack();
       await page.waitForURL(url.href);
       expect(await covered(home)).toBe(false);
@@ -650,27 +650,37 @@ theme
     });
   }
 
-  async function cachedPaneWork(document, viewport) {
+  async function checkCachedPane(document, mode, viewport, inputs) {
+    if (mode === 'development') document.home = instrument(document.home);
+    const jobs = sizes.map(size => () => navigateCachedPane(document, viewport, size));
+    if (mode === 'development' && !process.env.EXACT_PUSH_CONTROL) {
+      const reread = once(document.home, /each\(items\[0\]\[1\],j\d+,j\d+,\[k,\[\],\]\)/,
+        match => match.replace('[k,[],]', '[k,items]'));
+      const home = once(document.home, inputs, match => match.replace('nav,', ''));
+      jobs.push(
+        () => navigateCachedPane({...document, home: reread}, viewport, sizes.at(-1)),
+        () => expect(navigateCachedPane({...document, home}, viewport)).rejects.toThrow('The cached Home pane remains interactive'),
+      );
+    }
+    const results = await together(jobs);
+    if (mode === 'release') return;
+    const rows = results.slice(0, sizes.length);
     // The wrappers add fixed cache and DOM visits. Covering the outgoing
     // pane still does no membership work for the retained list.
     const limits = {turns: 1, capture: 24, retire: 28, reads: 34, writes: 30, compares: 24, members: 0};
-    const rows = [];
-    for (const size of sizes) rows.push(await navigateCachedPane(document, viewport, size));
     console.info('PUSH_CACHE_COUNTS=' + JSON.stringify({viewport, rows}));
     expect(rows.map(row => row.turns)).toEqual(rows.map(() => 1));
     expect(rows.map(row => workFailures(row, limits))).toEqual(rows.map(() => []));
     const counts = rows.map(row => Object.keys(limits).map(key => row[key]));
     expect(counts).toEqual(counts.map(() => counts[0]));
     if (process.env.EXACT_PUSH_CONTROL) return;
-    const home = once(document.home, /each\(items\[0\]\[1\],j\d+,j\d+,\[k,\[\],\]\)/,
-      match => match.replace('[k,[],]', '[k,items]'));
-    const seed = await navigateCachedPane({...document, home}, viewport, sizes.at(-1));
+    const seed = results[sizes.length];
     console.info('PUSH_CACHE_SEED=' + JSON.stringify({viewport, seed}));
     expect(workFailures(seed, limits)).toEqual(['members']);
   }
 
-  test('a cached viewport list refreshes a contained pane on push and traversal', async () => {
-    const app = variant('viewport-visit', source => {
+  for (const mode of ['release', 'development']) test(`a cached viewport list refreshes a contained pane on push and traversal (${mode})`, async () => {
+    const app = variant('viewport-visit-app-' + mode, source => {
       const viewport = 'type Window = { width: number }\n\n' + once(source, /^component App:\n/m,
         match => match + '  resource viewport = exactViewport() as shape Window\n');
       const read = once(viewport, /^      for tab /m,
@@ -678,24 +688,12 @@ theme
       return once(read, /^          column navigationKey=[\s\S]*?(?=\ncomponent ListRow:)/m,
         block => '          for copy in [0] key=copy:\n' + block.replace(/^./gm, '  $&'));
     });
-    for (const mode of ['release', 'development']) {
-      const document = publish('viewport-visit', app, mode);
-      if (mode === 'development') {
-        document.home = instrument(document.home);
-        await cachedPaneWork(document, true);
-      } else {
-        for (const size of sizes) await navigateCachedPane(document, true, size);
-      }
-      if (mode === 'development' && !process.env.EXACT_PUSH_CONTROL) {
-        const home = once(document.home, /viewportList\(2,k,\[bindingVersions\[1\],nav,s0,items\]/,
-          match => match.replace('nav,', ''));
-        await expect(navigateCachedPane({...document, home}, true)).rejects.toThrow('The cached Home pane remains interactive');
-      }
-    }
+    await checkCachedPane(publish('viewport-visit', app, mode), mode, true,
+      /viewportList\(2,k,\[bindingVersions\[1\],nav,s0,items\]/);
   }, 60000);
 
-  test('a pinned tabpanel refreshes a contained pane on push and traversal', async () => {
-    const app = variant('pinned-panel', source => once(source,
+  for (const mode of ['release', 'development']) test(`a pinned tabpanel refreshes a contained pane on push and traversal (${mode})`, async () => {
+    const app = variant('pinned-panel-app-' + mode, source => once(source,
       /^          column navigationKey=[\s\S]*?(?=\ncomponent ListRow:)/m,
       block => `          row role="tablist":
             button role="tab" aria-controls="panel" press=grow:
@@ -711,27 +709,15 @@ theme
   space = 4px
     when density=roomy: 8px
 `);
-    for (const mode of ['release', 'development']) {
-      const document = publish('pinned-panel', app, mode);
-      if (mode === 'development') {
-        document.home = instrument(document.home);
-        await cachedPaneWork(document, false);
-      } else {
-        for (const size of sizes) await navigateCachedPane(document, false, size);
-      }
-      if (mode === 'development' && !process.env.EXACT_PUSH_CONTROL) {
-        const home = once(document.home, /kept\('o4',k,\[bindingVersions\[1\],nav,s0,items\]/,
-          match => match.replace('nav,', ''));
-        await expect(navigateCachedPane({...document, home})).rejects.toThrow('The cached Home pane remains interactive');
-      }
-    }
+    await checkCachedPane(publish('pinned-panel', app, mode), mode, false,
+      /kept\('o4',k,\[bindingVersions\[1\],nav,s0,items\]/);
   }, 60000);
 
   test('a conditional above the tab leaves the visible push work bounded', async () => {
     const app = variant('conditional-tabs', source => {
-      const unkeyed = once(source, /^          column navigationKey=[^\n]+$/m, () => '          column');
+      const unkeyed = once(source, /^          column navigationKey=[^\n]+$/m, () => '          column:');
       const wrapped = once(unkeyed, /^      for tab in nav\.tabs[\s\S]*?(?=\ncomponent ListRow)/m,
-        block => '      if size >= 8\n' + block.replace(/^./gm, '  $&'));
+        block => '      if size >= 8:\n' + block.replace(/^./gm, '  $&'));
       return once(once(wrapped, /for group in/, () => 'for group, index in'),
         /\$\{group\}\.\$\{item\}/, () => '${index + 1}.${item}');
     });
@@ -782,11 +768,11 @@ theme
   test('a press argument can be the only read of the tab', async () => {
     const app = variant('handler-tab-reader', source => {
       const action = once(source, /^  action grow/m, match =>
-        '  state chosen = "None"\n  action choose(name: string)\n    chosen = name\n' + match);
+        '  state chosen = "None"\n  action choose(name: string):\n    chosen = name\n' + match);
       const value = once(action, /^      for tab /m,
         match => '      text chosen testId="chosen"\n' + match);
       return once(value, /^              button press=grow/m,
-        match => '              button press=choose(tab.name) testId="choose"\n'
+        match => '              button press=choose(tab.name) testId="choose":\n'
           + '                text "Choose tab"\n' + match);
     });
     const chooses = document => opened(document, async (page, _url, errors) => {

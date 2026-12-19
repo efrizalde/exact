@@ -1077,10 +1077,9 @@ class ExactActivity : WakeActivity() {
                 canvasView.syncAccessibilityTrackingBeforeDelta()
                 if (::dialogHost.isInitialized) dialogHost.syncAccessibilityTrackingBeforeDelta()
                 val nvHost = if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost else null
-                var reveals: ByteBuffer? = null
-                var applied = try {
-                    reveals = scene.applyDelta(delta)
-                    true
+                var applied = true
+                val commands = try {
+                    scene.applyDelta(delta)
                 } catch (e: Throwable) {
                     android.util.Log.e("Exact", "scene applyDelta failed seq=$flightSeq rev=$rev gen=$gen whole=$whole", e)
                     if (::canvasView.isInitialized) canvasView.cancelPredictiveBackImmediate()
@@ -1095,14 +1094,15 @@ class ExactActivity : WakeActivity() {
                         throw e
                     }
                     consecutiveDecodeFailures++
-                    false
+                    applied = false
+                    null
                 }
                 if (applied && nvHost != null) {
                     val err = nvHost.publishNativeViewScene(
                         rev = rev,
                         whole = whole,
                         onCanvasUpdated = { canvasView.syncGesturesFromScene() },
-                        onSyncDialogs = { if (::dialogHost.isInitialized) dialogHost.sync(darkMode) },
+                        onSyncDialogs = { if (::dialogHost.isInitialized) dialogHost.sync(darkMode, if (FIELD_COMMANDS) commands else null) },
                     )
                     if (err != null) {
                         if (::canvasView.isInitialized) canvasView.cancelPredictiveBackImmediate()
@@ -1125,16 +1125,23 @@ class ExactActivity : WakeActivity() {
                         // Preserve exact plain-app publication order (images -> video -> gestures
                         // -> dialogs -> fields) when native views are compiled out.
                         canvasView.syncGesturesFromScene()
-                        if (::dialogHost.isInitialized) dialogHost.sync(darkMode)
+                        if (::dialogHost.isInitialized) dialogHost.sync(darkMode, if (FIELD_COMMANDS) commands else null)
                     }
                     if (scene.editableChanged || scene.editableIds.isNotEmpty()) {
                         syncNativeFields()
                     }
-                    if (LIST_REVEALS && reveals != null) {
-                        val canvas = if (::dialogHost.isInitialized && dialogHost.hasOpenDialog()) {
-                            dialogHost.topCanvas()
-                        } else canvasView
-                        canvas?.revealRows(reveals)
+                    if ((LIST_REVEALS || FIELD_COMMANDS) && commands != null) {
+                        // A sheet without a canvas yet drops its reveals rather than move the covered page.
+                        val sheet = ::dialogHost.isInitialized && dialogHost.hasOpenDialog()
+                        val canvas = if (sheet) dialogHost.topCanvas() else canvasView
+                        if (FIELD_COMMANDS) {
+                            commands.applyFieldCommands({ run, last -> canvas?.revealRows(run, last) }) { id ->
+                                val fields = if (sheet) dialogHost.topFields() else fieldHost
+                                fields?.applyFieldCommand(id)
+                            }
+                        } else {
+                            canvas?.revealRows(commands, true)
+                        }
                     }
                     if (!windowBgCleared && scene.roots.isNotEmpty()) {
                         windowBgCleared = true

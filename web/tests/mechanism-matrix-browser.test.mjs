@@ -21,21 +21,38 @@ test('every published mechanism pair boots in Chrome and retains both standalone
    return new Response(name==='index.html'?mutate(readFileSync(path,'utf8')):Bun.file(path),{headers:{'content-type':type}});
   }});
   browser=await cdpBrowser();
+  const {sessionId}=await browser.page();
+  const send=(m,p={})=>browser.cdp.send(m,p,sessionId);
+  const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value};
+  await send('Page.enable');await send('Runtime.enable');
+  // An outgoing page can save state during pagehide. Clear it before the new page runs.
+  await send('Page.addScriptToEvaluateOnNewDocument',{
+   source:"if(self===top&&location.protocol==='http:'){sessionStorage.clear();window.name=''}",
+  });
   async function read(row,seed=s=>s,event=null){
    site=resolve(temp,row.name);mutate=seed;
-   const {targetId,sessionId}=await browser.page(),errors=[];
+   const errors=[];
    const listener=m=>{if(m.sessionId===sessionId&&m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails)};browser.cdp.listeners.push(listener);
-   const send=(m,p={})=>browser.cdp.send(m,p,sessionId);
-   const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value};
    try{
-    await send('Page.enable');await send('Runtime.enable');await send('Page.navigate',{url:server.url.href});
-    await fixtureReady({evaluate},row.name,`document.readyState==='complete'`);
+    await send('Page.navigate',{url:server.url.href});
+    await fixtureReady({evaluate},row.name,`location.protocol==='http:'&&document.readyState==='complete'`);
     await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
     let historyBefore;
     if(event){historyBefore=await evaluate('navigation.entries().length');await evaluate(`globalThis.matrixTurns=0;const input=document.querySelector('input');input.value='Changed';input.dispatchEvent(${event==='keydown'||event==='keyup'?`new KeyboardEvent('${event}',{key:'Changed',bubbles:true})`:`new Event('${event}',{bubbles:true})`});`);await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');}
-    const observed=await evaluate(`Object.fromEntries(${JSON.stringify(row.ids.map(i=>receipt.mechanisms[i]))}.map(m=>{const n=document.querySelector('[data-testid="'+m.id+'"]');return [m.id,n?(m.read==='color'?getComputedStyle(n).color:n.textContent):null]}))`);
+    const observed=await evaluate(`Object.fromEntries(${JSON.stringify(row.ids.map(i=>receipt.mechanisms[i]))}.map(m=>{
+     const n=document.querySelector('[data-testid="'+m.id+'"]');
+     if(!n)return [m.id,null];
+     if(m.read==='link')return [m.id,n.textContent+' '+n.closest('a')?.getAttribute('href')];
+     return [m.id,m.read==='color'?getComputedStyle(n).color:n.textContent];
+    }))`);
     return {observed,errors,turns:event?await evaluate('matrixTurns'):null,history:event?await evaluate('navigation.entries().length'):null,historyBefore};
-   }finally{browser.cdp.listeners.splice(browser.cdp.listeners.indexOf(listener),1);await browser.cdp.send('Target.closeTarget',{targetId})}
+   }finally{
+    browser.cdp.listeners.splice(browser.cdp.listeners.indexOf(listener),1);
+    // Wait for the blank document to commit before dropping the old history.
+    await send('Page.navigate',{url:'about:blank'});
+    await fixtureReady({evaluate},row.name,"location.href==='about:blank'");
+    await send('Page.resetNavigationHistory');
+   }
   }
   for(const row of receipt.cases){
    if(!row.accepted){if(row.unsupported)unsupported++;else failures.push(`${row.name}: publication refused: ${JSON.stringify(row.findings)}`);continue;}

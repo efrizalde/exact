@@ -2,6 +2,16 @@ use super::*;
 use exact_core_plan::StyleColumn;
 use exact_engine_api::Event;
 
+fn text_engine(plan: &Plan, viewport: Viewport, column: StyleColumn) -> CoreEngine {
+    let mut inputs = host(viewport);
+    inputs.column = column;
+    if column == StyleColumn::Ios {
+        grouped::uikit(plan, inputs)
+    } else {
+        CoreEngine::new(plan, 1, inputs).unwrap()
+    }
+}
+
 #[test]
 fn accessibility_text_size_follows_the_ios_host_at_boot_and_on_both_resize_paths() {
     let plan = compile(
@@ -19,9 +29,7 @@ component App:
     for column in [StyleColumn::Ios, StyleColumn::Web] {
         let mut sample = sample_at(390., 844.);
         sample.font = 28.;
-        let mut inputs = host(sample.viewport());
-        inputs.column = column;
-        let mut engine = CoreEngine::new(&plan, 1, inputs).unwrap();
+        let mut engine = text_engine(&plan, sample.viewport(), column);
         engine.open("/").unwrap();
         let mut scene = Snapshot::default();
         let large = if column == StyleColumn::Ios {
@@ -71,9 +79,7 @@ component App:
 "#,
     );
     let mut sample = sample_at(390., 844.);
-    let mut inputs = host(sample.viewport());
-    inputs.column = StyleColumn::Ios;
-    let mut engine = CoreEngine::new(&plan, 1, inputs).unwrap();
+    let mut engine = grouped::uikit(&plan, host(sample.viewport()));
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
     sync_snapshot(&mut engine, &mut scene);
@@ -122,9 +128,7 @@ fn plain_dialog_header_centres_its_heading_and_grows_with_text() {
             )
         };
         let plan = compile(&source);
-        let mut inputs = host(sample_at(320., 568.).viewport());
-        inputs.column = StyleColumn::Ios;
-        let mut engine = CoreEngine::new(&plan, 1, inputs).unwrap();
+        let mut engine = grouped::uikit(&plan, host(sample_at(320., 568.).viewport()));
         engine.open("/").unwrap();
         let mut scene = Snapshot::default();
         for (width, font) in [(320., 16.), (320., 53.), (280., 40.), (390., 17.)] {
@@ -186,9 +190,7 @@ component App:
 "#,
     );
     for column in [StyleColumn::Ios, StyleColumn::Web] {
-        let mut inputs = host(sample_at(320., 568.).viewport());
-        inputs.column = column;
-        let mut engine = CoreEngine::new(&plan, 1, inputs).unwrap();
+        let mut engine = text_engine(&plan, sample_at(320., 568.).viewport(), column);
         engine.open("/").unwrap();
         let mut scene = Snapshot::default();
         for step in 0..3 {

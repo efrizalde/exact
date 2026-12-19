@@ -506,7 +506,33 @@ fn android_real_ime_composition_and_seeded_regressions() {
         ),
     )
     .expect("write app.json");
-    fs::write(app_dir.join("app.contract"), IME_PROBE_APP).expect("write app.contract");
+    // Only the APK selects the field command reader. The wire probes also run without it.
+    let app = IME_PROBE_APP
+        .replace(
+            "  action toggle:",
+            r#"  action mountBlur:
+    shown = true
+    blur()
+  action openEditor:
+    showModal("editor")
+    focus("query")
+  action dismissKeyboard:
+    blur()
+  action done:
+    close("editor")
+    focus("compose")
+  action toggle:"#,
+        )
+        .replace("input value=draft", "input id=\"compose\" value=draft")
+        + r#"      button "Mount and blur" press=mountBlur testId="mount-blur"
+      button "Open editor" press=openEditor testId="open-editor"
+      dialog id="editor" closedby="any" width=320 height=200:
+        column:
+          input id="query" aria-label="Query" testId="query" height=48
+          button "Hide keyboard" press=dismissKeyboard testId="hide-keyboard"
+          button "Done" press=done testId="done"
+"#;
+    fs::write(app_dir.join("app.contract"), app).expect("write app.contract");
 
     let apk = stage.path().join("ime-probe-app.apk");
     let build_out = Command::new(root.join("android/hybrid/build.sh"))
@@ -555,9 +581,24 @@ fn android_real_ime_composition_and_seeded_regressions() {
         panic!("timed out waiting for initial IME probe tree on {serial}: {last:#?}")
     });
 
-    let mut hidden = initial;
+    let (x, y) = find_by_id(&initial, "mount-blur").unwrap().center();
+    tap(&serial, x, y);
+    let blurred = wait_for_tree(&serial, Duration::from_secs(10), |nodes| {
+        find_by_id(nodes, "search").is_some()
+    })
+    .expect("Search should mount in the turn that blurs the surface");
+    assert!(
+        !find_by_id(&blurred, "search").unwrap().focused,
+        "queued autofocus overrode blur on the new editor"
+    );
+    let (x, y) = find_by_id(&blurred, "toggle").unwrap().center();
+    tap(&serial, x, y);
+    let mut tree = wait_for_tree(&serial, Duration::from_secs(10), |nodes| {
+        find_by_id(nodes, "search").is_none() && find_by_id(nodes, "ime-field").is_some()
+    })
+    .expect("the blurred Search should unmount");
     for expected in ["7", "77"] {
-        let (x, y) = find_by_id(&hidden, "toggle").unwrap().center();
+        let (x, y) = find_by_id(&tree, "toggle").unwrap().center();
         tap(&serial, x, y);
         wait_for_tree(&serial, Duration::from_secs(10), |nodes| {
             find_by_id(nodes, "search").is_some_and(|n| n.focused)
@@ -574,13 +615,36 @@ fn android_real_ime_composition_and_seeded_regressions() {
         .expect("the newly mounted Search field should receive typing");
         let (x, y) = find_by_id(&shown, "toggle").unwrap().center();
         tap(&serial, x, y);
-        hidden = wait_for_tree(&serial, Duration::from_secs(10), |nodes| {
+        tree = wait_for_tree(&serial, Duration::from_secs(10), |nodes| {
             find_by_id(nodes, "search").is_none() && find_by_id(nodes, "ime-field").is_some()
         })
         .expect("Search should unmount");
     }
 
-    let field = find_by_id(&hidden, "ime-field").expect("ime-field EditText");
+    // A command may arrive before the opening or uncovered window has input focus.
+    for (button, editor, focused) in [
+        ("open-editor", "query", true),
+        ("hide-keyboard", "query", false),
+        ("done", "ime-field", true),
+    ] {
+        let (x, y) = find_by_id(&tree, button)
+            .expect("missing dialog action")
+            .center();
+        tap(&serial, x, y);
+        tree = wait_for_tree(&serial, Duration::from_secs(10), |nodes| {
+            find_by_id(nodes, editor).is_some_and(|n| n.focused == focused)
+                && adb(&serial, &["shell", "dumpsys", "input_method"])
+                    .1
+                    .contains(if focused {
+                        "mInputShown=true"
+                    } else {
+                        "mInputShown=false"
+                    })
+        })
+        .unwrap_or_else(|last| panic!("focus and keyboard after {button}: {last:#?}"));
+    }
+
+    let field = find_by_id(&tree, "ime-field").expect("ime-field EditText");
     assert_eq!(
         field.class, "android.widget.EditText",
         "native editable input must mount a real android.widget.EditText"

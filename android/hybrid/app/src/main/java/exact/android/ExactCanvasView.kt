@@ -507,7 +507,7 @@ class ExactCanvasView(
         pendingScrolls = scene.queueScrollWrites(pendingScrolls, renderRootOverride)
     }
 
-    internal fun revealRows(buf: java.nio.ByteBuffer) {
+    internal fun revealRows(buf: java.nio.ByteBuffer, finalBatch: Boolean) {
         if (LIST_REVEALS) {
             val busy = dragging || gestures.isReorderAutoScrolling()
             val drag = if (busy) activeScrollId else 0
@@ -518,7 +518,7 @@ class ExactCanvasView(
                 // Stopping a swipe flushes its last offset. A reveal has already replaced it.
                 if (node.id == deferredScrollNodeId) deferredScrollNodeId = 0
                 stopFling(activeScrollId != node.id)
-                if (landing == null || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                if (landing == null || !finalBatch || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
                     applyScrollStep(node, ScrollStepResult(x, y))
                 } else {
                     pendingScrolls!!.remove(node.id)

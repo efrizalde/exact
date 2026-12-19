@@ -996,7 +996,6 @@ fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
     let field = read("swift/Field.swift");
     let session = read("swift/SessionView.swift");
     let links = read("src/links.rs");
-    let links_opt = read("src/links_optional.rs");
 
     // 1. `O(changed)` incremental apply: no `snapshot.all.filter`, no unconditional `for id in snapshot.all` placement.
     assert!(!applier.contains("snapshot.all.filter { set.contains($0) }"));
@@ -1019,10 +1018,11 @@ fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
     assert!(session.contains("\"last_apply_reorder_parents\": lastApplyReorderParentCount"));
 
     // 2. Focus follows scene ancestry. Layout-only listeners participate in document order.
+    let keys = read("src/links_optional.rs");
     let tier_skip = applier.find("if tier == .nothing").unwrap();
     assert!(applier.find("syncMacKeyListeners(").unwrap() < tier_skip);
-    assert!(links_opt.contains("for row in revision.nodes where row.flags & SceneFlag.fieldKey"));
-    assert!(links_opt.contains("host.keyListeners.update("));
+    assert!(keys.contains("for row in revision.nodes where row.flags & SceneFlag.fieldKey"));
+    assert!(keys.contains("host.keyListeners.update("));
     assert!(input.contains("for id in keyListeners.order {"));
     assert!(input.contains("current = UInt32(exactly: snapshot.parent(id))"));
     assert!(!input.contains("snapshot.all"));
@@ -1040,14 +1040,14 @@ fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
 
     // 5. Multi-window `MacMainMenuController` & `MacProjectedMenuItem` ownership (`LLP 1253.001` D2).
     let menus = read("swift/Menus.swift");
-    let chrome = read("swift/Chrome.swift");
+    let links_opt = read("src/links_optional.rs");
     assert!(menus.contains("struct MacProjectedMenuItem: Equatable"));
     assert!(menus.contains("final class MacMainMenuController"));
     assert!(menus.contains("func setProjectedMenuItems(_ items: [MacProjectedMenuItem])"));
     assert!(input.contains("activateAppWindowMenus(sessionView)"));
-    assert!(chrome.contains("deactivateAppWindowMenus(sv)"));
+    assert!(menus.contains("NSWindow.willCloseNotification"));
     assert!(links_opt.contains("func activateAppWindowMenus(_ host: SessionView)"));
-    assert!(links_opt.contains("func deactivateAppWindowMenus(_ host: SessionView)"));
+    assert!(menus.contains("NSApplication.willResignActiveNotification"));
 
     // 6. WebView package AppKit slice, async policy decider, and isolated WKContentWorld height (`LLP 1253.002`).
     let webview = manifest_dir.join("../../modules/packages/webview/swift");
