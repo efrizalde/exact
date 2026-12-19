@@ -249,7 +249,7 @@ fn intersect_help_and_paging_guide_match_native_admission() {
     let guide = entries[2]["recipe"]["text"].as_str().unwrap();
     for help in [note, guide] {
         for term in [
-            "Only the web delivers `intersect`",
+            "The web and macOS deliver `intersect`",
             "iOS",
             "`reachend=`",
             "`list virtualized=true`",
@@ -270,7 +270,7 @@ fn intersect_help_and_paging_guide_match_native_admission() {
             .unwrap();
         assert_eq!(
             admission.missing.get("handlers.event.intersect"),
-            Some(&1),
+            (host != AdmissionHost::AppKit).then_some(&1),
             "{name}"
         );
     }

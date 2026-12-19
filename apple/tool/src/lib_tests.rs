@@ -268,6 +268,35 @@ fn build_request_checks_the_plan_before_prebuilding() {
         "UIKit cannot present corner_shape on plan node 0; remove those styles or add their scene and applier translation"
     );
 
+    let details = r#"component App:
+  state expanded = false
+  action show:
+    expanded = true
+  view:
+    column:
+      button "Show details" press=show
+      if expanded:
+        p testId="details":
+          text "Details"
+"#;
+    fs::write(&unsupported, details).unwrap();
+    let refused = build_request_from(&request, &unsupported, prebuild_probe);
+    let [paragraph] = refused.findings.as_slice() else {
+        panic!("{:?}", refused.findings);
+    };
+    assert_eq!(
+        paragraph.actual.as_deref(),
+        Some("host.ios.unpresented-role.paragraph"),
+        "{paragraph:?}"
+    );
+    let site = paragraph.range.as_ref().unwrap();
+    assert_eq!((site.line, site.column), (9, 9));
+    assert_eq!(&details[site.start..site.end], "p");
+    assert!(paragraph.expected.as_deref().unwrap().contains("`text`"));
+    fs::write(&unsupported, details.replace("p testId", "text testId")).unwrap();
+    let repaired = build_request_from(&request, &unsupported, prebuild_probe);
+    assert_eq!(repaired.findings[0].message, PREBUILD);
+
     let frame = r#"component App:
   view:
     iframe "data:text/html,Hello" sandbox=""
@@ -285,10 +314,7 @@ fn build_request_checks_the_plan_before_prebuilding() {
     assert_eq!(resident.to_string(), issue.message);
     let refused = build_request_from(&request, &unsupported, prebuild_probe);
     assert_eq!(refused.findings[0].id, "apple.check-failed");
-    assert_eq!(
-        refused.findings[0].message,
-        issue.message.trim_end_matches('.')
-    );
+    assert_eq!(refused.findings[0].message, issue.message);
 
     let menu = r#"component App:
   state picked = false

@@ -603,13 +603,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let missing = ActionError::Event(EventError::UnknownTarget(target));
         self.sampled(now, missing, |s| {
             let (action, mut args, context) = s.invocation(target, kind, None)?;
-            let pointer = matches!(
-                kind,
-                EventKind::Pointerdown | EventKind::Pointermove | EventKind::Pointerup
-            );
-            if !pointer || args.len() < s.plan.action(action).params.len as usize {
-                args.extend_from_slice(extra_args);
-            }
+            let remaining = (s.plan.action(action).params.len as usize).saturating_sub(args.len());
+            args.extend_from_slice(selection::event_args(kind, extra_args, remaining));
             s.invoke(action, &args, context, |_, _| Ok(()))
         })
     }

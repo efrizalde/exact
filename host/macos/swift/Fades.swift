@@ -58,9 +58,7 @@
         states.removeValue(forKey: id)?.clear()
         continue
       }
-      let wire = stringBytes {
-        exact_snapshot_side_text(snapshot.raw, SceneTable.keyframeanim.rawValue, UInt64(id), $0)
-      }
+      let wire = snapshot.sideText(id, .keyframeanim)
       let r: ExactSceneTransform = snapshot.row(id, .transform) ?? .init()
       let (w, h) = (Float(view.bounds.width) / 100, Float(view.bounds.height) / 100)
       let basis = Basis(
@@ -191,11 +189,8 @@
     guard visible, let parent = source.superlayer, !bounds.isEmpty else { return }
     let factor = min(scale, 2048 / max(bounds.width, bounds.height))
     guard
-      let context = CGContext(
-        data: nil, width: Int(ceil(bounds.width * factor)),
-        height: Int(ceil(bounds.height * factor)),
-        bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+      let context = macBitmapContext(
+        Int(ceil(bounds.width * factor)), Int(ceil(bounds.height * factor)))
     else { return }
     let ghost = CALayer()
     ghost.name = "exact.exit"
