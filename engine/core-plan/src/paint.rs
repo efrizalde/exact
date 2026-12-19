@@ -210,7 +210,7 @@ impl PaintInputs<'_> {
 struct Basis<'a> {
     core: &'a CoreSession,
     size: [f32; 2],
-    row: &'a exact_core::scene_delta::TextNode,
+    row: &'a TextNode,
 }
 type Apply = fn(&mut PaintInputs, [u32; 2], [u32; 2], Basis);
 
@@ -266,21 +266,21 @@ macro_rules! corner {
     };
 }
 
-macro_rules! vector_color {
-    ($name:ident, $field:ident) => {
-        pub fn $name(color: VectorColor) -> Self {
+macro_rules! paint_color {
+    ($name:ident, $field:ident, $color:ident $(, $none:ident)?) => {
+        pub fn $name(color: $color) -> Self {
             let (value, apply): (PaintValue, Apply) = match color {
-                VectorColor::None => (PaintValue::None, |p, _, _, _| {
-                    p.$name = Some(VectorColor::None)
+                $($color::$none => (PaintValue::None, |p, _, _, _| {
+                    p.$name = Some($color::$none)
+                }),)?
+                $color::Current => (PaintValue::Current, |p, _, _, _| {
+                    p.$name = Some($color::Current)
                 }),
-                VectorColor::Current => (PaintValue::Current, |p, _, _, _| {
-                    p.$name = Some(VectorColor::Current)
+                $color::Pair(pair) => (PaintValue::Pair(pair), |p, pair, _, _| {
+                    p.$name = Some($color::Pair(pair))
                 }),
-                VectorColor::Pair(pair) => (PaintValue::Pair(pair), |p, pair, _, _| {
-                    p.$name = Some(VectorColor::Pair(pair))
-                }),
-                VectorColor::Role(role) => (PaintValue::Role(role), |p, v, _, _| {
-                    p.$name = Some(VectorColor::Role(v[0] as u8))
+                $color::Role(role) => (PaintValue::Role(role), |p, v, _, _| {
+                    p.$name = Some($color::Role(v[0] as u8))
                 }),
             };
             Self::new(PaintField::$field, value, apply)
@@ -341,8 +341,9 @@ impl PaintOp {
     pair!(press_background_color, PressBackgroundColor, Some);
     pair!(translate, Translate, optional_pair);
     pair!(translate_percent, TranslatePercent, optional_pair);
-    vector_color!(fill, Fill);
-    vector_color!(stroke, Stroke);
+    paint_color!(fill, Fill, VectorColor, None);
+    paint_color!(stroke, Stroke, VectorColor, None);
+    paint_color!(tint, Tint, Tint);
 
     pub fn border(side: u8, pair: [u32; 2]) -> Self {
         Self::new(
@@ -365,20 +366,6 @@ impl PaintOp {
         Self::new(field, PaintValue::Role(role), |out, d, [s, _], _| {
             out.roles[s as usize] = d[0] as u8
         })
-    }
-    pub fn tint(tint: Tint) -> Self {
-        let (value, apply): (PaintValue, Apply) = match tint {
-            Tint::Current => (PaintValue::Current, |p, _, _, _| {
-                p.tint = Some(Tint::Current)
-            }),
-            Tint::Pair(pair) => (PaintValue::Pair(pair), |p, v, _, _| {
-                p.tint = Some(Tint::Pair(v))
-            }),
-            Tint::Role(r) => (PaintValue::Role(r), |p, v, _, _| {
-                p.tint = Some(Tint::Role(v[0] as u8))
-            }),
-        };
-        Self::new(PaintField::Tint, value, apply)
     }
     corner!(points, Points, |out, [n, _], [i, _], _| {
         out.corners[i as usize] = [f32::from_bits(n); 2];
@@ -678,14 +665,7 @@ pub struct PaintRows {
     dynamic_ops: OpSlab,
     cache: RefCell<PaintCache>,
     prepare_node: fn(&PaintRows, &Plan, &mut PaintCache, u32) -> u64,
-    read: for<'a> fn(
-        &'a PaintRows,
-        &Plan,
-        u32,
-        &TextNode,
-        [f32; 2],
-        &CoreSession,
-    ) -> Option<PaintInputs<'a>>,
+    read: for<'a> fn(&'a PaintRows, &Plan, u32, Basis) -> Option<PaintInputs<'a>>,
 }
 impl PaintRows {
     fn ensure(&self, plan: &Plan, declaration: u32) -> u64 {
@@ -724,14 +704,11 @@ impl PaintRows {
         }
         let tag = self.ensure(plan, id);
         let cache = self.cache.borrow();
-        let reads = |op: &Op| matches!(op, Op::RootScalar(_));
+        let reads = |i| matches!(self.ops.get(i), Some(Op::RootScalar(_)));
         cache.slice(tag).is_some_and(|sources| {
             sources.iter().any(|source| match *source {
-                Source::Fixed(i) => self.ops.get(i).is_some_and(reads),
-                Source::Choice(_, at) => cache.choices[at as usize]
-                    .ops
-                    .clone()
-                    .any(|i| self.ops.get(i).is_some_and(reads)),
+                Source::Fixed(i) => reads(i),
+                Source::Choice(_, at) => cache.choices[at as usize].ops.clone().any(reads),
                 Source::Dynamic(ordinal) => is_corner_style(ordinal),
                 Source::Translate(..) => false,
             })
@@ -782,10 +759,7 @@ impl PaintRows {
                 Literal::Bool(_) => None,
             };
         }
-        let binding = cache
-            .dynamic_bindings
-            .get(&(declaration, ordinal))
-            .copied()?;
+        let binding = *cache.dynamic_bindings.get(&(declaration, ordinal))?;
         drop(cache);
         let val = match value {
             Literal::Number(n) => Value::Number(n),
@@ -795,12 +769,7 @@ impl PaintRows {
         self.intern_binding(plan, &binding, &val)
     }
 
-    pub(crate) fn intern_binding(
-        &self,
-        plan: &Plan,
-        binding: &BindingsRow,
-        value: &Value,
-    ) -> Option<u32> {
+    fn intern_binding(&self, plan: &Plan, binding: &BindingsRow, value: &Value) -> Option<u32> {
         if !self.dynamic {
             return None;
         }
@@ -839,14 +808,9 @@ impl PaintRows {
     ) -> Result<(), CoreFault> {
         if let Some(kind) = translate_kind(field) {
             self.ensure(plan, declaration);
-            if let Some(b) = self
-                .cache
-                .borrow()
-                .dynamic_bindings
-                .get(&(declaration, field))
-                .copied()
-            {
-                return self.publish_translate(plan, &b, field, kind, value, turn, site, None);
+            let cache = self.cache.borrow();
+            if let Some(b) = cache.dynamic_bindings.get(&(declaration, field)) {
+                return self.publish_translate(plan, b, field, kind, value, turn, site, None);
             }
         }
         let idx = self
@@ -932,7 +896,7 @@ impl PaintRows {
         if let Some(choice) = cache.choice_for(tag, field) {
             return cache.keys.index(choice, value);
         }
-        let binding = cache.dynamic_bindings.get(&(declaration, field)).copied()?;
+        let binding = *cache.dynamic_bindings.get(&(declaration, field))?;
         drop(cache);
         self.intern_binding(plan, &binding, value)
     }
@@ -967,7 +931,7 @@ pub const fn fixed_with<const ROWS: u32>() -> PaintUnit {
 pub const fn bound_with<const ROWS: u32>() -> PaintUnit {
     PaintUnit {
         prepare: prepare::<true, false, ROWS>,
-        bind: Some(bind::<ROWS>),
+        bind: Some(bind::<false, ROWS>),
         ..FIXED
     }
 }
@@ -975,7 +939,7 @@ pub const fn bound_with<const ROWS: u32>() -> PaintUnit {
 pub const fn dynamic_bound_with<const ROWS: u32>() -> PaintUnit {
     PaintUnit {
         prepare: prepare::<true, true, ROWS>,
-        bind: Some(bind_dynamic::<ROWS>),
+        bind: Some(bind::<true, ROWS>),
         ..FIXED
     }
 }
@@ -1013,18 +977,13 @@ fn read<'a, const BOUND: bool>(
     rows: &'a PaintRows,
     plan: &Plan,
     declaration: u32,
-    row: &TextNode,
-    size: [f32; 2],
-    core: &CoreSession,
+    basis: Basis,
 ) -> Option<PaintInputs<'a>> {
     let tag = rows.ensure(plan, declaration);
     let cache = rows.cache.borrow();
     let entries = cache.slice(tag)?;
-    let (work, basis, props) = (
-        core.table_work(),
-        Basis { core, size, row },
-        &row.properties,
-    );
+    let work = basis.core.table_work();
+    let props = &basis.row.properties;
     work.count(|c| c.entries_compared += 1);
     let mut out = PaintInputs::default();
     for &source in entries {
@@ -1138,14 +1097,20 @@ impl crate::BoundStyle for DynamicChoice {
         turn.set_style_choice(site, ordinal, idx)
     }
 }
-fn bind<const ROWS: u32>(
+
+fn bind<const DYNAMIC: bool, const ROWS: u32>(
     p: &Plan,
     b: &BindingsRow,
     parse: StyleLink,
 ) -> Option<Box<dyn crate::BoundStyle>> {
     let mut keys = Keys::default();
-    let (range, _) = keys.add::<ROWS>(p, b, parse, true, 0)?;
-    Some(Box::new((keys, range)))
+    if let Some((range, _)) = keys.add::<ROWS>(p, b, parse, true, 0) {
+        Some(Box::new((keys, range)))
+    } else if DYNAMIC && dynamic_paint::<ROWS>(p, b) {
+        Some(Box::new(DynamicChoice(*b)))
+    } else {
+        None
+    }
 }
 
 fn dynamic_paint<const ROWS: u32>(p: &Plan, b: &BindingsRow) -> bool {
@@ -1154,15 +1119,6 @@ fn dynamic_paint<const ROWS: u32>(p: &Plan, b: &BindingsRow) -> bool {
         crate::support::binding(b.kind, b.id),
         Some(Paint(_) | PlaceholderColour)
     ) && crate::code::guarded_values::<ROWS>(p, b, |_| Some(())).is_none()
-}
-
-fn bind_dynamic<const ROWS: u32>(
-    p: &Plan,
-    b: &BindingsRow,
-    parse: StyleLink,
-) -> Option<Box<dyn crate::BoundStyle>> {
-    bind::<ROWS>(p, b, parse)
-        .or_else(|| dynamic_paint::<ROWS>(p, b).then(|| Box::new(DynamicChoice(*b)) as _))
 }
 
 fn prepare_node<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
@@ -1322,6 +1278,11 @@ impl<'a> Reader<'a> {
         size: [f32; 2],
     ) -> Option<PaintInputs<'a>> {
         let paint = self.paint?;
-        (paint.read)(paint, self.plan, declaration, row, size, self.core)
+        let basis = Basis {
+            core: self.core,
+            size,
+            row,
+        };
+        (paint.read)(paint, self.plan, declaration, basis)
     }
 }
