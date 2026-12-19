@@ -293,11 +293,8 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
 
 // Delivery hooks for an origin product without `delivery.json`; one with it gets non-generic
 // hooks in `Links.swift`, which outrank these and resolve the delivered plan before the start.
-@inline(__always)
-private func originDeliveryPlan<T: UIViewController>(_: T) -> String? { nil }
+private func originDeliveryPlan(_: some UIViewController) -> String? { nil }
 
-@inline(__always)
-private func transferOriginDelivery<T: UIViewController>(_: T, to _: SessionView) {}
+private func transferOriginDelivery(_: some UIViewController, to _: SessionView) {}
 
-@inline(__always)
-private func closeOriginDelivery<T: UIViewController>(_: T) {}
+private func closeOriginDelivery(_: some UIViewController) {}

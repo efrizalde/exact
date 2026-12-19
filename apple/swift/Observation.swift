@@ -5,8 +5,7 @@ func rect(_ r: CGRect) -> [Double] {
   return [r.minX, r.minY, r.width, r.height].map { $0.isFinite ? Double($0) : 0.0 }
 }
 #if OBSERVATION
-  @MainActor @inline(__always)
-  private func probeOrientation<T: UIViewController>(
+  @MainActor private func probeOrientation<T: UIViewController>(
     _ controller: T, write: ([String: Any]) -> Void
   ) -> Bool { false }
 

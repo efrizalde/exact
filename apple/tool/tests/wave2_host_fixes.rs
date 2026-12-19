@@ -878,7 +878,7 @@ const CHROME_BAR_ITEMS_HARNESS: &str = concat!(
 fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     let swift = repo_root().join("apple/swift");
     let navigation = fs::read_to_string(swift.join("Navigation.swift")).unwrap();
-    let start = navigation.find("  func layoutEntries()").unwrap();
+    let start = navigation.find("  func layoutEntries(").unwrap();
     let end = start + navigation[start..].find("\n  }").unwrap() + 4;
     let chrome_src = format!(
         "{}\nextension SessionView {{\n{}\n}}\n",

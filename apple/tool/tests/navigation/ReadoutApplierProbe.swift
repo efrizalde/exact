@@ -16,6 +16,7 @@ enum SceneTable: UInt32 {
   case entry = 6
   case label = 7
   case authored = 8
+  case nativeviewdata = 9
 }
 enum SceneKind: UInt32 {
   case box = 0
@@ -50,6 +51,8 @@ enum SceneRole: UInt32 {
   case alert = 5
   case separator = 6
   case button = 7
+  case group = 8
+  case image = 9
   var control: Bool { self == .button }
   var traits: UIAccessibilityTraits {
     switch self {
@@ -380,7 +383,16 @@ typealias RecycledViews = [(new: UInt32, view: UIView?, layer: CALayer?)]
 @MainActor func bindLinkMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}
 @MainActor func detachGestureBridge(_ id: UInt32) {}
 
+struct ScrollPositionWrites {
+  init(_ revision: Revision, _ snapshot: Snapshot, replacing ids: [UInt32]) {}
+  func apply(to host: SessionView) {}
+}
+@MainActor func settleFoldDisplay(_ host: SessionView) {}
+
 final class SessionView: UIView {
+  func viewShapeFlags() -> UInt32 {
+    SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.fieldMultiline
+  }
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?
   var views: [UInt32: UIView] = [:]
@@ -810,6 +822,7 @@ struct ReadoutApplierProbeMain {
     let vc2 = UIViewController()
     let vc3 = UIViewController()
     host.controllers[2] = vc2
+    nav.setViewControllers([vc2], animated: false)
     let r8b1 = SceneRevision()
     r8b1.header = ExactSceneHeader(revision: 12, whole: 0, roots: 1)
     r8b1.children = [20]
@@ -827,6 +840,7 @@ struct ReadoutApplierProbeMain {
       "Frame 8b setup must attach progressView to vc2 bar")
     host.controllers.removeValue(forKey: 2)
     host.controllers[3] = vc3
+    nav.setViewControllers([vc3], animated: false)
     let r8b2 = SceneRevision()
     r8b2.header = ExactSceneHeader(revision: 13, whole: 0, roots: 1)
     r8b2.children = [20]

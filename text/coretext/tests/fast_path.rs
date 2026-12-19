@@ -317,11 +317,13 @@ fn fast_paths_match_uncached_coretext_across_corpus() {
     let mut verified_runs = 0usize;
     let mut verified_word_runs = 0usize;
 
-    // 1. Verify printable-ASCII `cmap` fast path across ASCII strings & named faces.
+    // Check fallback ranges and faces against uncached Core Text.
     let ascii_samples = [
         "Hello, world! 0123456789 (test) [fast-path] {a+b=c} / ? : ; \"quoted\" 'ok'",
         " ",
         "The quick brown fox jumps over the lazy dog.",
+        "first\r\n\tsecond\n",
+        "first…\r\n\tsecond\n",
     ];
     for face in ["", "Georgia", "HelveticaNeue", "TimesNewRomanPSMT"] {
         let fast_face = if face.is_empty() {
@@ -1047,4 +1049,61 @@ fn weighted_system_font_and_env_cache_reset() {
         mono_ps.contains("Menlo") || mono_ps.contains("Courier"),
         "expected monospace face, got {mono_ps}"
     );
+}
+
+#[test]
+fn isolated_multiword_cache_and_ascii_control_fallback_match_fresh_shaper() {
+    let mut cached = CoreTextShaper::default();
+    let mut fresh = CoreTextShaper::default();
+    let mono_style = FontStyle {
+        font: FontId::generic(2, false),
+        size: 13.,
+        weight: 400,
+        ..Default::default()
+    };
+    let code_block = "fn layout_card(width: f32) -> f32 {\n\tlet pad = 16.0;\r\n    width - pad\n}";
+    let fb_cached = cached.fallback(code_block, &mono_style, Lang(0));
+    let fb_fresh = fresh.fallback(code_block, &mono_style, Lang(0));
+    assert_eq!(fb_cached.len(), 1);
+    assert_eq!(fb_cached.len(), fb_fresh.len());
+    assert_eq!(fb_cached[0].0, fb_fresh[0].0);
+
+    // Shape an isolated multi-word monospace line twice (miss then cache hit)
+    // and verify bit-exact glyphs & safety metadata against a fresh shaper.
+    let line = "let cached_width = measure_inline_run(node, width);";
+    let font_cached = fb_cached[0].1;
+    let font_fresh = fb_fresh[0].1;
+    fn make_req<'a>(
+        paragraph: &'a str,
+        range: std::ops::Range<usize>,
+        font: FontId,
+    ) -> ShapeRequest<'a> {
+        ShapeRequest {
+            paragraph,
+            shared: None,
+            context: range.clone(),
+            target: range,
+            font,
+            features: FeatureSetId(0),
+            level: BidiLevel(0),
+            script: Script(0),
+            lang: Lang(0),
+        }
+    }
+    let miss = cached.shape(&make_req(line, 0..line.len(), font_cached));
+    let hit = cached.shape(&make_req(line, 0..line.len(), font_cached));
+    let ref_run = fresh.shape(&make_req(line, 0..line.len(), font_fresh));
+    assert_eq!(miss.glyphs, ref_run.glyphs);
+    assert_eq!(hit.glyphs, ref_run.glyphs);
+    assert_eq!(hit.unsafe_to_break, ref_run.unsafe_to_break);
+    assert_eq!(hit.unsafe_to_concat, ref_run.unsafe_to_concat);
+
+    // Verify shifted target.start preserves exact cluster offsets on cache hit.
+    let padded = format!("prefix::{line}");
+    let offset = "prefix::".len();
+    let hit_shifted = cached.shape(&make_req(&padded, offset..padded.len(), font_cached));
+    fresh.reset_session_caches();
+    let font_fresh = fresh.fallback(code_block, &mono_style, Lang(0))[0].1;
+    let ref_shifted = fresh.shape(&make_req(&padded, offset..padded.len(), font_fresh));
+    assert_eq!(hit_shifted.glyphs, ref_shifted.glyphs);
 }

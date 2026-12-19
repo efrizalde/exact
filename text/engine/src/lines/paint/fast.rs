@@ -14,6 +14,7 @@ enum CachedRunSlices {
 struct SimpleLtrSlice {
     ink_end: usize,
     base: u8,
+    forced_break: Option<usize>,
     runs: CachedRunSlices,
 }
 
@@ -92,7 +93,14 @@ fn check_simple_ltr(
     {
         return None;
     }
-    for i in (start..first).chain(ink_end..end) {
+    let forced_break = (base == 0
+        && ink_end + 1 == end
+        && cells[end - 1].is_forced_break()
+        && p.bidi.level(end - 1) == Some(0)
+        && has_text_range(&p.flow, end - 1, p.settings))
+    .then_some(end - 1);
+    let tail_end = forced_break.unwrap_or(end);
+    for i in (start..first).chain(ink_end..tail_end) {
         let cell = cells[i];
         if !(cell.is_text() || cell.is_forced_break()) || has_text_range(&p.flow, i, p.settings) {
             return None;
@@ -130,6 +138,7 @@ fn check_simple_ltr(
             return Some(SimpleLtrSlice {
                 ink_end,
                 base,
+                forced_break,
                 runs: CachedRunSlices::Single(run),
             });
         }
@@ -141,6 +150,7 @@ fn check_simple_ltr(
     Some(SimpleLtrSlice {
         ink_end,
         base,
+        forced_break,
         runs,
     })
 }
@@ -203,7 +213,8 @@ impl PaintJob {
         shaper: &mut dyn Shaper,
         budget: &mut Budget,
     ) -> Option<Poll<(Line, f64)>> {
-        if !self.synchronous && (self.end - self.start) > STEPS_PER_CHARGE {
+        let needed = (self.end - self.start).max(1).div_ceil(STEPS_PER_CHARGE) as u32;
+        if !self.synchronous && (needed > 4 || budget.remaining < needed) {
             return None;
         }
         #[cfg(test)]
@@ -219,13 +230,13 @@ impl PaintJob {
             self.b,
             shaper.capabilities(),
         )?;
-        if !budget.charge(1) {
+        if !budget.charge(needed) {
             return Some(Poll::Pending);
         }
         self.ends = None;
         #[cfg(test)]
         {
-            self.steps += (self.end - self.start).min(STEPS_PER_CHARGE).max(1);
+            self.steps += (self.end - self.start).max(1);
         }
         let style = &p.styles[0];
         let ink_end = slice.ink_end;
@@ -302,6 +313,30 @@ impl PaintJob {
         }
         let used = precomputed_used.unwrap_or(pen - self.origin);
         let typed = line_width(used, self.available);
+        let text_ranges = slice.forced_break.map_or_else(Vec::new, |i| {
+            let cell = p.flow.cells[i];
+            let gap = glyphs.last().map_or(LayoutUnit::ZERO, |last| {
+                unit(
+                    pen - last.inline.to_f64() - f64::from(last.glyph.advance),
+                    Rounding::NearestAway,
+                )
+            });
+            alloc::vec![PlacedTextRange {
+                byte: cell.byte(),
+                glyphs_before: glyphs.len(),
+                gap,
+                advance: LayoutUnit::ZERO,
+                range: LineTextRange {
+                    character: cell.ch(),
+                    source: p.flow.source(i),
+                    position: LayoutPoint {
+                        x: unit(pen, Rounding::Trunc),
+                        y: baseline,
+                    },
+                    width: LayoutUnit::ZERO,
+                },
+            }]
+        });
         let line = Line {
             bytes: p.flow.byte(self.start)..self.b.byte(),
             source: p.flow.source_start(self.start)..p.flow.source_end(self.end - 1),
@@ -320,7 +355,7 @@ impl PaintJob {
             max_content_used: typed,
             shifted_baselines: false,
             glyphs,
-            text_ranges: Vec::new(),
+            text_ranges,
             atomics: Vec::new(),
             pieces: Vec::new(),
             shape_failure: None,
@@ -330,135 +365,5 @@ impl PaintJob {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn paint_slow(
-        p: &Prepared,
-        start: usize,
-        b: BreakPoint,
-        origin: f64,
-        available: f64,
-        shaper: &mut dyn Shaper,
-    ) -> (Line, f64) {
-        let p = p.as_ref();
-        let mut job = PaintJob::new(p, start, b, LayoutUnit::ZERO, origin, available);
-        job.synchronous = true;
-        // Bypass fast path by stepping the state machine directly.
-        while job.find_ends(p) {}
-        loop {
-            if job.step(p, shaper) == Poll::Ready(true) {
-                return job.finish(p);
-            }
-        }
-    }
-
-    #[test]
-    fn fast_ltr_paint_and_intrinsic_match_full_state_machine() {
-        let samples = [
-            (
-                Direction::Ltr,
-                "The quick brown fox jumps over the lazy dog near the river bank.",
-            ),
-            (Direction::Ltr, "SingleWord"),
-            (
-                Direction::Ltr,
-                "Tabs? No, plain punctuation: (hello), [world], {123.45}!",
-            ),
-            (
-                Direction::Ltr,
-                "Mixed LTR with Arabic مرحبا بالعالم and back to English 2026.",
-            ),
-            (
-                Direction::Ltr,
-                "日本語の段落も禁則処理と約物の詰めを含めて折り返されます。",
-            ),
-            (
-                Direction::Rtl,
-                "يدعم المحرك تشكيل النصوص العربية من اليمين إلى اليسار مع الحركات والروابط بدقة كاملة.",
-            ),
-            (
-                Direction::Rtl,
-                "טקסט בעברית מוצג מימין לשמאל עם סידור דו-כיווני מדויק בכל רוחב עמודה.",
-            ),
-        ];
-        for (dir, text) in samples {
-            for align in [
-                TextAlign::Left,
-                TextAlign::Start,
-                TextAlign::Center,
-                TextAlign::Right,
-                TextAlign::End,
-                TextAlign::Justify,
-            ] {
-                for indent in [LayoutUnit::ZERO, LayoutUnit::from_raw(12 * 64)] {
-                    let mut shaper = DeterministicShaper { em: 14. };
-                    let style = TextStyle {
-                        text_align: align,
-                        ..Default::default()
-                    };
-                    let settings = Settings {
-                        width: LayoutUnit::from_raw(180 * 64),
-                        indent,
-                        direction: dir,
-                        ..Default::default()
-                    };
-                    let p = Prepared::new(&Items::plain(text), &[style], settings, &mut shaper)
-                        .unwrap();
-                    // Verify fast `layout` lines match slow `paint_slow` bit-for-bit.
-                    let lines = p.layout(&mut shaper, None);
-                    for line in &lines {
-                        let start = p.flow.index(line.bytes.start);
-                        let b = *p
-                            .breaks
-                            .iter()
-                            .find(|b| b.byte() == line.bytes.end)
-                            .unwrap();
-                        let line_indent = if start == 0 { indent.to_f64() } else { 0. };
-                        let avail = p.settings.width.to_f64() - line_indent;
-                        let (mut slow, _) =
-                            paint_slow(&p, start, b, line_indent, avail, &mut shaper);
-                        slow.block = line.block;
-                        assert_eq!(line, &slow, "align={align:?} indent={indent:?} text={text}");
-                    }
-                    // Verify fast `min_content_width` & `max_content_width` match slow `paint_slow`.
-                    for is_min in [false, true] {
-                        let fast_w = if is_min {
-                            p.min_content_width(&mut shaper)
-                        } else {
-                            p.max_content_width(&mut shaper)
-                        };
-                        let mut slow_max: f64 = 0.;
-                        let mut start = 0;
-                        for &b in &p.breaks {
-                            let end = p.flow.index(b.byte());
-                            let st = &p.styles[p.flow.style(end - 1)];
-                            let ordinary = b.kind != BreakKind::Emergency
-                                || st.overflow_wrap == OverflowWrap::Anywhere
-                                || st.word_break == WordBreak::BreakWord;
-                            if !(matches!(b.kind, BreakKind::Forced | BreakKind::End)
-                                || is_min && ordinary)
-                            {
-                                continue;
-                            }
-                            let seg_indent = if start == 0 { indent.to_f64() } else { 0. };
-                            let (ln, used) = paint_slow(&p, start, b, seg_indent, 0., &mut shaper);
-                            let contrib = if is_min && unit(used, Rounding::Ceil) == ln.used {
-                                p.minimum_line_width(&ln).to_f64()
-                            } else {
-                                used
-                            };
-                            slow_max = slow_max.max(seg_indent + contrib);
-                            start = end;
-                        }
-                        assert_eq!(
-                            fast_w,
-                            unit(slow_max, Rounding::Ceil),
-                            "intrinsic min={is_min} align={align:?} text={text}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-}
+#[path = "fast_tests.rs"]
+mod tests;
