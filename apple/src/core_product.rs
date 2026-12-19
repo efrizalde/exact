@@ -15,9 +15,44 @@ use exact_scene::text::{AxisOffer, Measurement, StyledPlatform};
 #[path = "mac_text.rs"]
 mod mac_text;
 
-/// The links the tool generated for this product's plan, or dynamic core links
-/// when building the stampable `dev-device` host (LLP 1242 D2.2) or world/non-product builds.
-#[cfg(all(exact_core_product, not(exact_apple_world), not(exact_core_dynamic)))]
+/// The catalogue shares this record across literal plans. The text stays in the plan.
+#[cfg(exact_text_root)]
+const LINKS: exact_core_plan::Links = {
+    use exact_core_plan::{Bodies, Decoder, Links, Product, TEXT_ROOT};
+    // A literal is read directly from the plan. No evaluator body is admissible.
+    Links {
+        product: Some(&Product {
+            flex: false,
+            grid: false,
+            buttons: false,
+            bound_edges: &[],
+        }),
+        property_mask: TEXT_ROOT,
+        decoder: Decoder::new(TEXT_ROOT, false),
+        body: Bodies {
+            admits: Some(|_| false),
+            lower: |_| Err("a literal text root cannot run a body".into()),
+        },
+        opcodes: |_| true,
+        layout: Some(exact_core_layout::driver_text_root),
+        clipboard: None,
+        style_column: None,
+        run: None,
+        styles: None,
+        routes: None,
+        regions: None,
+        clips: None,
+        data: None,
+        fetches: None,
+        theme: None,
+        columns: None,
+        native: None,
+    }
+};
+#[cfg(all(
+    exact_core_product,
+    not(any(exact_apple_world, exact_core_dynamic, exact_text_root))
+))]
 const LINKS: exact_core_plan::Links = include!(env!("EXACT_CORE_LINKS"));
 #[cfg(all(
     exact_core_product,

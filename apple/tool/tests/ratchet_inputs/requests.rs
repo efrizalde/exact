@@ -5,8 +5,7 @@ use std::collections::BTreeMap;
 const ENTRIES: [&str; 2] = ["_exact_links_requests", "_exact_links_transport"];
 /// The URLSession module, which the registry's request entry brings.
 const MODULE: &str = "swift:ExactTransport";
-/// The engine's request crates. The every-link session holds them whatever a plan declares
-/// (LLP 1047.001.002 D2), so only a product on its plan's record answers for them.
+/// Neither fixed text session needs the engine's request crates.
 const ENGINE: [&str; 2] = ["rust:exact_core_fetch", "rust:exact_core_http"];
 
 /// The request and transport parts a product holds: each registry entry its link map keeps
@@ -72,6 +71,19 @@ fn hello_device_links_no_request_or_transport() -> Result<()> {
     let source = out.join("app.contract");
     std::fs::write(
         &source,
+        "component Hello:\n  view:\n    box:\n      text \"Nested\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let nested = product_parts(&build::build_app_from(
+        options(),
+        "nested-text-request-control",
+        &source,
+    )?)?;
+    no_requests(&nested, false)?;
+    eprintln!("nested text on the general session: {nested:?}");
+
+    std::fs::write(
+        &source,
         "type Reply = {\n  value: string,\n}\n\nsource declared() -> Reply:\n  url \"https://example.test/value\"\n\ncomponent Hello:\n  resource value = declared() as shape Reply else empty()\n  view:\n    text \"Hello world\"\n",
     )
     .map_err(|e| e.to_string())?;
@@ -112,7 +124,7 @@ fn hello_device_links_no_request_or_transport() -> Result<()> {
     );
     eprintln!("declared sequence refused: {refusal:?}");
 
-    no_requests(&hello, false)?;
+    no_requests(&hello, true)?;
     no_requests(&recorded, true).map_err(Into::into)
 }
 

@@ -100,6 +100,9 @@ impl Held {
         }
     }
     fn ensure_order(&self) -> &[u32] {
+        if cfg!(exact_text_root) {
+            return &self.roots;
+        }
         // Safety: Held is single-threaded and only mutated through exclusive FFI calls.
         let order = unsafe { &mut *self.order.get() };
         if !self.order_ready.get() {
@@ -109,6 +112,9 @@ impl Held {
         order
     }
     fn ensure_all(&self) -> &[u32] {
+        if cfg!(exact_text_root) {
+            return &self.roots;
+        }
         let all = unsafe { &mut *self.all.get() };
         if !self.all_ready.get() {
             all.clear();
@@ -158,8 +164,11 @@ pub unsafe extern "C" fn exact_snapshot_apply(raw: *mut c_void, revision: *const
                 .extend_from_slice(&r.children[..r.header.roots as usize]);
             h.order_ready.set(false);
             h.all_ready.set(false);
-            h.update_modals(r);
-            h.entries = h.scene.entries().iter().map(|(e, _)| *e).collect();
+            // A fixed text root has no children, authored roles or navigation entries.
+            if !cfg!(exact_text_root) {
+                h.update_modals(r);
+                h.entries = h.scene.entries().iter().map(|(e, _)| *e).collect();
+            }
             true
         }
         Err(e) => {
@@ -222,6 +231,9 @@ pub unsafe extern "C" fn exact_snapshot_name(
     node: u32,
     len: *mut usize,
 ) -> *const u8 {
+    if cfg!(exact_text_root) {
+        return exact_snapshot_text(raw, node, len);
+    }
     let h = &mut *raw.cast::<Held>();
     h.name = h.scene.name(node).unwrap_or_default();
     *len = h.name.len();

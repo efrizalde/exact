@@ -721,6 +721,12 @@ fn build_at(
                 sources.push(root().join("apple/swift/NativeChain.swift"));
             }
         }
+        let mut delivery_header = String::new();
+        delivery_json =
+            delivery::prepare(app_dir, &mut delivery_header, &mut sources, &own.packages)?;
+        if !dedicated && session_archive.is_none() && !typography && !canvas {
+            own.select_text_root(&plan, delivery_json.is_some());
+        }
         own.register(
             &plan,
             Some(&map),
@@ -1083,7 +1089,7 @@ fn build_at(
             &mut sources,
         );
         own.set_ibex_carrier(ibex_carrier);
-        delivery_json = delivery::prepare(app_dir, &mut header, &mut sources, &own.packages)?;
+        header += &delivery_header;
         own.select_plan_updates(delivery_json.is_some() || resident.is_some());
         auth = auth::prepare(&manifest, &mut header, &mut sources)?;
         if test_identifiers {

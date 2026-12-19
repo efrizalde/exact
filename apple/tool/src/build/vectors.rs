@@ -4,52 +4,22 @@ use super::*;
 pub(super) fn archive_recipes(simulator: bool) -> Vec<Vec<String>> {
     let target = catalogue::target(simulator);
     let mut recipes = Vec::new();
-    for (suffix, extra) in [
-        ("", ""),
-        ("-typography", ",'--cfg','exact_typography'"),
-        (
-            "-native",
-            ",'--cfg','exact_typography','--cfg','exact_native'",
-        ),
-        (
-            "-admission",
-            ",'--cfg','exact_typography','--cfg','exact_native','--cfg','exact_scene_admission'",
-        ),
-    ] {
-        for images in [false, true] {
-            let directory = format!(
-                "target/skelios/rust-vectors{suffix}{}",
-                if images { "-images" } else { "" }
-            );
-            let combined = if images {
-                ",'--cfg','exact_vector_images'"
-            } else {
-                ""
-            };
-            let flags = format!("build.rustflags=['--cfg','exact_vectors'{extra}{combined}]");
+    for suffix in ["", "-typography", "-native", "-admission"] {
+        for images in ["", "-images"] {
+            let catalogue = format!("rust-vectors{suffix}{images}");
+            let mut flags = Vec::new();
+            catalogue_flags(&mut flags, &catalogue, false);
+            if !images.is_empty() {
+                flags.extend(["--cfg", "exact_vector_images"]);
+            }
             for package in [
                 "exact-apple-vectors",
                 "exact-apple-image-reports",
                 "exact-apple-images-shown",
             ] {
-                recipes.push(strings(&[
-                    "rustc",
-                    "--locked",
-                    "-p",
-                    package,
-                    "--release",
-                    "--lib",
-                    "--target",
-                    target,
-                    "--crate-type",
-                    "staticlib",
-                    "--target-dir",
-                    &directory,
-                    "--config",
-                    "toolchain/device/release.toml",
-                    "--config",
-                    &flags,
-                ]));
+                let mut args = rust_archive_args(target, &catalogue, package);
+                push_rustflags(&mut args, &flags);
+                recipes.push(args);
             }
         }
     }

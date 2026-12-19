@@ -1207,7 +1207,7 @@ extension SessionView {
         target.addSubview(object)
         reordered(target)
         moved = true
-      } else if ordering && !skipOrder {
+      } else if ordering && !skipOrder && !fixedTextRoot(self) {
         let (prev, prevL) = (lastView[key], lastLayer[key])
         let keeps = object.superview === target && orderIndex != nil ? keeping(target) : []
         if !keeps.contains(ObjectIdentifier(object.layer))
@@ -1437,3 +1437,4 @@ private func applyFoldLayout<T: UIView>(
 ) { layout() }
 
 @inline(__always) private func resizingWindowOwner<T: UIView>(_: T) -> Bool { false }
+@inline(__always) private func fixedTextRoot<T: UIView>(_: T) -> Bool { false }
