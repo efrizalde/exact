@@ -28,7 +28,7 @@ jobs:
         with:
           toolchain: 1.100.1
       - name: Module handshake and call path (in-process fixture)
-        run: cargo test --locked -p exact-windows --lib module::
+        run: "cargo test --locked -p exact-windows --lib module::"
       - name: Build preview host and forms runner
         run: |
           cargo build --locked --release -p exact-windows
