@@ -1,4 +1,4 @@
-check = "env RUSTFLAGS='--cfg exact_android_canvas --cfg exact_native --cfg exact_list_reveals --cfg exact_native_views --cfg exact_local_calls --cfg exact_scene_admission --cfg exact_typography --cfg exact_canvas_images --cfg exact_vectors --cfg exact_vector_images --cfg exact_video --cfg exact_transforms --cfg exact_gradients --cfg exact_hrefs --cfg exact_dynamic_colours --cfg exact_dialogs --cfg exact_date_input --cfg exact_field_sizing --cfg exact_android_open_url' cargo test -p exact-android --features ibex-carrier,inline-text,app-modules"
+check = "env RUSTFLAGS='--cfg exact_android_canvas --cfg exact_native --cfg exact_list_reveals --cfg exact_field_commands --cfg exact_native_views --cfg exact_local_calls --cfg exact_scene_admission --cfg exact_typography --cfg exact_canvas_images --cfg exact_vectors --cfg exact_vector_images --cfg exact_video --cfg exact_transforms --cfg exact_gradients --cfg exact_hrefs --cfg exact_dynamic_colours --cfg exact_dialogs --cfg exact_date_input --cfg exact_field_sizing --cfg exact_android_open_url' cargo test -p exact-android --features ibex-carrier,inline-text,app-modules"
 gate = false
 package = "exact-android"
 paths = [

@@ -116,12 +116,22 @@ pub struct Ack {
     pub applied: f64,
     /// The offset the host observed after applying or cancelling the row.
     pub offset: f64,
-    /// The host refused the row: an `End` from an earlier input epoch, or a
-    /// deferred `Delta` whose key left the window during a gesture.
+    /// The host cancelled an end after a new gesture, a reveal or a move
+    /// away, or a displacement whose anchor left the window.
     pub cancelled: bool,
 }
 
 impl Ack {
+    /// A reveal or the reader's movement cancelled this gesture's outstanding end.
+    pub fn supersedes_end(self, pending: Option<Request>) -> bool {
+        self.cancelled
+            && pending.is_some_and(|row| {
+                row.payload == Payload::End
+                    && row.sequence == self.sequence
+                    && row.input_epoch == self.epoch
+            })
+    }
+
     /// The scene carries the run total as f32. Restore the planner's precision
     /// only for an exact echo of the outstanding row, never for an earlier total.
     pub fn restore_scene_total(mut self, pending: Option<Request>) -> Self {
@@ -137,7 +147,6 @@ impl Ack {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Run {
-    id: u32,
     total: f64,
     applied: f64,
     /// The host position when the run began: a reader who leaves it by more
@@ -163,7 +172,8 @@ pub struct Planner {
     geometry: Option<Geometry>,
     position: Option<(f64, f64)>,
     run: Option<Run>,
-    next_run: u32,
+    /// Last issued run identity. Zero means no correction has been issued.
+    run_id: u32,
     pending: Option<Request>,
     /// The newest sequence the host answered: an older answer is stale.
     answered: u32,
@@ -185,7 +195,7 @@ impl Planner {
             geometry: None,
             position: None,
             run: None,
-            next_run: 1,
+            run_id: 0,
             pending: None,
             answered: 0,
             retired: false,
@@ -222,6 +232,7 @@ impl Planner {
 
     /// An epoch notice can begin a newer gesture or settle the current one. Each issued
     /// sequence advances the applied total at most once.
+    #[inline]
     pub fn accepts(&self, ack: &Ack) -> bool {
         !self.retired
             && ((ack.sequence == 0 && ack.epoch >= self.epoch)
@@ -229,6 +240,7 @@ impl Planner {
     }
 
     /// Whether core should choose the list's window from its end.
+    #[inline]
     pub fn from_end(&self) -> bool {
         !self.retired
             && (self.pinned
@@ -237,12 +249,14 @@ impl Planner {
     }
 
     /// The displacement published to the host and not yet applied there.
+    #[inline]
     pub fn unapplied(&self) -> f64 {
         self.run.map_or(0., |run| run.total - run.applied)
     }
 
     /// A host offset in core's frame, which already holds every published
     /// displacement.
+    #[inline]
     pub fn observed(&self, host_offset: f64) -> f64 {
         host_offset + self.unapplied()
     }
@@ -259,46 +273,37 @@ impl Planner {
             self.pinned = false;
             return None;
         }
-        // A measured page that fits leaves the reader at the end.
+        // A measured page that fits, even an empty one, needs no report to pin the end.
         let fits = geometry.end_measured && geometry.extent <= geometry.viewport + self.pixel;
+        self.pinned |= self.policy.follow_end && fits;
         if !self.opened {
             let end = self.policy.start == Start::End;
             if geometry.count == 0 || (end && !geometry.end_measured) {
                 return None;
             }
             self.opened = true;
-            // A reader who already reported the end keeps the pin it took.
-            self.pinned = self.policy.follow_end && (end || fits || self.pinned);
-            return if end { self.want_end() } else { None };
-        }
-        if self.policy.follow_end && fits {
-            self.pinned = true;
+            self.pinned |= self.policy.follow_end && end;
+            self.end_wanted = end || self.pinned;
+            return self.publish_end(false);
         }
         if self.from_end() {
-            let moved = previous.is_none_or(|previous| previous.moved(&geometry));
-            return (moved || self.end_wanted)
-                .then(|| self.want_end())
-                .flatten();
+            self.end_wanted = self.end_wanted || previous.is_none_or(|p| p.moved(&geometry));
+            return self.publish_end(false);
         }
         if turn.displacement == 0. {
             return None;
         }
         let run = self.run.get_or_insert_with(|| {
-            let id = self.next_run;
-            self.next_run = id.wrapping_add(1).max(1);
+            self.run_id = self.run_id.wrapping_add(1).max(1);
             Run {
-                id,
                 total: 0.,
                 applied: 0.,
                 from: self.position.map(|(offset, _)| offset),
             }
         });
         run.total += turn.displacement;
-        let run = *run;
-        Some(self.issue(Payload::Delta {
-            run: run.id,
-            total: run.total,
-        }))
+        let (run, total) = (self.run_id, run.total);
+        Some(self.issue(Payload::Delta { run, total }))
     }
 
     pub fn report(&mut self, report: Report) -> Option<Request> {
@@ -317,31 +322,27 @@ impl Planner {
                 // grew under a still finger keeps it.
                 let moved =
                     previous.is_none_or(|(offset, _)| (report.offset - offset).abs() > 1e-6);
-                if near {
-                    self.pinned = self.policy.follow_end;
-                } else if moved {
-                    self.pinned = false;
+                if near || moved {
+                    self.pinned = self.policy.follow_end && near;
                 }
             }
             Origin::Directed => self.pinned = self.policy.follow_end && near,
             Origin::Placement => {}
             Origin::Layout => {
                 let changed = previous.is_some_and(|(_, maximum)| maximum != report.maximum);
-                if self.pinned && changed {
-                    self.end_wanted = true;
-                }
+                self.end_wanted |= self.pinned && changed;
             }
         }
-        let viewport = self.geometry.map_or(0., |g| g.viewport);
-        let left = |run: &Run| {
-            run.from
+        if report.origin == Origin::User && !report.live {
+            let viewport = self.geometry.map_or(0., |g| g.viewport);
+            if self
+                .run
+                .and_then(|run| run.from)
                 .is_some_and(|from| (report.offset - from).abs() > viewport)
-        };
-        if report.origin == Origin::User && !report.live && self.run.as_ref().is_some_and(left) {
-            // The deferred anchor left the window with the reader.
-            self.run = None;
-            if self.pending.is_some_and(|row| row.payload != Payload::End) {
-                self.pending = None;
+            {
+                // The deferred anchor left the window with the reader.
+                self.run = None;
+                self.pending.take_if(|row| row.payload != Payload::End);
             }
         }
         if !self.pinned && matches!(report.origin, Origin::User | Origin::Directed) {
@@ -351,9 +352,7 @@ impl Planner {
                 self.pending = None;
             }
         }
-        (self.end_wanted && !self.live)
-            .then(|| self.want_end())
-            .flatten()
+        self.publish_end(false)
     }
 
     /// Record a host's answer. Only the outstanding sequence retires; a late
@@ -368,33 +367,32 @@ impl Planner {
             self.live = ack.epoch > self.epoch;
             self.touched |= self.live;
             self.epoch = ack.epoch;
-            return (self.end_wanted && !self.live)
-                .then(|| self.want_end())
-                .flatten();
+            return self.publish_end(false);
         }
         self.epoch = self.epoch.max(ack.epoch);
         self.answered = ack.sequence;
-        if !ack.cancelled {
+        let revealed = ack.supersedes_end(self.pending);
+        if !ack.cancelled || revealed {
             // The answer observed where the reader now is.
             self.position = Some((ack.offset, self.position.map_or(ack.offset, |p| p.1)));
         }
-        if let Some(run) = self.run.as_mut().filter(|run| run.id == ack.run) {
+        if let Some(run) = self.run.as_mut().filter(|_| self.run_id == ack.run) {
             run.applied = ack.applied;
         }
-        let row = self.pending.filter(|row| row.sequence == ack.sequence)?;
-        self.pending = None;
-        match row.payload {
-            Payload::Delta { run, total } => {
-                let settled = ack.cancelled || (ack.run == run && ack.applied == total);
-                if settled && self.run.is_some_and(|current| current.id == run) {
-                    self.run = None;
-                }
-                None
+        let row = self.pending.take_if(|row| row.sequence == ack.sequence)?;
+        if let Payload::Delta { run, total } = row.payload {
+            let settled = ack.cancelled || (ack.run == run && ack.applied == total);
+            if settled && self.run_id == run {
+                self.run = None;
             }
-            // A cancelled end still holds for a reader at the end.
-            Payload::End if ack.cancelled && self.pinned => self.want_end(),
-            Payload::End => None,
+        } else if revealed {
+            self.pinned = false;
+            self.end_wanted = false;
+        } else if ack.cancelled && self.pinned {
+            self.end_wanted = true;
+            return self.publish_end(false);
         }
+        None
     }
 
     /// The list unmounted: retire its identity and every outstanding request.
@@ -413,10 +411,13 @@ impl Planner {
         self.end_wanted = false;
     }
 
-    fn want_end(&mut self) -> Option<Request> {
-        let measured = self.geometry.is_some_and(|g| g.end_measured);
-        if self.live || !measured {
-            self.end_wanted = true;
+    pub fn measured_end_wanted(&self) -> bool {
+        self.end_wanted && self.geometry.is_some_and(|g| g.end_measured)
+    }
+
+    /// A host resolving a reveal can take the measured end early and defer it locally.
+    pub fn publish_end(&mut self, allow_live: bool) -> Option<Request> {
+        if (self.live && !allow_live) || !self.measured_end_wanted() {
             return None;
         }
         self.end_wanted = false;

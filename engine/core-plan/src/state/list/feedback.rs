@@ -244,17 +244,18 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         )
     }
 
-    pub fn list_placement(&self, id: SlotId) -> Option<crate::ListPlacement> {
+    pub fn list_rows(&self, id: SlotId) -> Option<crate::ListRows> {
         let list = self.list(id)?;
-        Some(crate::ListPlacement {
+        let slack = crate::lists::index::END_SLACK;
+        Some(crate::ListRows {
             count: list.len(),
-            shift: list.anchor_shift,
-            end_slack: if list.options.follow_end {
-                crate::lists::index::END_SLACK
-            } else {
-                0.
-            },
+            end_slack: if list.options.follow_end { slack } else { 0. },
         })
+    }
+
+    /// The reading row's cumulative displacement across keyed edits and measurements.
+    pub fn list_shift(&self, id: SlotId) -> Option<f64> {
+        self.list(id).map(|list| list.anchor_shift)
     }
 
     /// Seek a virtualized list window named by `id="list_id"` to the logical row matching `key`.
@@ -716,7 +717,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let shift_at_edges = cfg!(exact_host_appkit) && free_edges;
         // A run of nearest reveals can cross the fling threshold while
         // advancing one row at a time inside the quiet interval.
-        let reveal = next.placement.take_mac_reveal() && step.abs() < height
+        let reveal = core::mem::take(&mut next.placement.nearest) && step.abs() < height
             || same_landing && matches!(old.jump_buffer, Some(JumpBuffer::Reveal));
         next.jump_buffer = if reveal
             && shift_at_edges

@@ -57,6 +57,16 @@ extension UITabBarController {
   }
 }
 
+@MainActor
+private final class LayoutProbe: UIView {
+  var passes = 0
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    passes += 1
+  }
+}
+
 @main
 @MainActor
 struct TabSwitchMain {
@@ -141,6 +151,43 @@ struct TabSwitchMain {
     window.check(
       window.barCalls.isEmpty && window.selections.isEmpty && tabs() === tbc,
       "unchanged: hidden \(window.barCalls), selections \(window.selections.count)")
+
+    // Keep pending work in both controllers until UIKit lays out the hierarchy.
+    if let tbc {
+      tbc.view.layoutIfNeeded()
+      nav.view.frame.size.height -= 1
+      let probes = [tbc.view!, nav.view!].map { parent in
+        let probe = LayoutProbe(frame: CGRect(x: 0, y: 0, width: 10, height: 10))
+        parent.addSubview(probe)
+        probe.setNeedsLayout()
+        return probe
+      }
+      session.layoutTabBarHost()
+      window.check(probes.allSatisfy { $0.passes == 0 }, "resize: forced child layout")
+      tbc.view.layoutIfNeeded()
+      window.check(probes.allSatisfy { $0.passes > 0 }, "resize: missing child layout")
+      probes.forEach { $0.removeFromSuperview() }
+      checkShown("resize")
+
+      // Seed the frame UIKit can leave when the bar changes edges.
+      let bar = tbc.tabBar
+      if let parent = bar.superview {
+        let original = bar.frame
+        let covering = parent.convert(tbc.view.bounds, from: tbc.view)
+        bar.frame = covering
+        window.check(!tbc.view.layer.needsLayout(), "resize: pending layout before recovery")
+        session.layoutTabBarHost()
+        window.check(tbc.view.layer.needsLayout(), "resize: stranded full-size bar")
+        window.check(bar.frame == covering, "resize: overrode the native bar frame")
+        window.check(window.barCalls.isEmpty, "resize: changed bar visibility")
+        bar.frame = original
+        tbc.view.layoutIfNeeded()
+        session.layoutTabBarHost()
+        window.check(!tbc.view.layer.needsLayout(), "resize: invalidated a settled bar")
+      } else {
+        window.check(false, "resize: unmounted bar")
+      }
+    }
 
     // 3. A tab switch moves the stack into the selected slot before UIKit shows it.
     sync(selected: 1, hidden: false)

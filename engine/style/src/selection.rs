@@ -4,11 +4,14 @@ use exact_core_engine::DevStyleSnapshot;
 use exact_plan::Code;
 
 fn code(v: &Json) -> Result<Code, String> {
-    let pair: [u32; 2] =
-        serde_json::from_value(v.clone()).map_err(|_| "invalid declaration selection code")?;
+    let err = || "invalid declaration selection code".to_owned();
+    let [a, b] = v.as_array().ok_or_else(err)?.as_slice() else {
+        return Err(err());
+    };
+    let u = |x: &Json| u32::try_from(x.as_u64().ok_or_else(err)?).map_err(|_| err());
     Ok(Code {
-        offset: pair[0],
-        len: pair[1],
+        offset: u(a)?,
+        len: u(b)?,
     })
 }
 
@@ -22,13 +25,12 @@ pub(super) fn resolve(
         return Ok(None);
     };
     let program = table
-        .selection_program()?
+        .selection_program_ref()?
         .ok_or("missing development selection program")?;
-    let eval = |c: Code| snapshot.eval_at(node, &program, c);
+    let eval = |c: Code| snapshot.eval_at(node, program, c);
     let candidates: Vec<StyleRange> =
         serde_json::from_value(record["candidates"].clone()).map_err(|e| e.to_string())?;
-    let chosen = eval(code(&record["winner"])?)?;
-    let winner = match chosen {
+    let winner = match eval(code(&record["winner"])?)? {
         exact_plan::Value::Option(None) => None,
         v => Some(
             v.as_number()
@@ -53,16 +55,16 @@ pub(super) fn resolve(
             }
         }
     }
-    let mut inputs = vec![];
-    for i in record["inputs"]
+    let raw_inputs = record["inputs"]
         .as_array()
-        .ok_or("missing selection inputs")?
-    {
+        .ok_or("missing selection inputs")?;
+    let mut inputs = Vec::with_capacity(raw_inputs.len());
+    for i in raw_inputs {
         let c = code(&i["code"])?;
         let value = eval(c)?
             .as_bool()
             .ok_or("selection condition is not boolean")?;
-        let reads = crate::SelectionTable::selection_reads(&program, c)?;
+        let reads = crate::SelectionTable::selection_reads(program, c)?;
         inputs.push(match i["name"].as_str() {
             Some(name) => SelectionInput::State {
                 name: name.into(),

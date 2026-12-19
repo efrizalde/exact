@@ -1016,7 +1016,7 @@ component App:
             window_host: true,
             ..Default::default()
         };
-        hooks.select_header_search(crate::selection::header_search(&plan), &mut sources);
+        hooks.select_editors(crate::selection::header_search(&plan), true, &mut sources);
         hooks.emit(&mut links);
         assert_eq!(
             sources.iter().any(|p| p.ends_with("HeaderSearch.swift")),
@@ -1063,7 +1063,7 @@ component App:
             ..Default::default()
         };
         let mut sources = Vec::new();
-        hooks.select_header_search(crate::selection::header_search(&plan), &mut sources);
+        hooks.select_editors(crate::selection::header_search(&plan), true, &mut sources);
         let mut links = String::new();
         hooks.emit(&mut links);
         assert_eq!(
@@ -1116,7 +1116,7 @@ component App:
             ..Default::default()
         };
         let mut sources = Vec::new();
-        hooks.select_header_search(false, &mut sources);
+        hooks.select_editors(false, false, &mut sources);
         assert_eq!(
             sources.iter().any(|p| p.ends_with("Inspector.swift")),
             selected

@@ -6,14 +6,14 @@ use core::cell::{Cell, RefCell};
 
 enum Entry<T> {
     Free(Option<u32>),
-    Live { count: Cell<usize>, value: T },
+    Live { count: Cell<u32>, value: T },
 }
 impl<T> Default for Entry<T> {
     fn default() -> Self {
         Self::Free(None)
     }
 }
-struct Storage<T> {
+pub(crate) struct Storage<T> {
     #[cfg(debug_assertions)]
     reclaims: u64,
     // A small scene holds only a few directory nodes in each pool. A
@@ -26,11 +26,15 @@ struct Storage<T> {
 }
 impl<T> Storage<T> {
     #[inline(always)]
-    fn held(&self, slot: u32) -> (&Cell<usize>, &T) {
+    fn held(&self, slot: u32) -> (&Cell<u32>, &T) {
         let Some(Entry::Live { count, value }) = self.pages.get(slot) else {
             unreachable!("owned pool entry")
         };
         (count, value)
+    }
+    #[inline(always)]
+    pub(crate) fn value(&self, handle: &Handle<T>) -> &T {
+        self.held(handle.slot).1
     }
 }
 /// The bytes of entries an emptied pool keeps for the next turn.
@@ -82,6 +86,10 @@ impl<T> Pool<T> {
         }
         false
     }
+    #[inline(always)]
+    pub(crate) fn with_storage<R>(&self, f: impl FnOnce(&Storage<T>) -> R) -> R {
+        f(&self.0.borrow())
+    }
     pub fn put(&self, value: T) -> Result<Handle<T>, CoreFault> {
         let mut storage = self.0.borrow_mut();
         let slot = storage.free.unwrap_or(storage.next);
@@ -104,6 +112,24 @@ impl<T> Pool<T> {
             slot,
         })
     }
+    /// Scan up to `window` recent handles (plus `handles[0]` when `check_first`) under
+    /// one pool borrow, returning a retained handle to the first matching entry.
+    pub fn find_recent(
+        &self,
+        handles: &[Handle<T>],
+        window: usize,
+        check_first: bool,
+        mut matches: impl FnMut(&T) -> bool,
+    ) -> Option<Handle<T>> {
+        let storage = self.0.borrow();
+        let start = handles.len().saturating_sub(window);
+        let first = handles[..start].first().filter(|_| check_first);
+        first
+            .into_iter()
+            .chain(handles[start..].iter().rev())
+            .find(|h| Rc::ptr_eq(&h.pool.0, &self.0) && matches(storage.value(h)))
+            .cloned()
+    }
 }
 pub(crate) struct Handle<T> {
     pool: Pool<T>,
@@ -113,7 +139,7 @@ impl<T> Handle<T> {
     /// The handle's count and value, read. Callers only read or retain from this pool
     /// while it is borrowed.
     #[inline(always)]
-    fn held<R>(&self, f: impl FnOnce(&Cell<usize>, &T) -> R) -> R {
+    fn held<R>(&self, f: impl FnOnce(&Cell<u32>, &T) -> R) -> R {
         let storage = self.pool.0.borrow();
         let (count, value) = storage.held(self.slot);
         f(count, value)
@@ -149,7 +175,7 @@ impl<T> Handle<T> {
             return None;
         };
         let owners = count.get();
-        if owners == usize::MAX {
+        if owners == u32::MAX {
             return None;
         }
         if owners != 1 {

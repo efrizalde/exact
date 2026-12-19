@@ -18,6 +18,7 @@ enum SceneTable: UInt32 {
   case authored = 12
   case label = 13
   case slop = 14
+  case scrollplacement = 15
   case site = 16
   case transform = 17
   case boxshadow = 18
@@ -137,6 +138,11 @@ struct ExactSceneScrollExtent {
   var height: Float = 0
 }
 
+struct ExactSceneScrollPlacement {
+  var node, sequence, input_epoch, kind, run: UInt32
+  var total: Float
+}
+
 struct ExactSceneDialog {
   var node: UInt32 = 0
   var commanded: UInt32 = 0
@@ -238,7 +244,8 @@ final class Snapshot {
   var inertSet: Set<UInt32> = []
   var authored: [UInt32: ExactSceneAuthored] = [:]
   var all: [UInt32] = []
-  var hasHiddenRoots = false
+  var hiddenRoots = Set<UInt32>()
+  var hasHiddenRoots: Bool { !hiddenRoots.isEmpty }
   var scrollExtentCallCount = 0
   var childrenCallCount = 0
 
@@ -406,6 +413,7 @@ final class Snapshot {
 
 // Host shims for isolated production Applier/Controls/Borders/Scroll/WorkspaceRules testing.
 let macosHasScroll = true
+let macosHasRouter = false
 let macosHasDialogs = true
 func appOpenDialogsCount(_ host: SessionView) -> Int { 0 }
 let macosHasTestIdentifiers = false
@@ -526,6 +534,7 @@ enum MacImageResults {
 }
 
 enum MacParagraph {
+  static func reader(_ view: SceneTextView) -> NSView? { view.subviews.first }
   static func configure(_ t: SceneTextView, _ s: Snapshot, _ id: UInt32, _ e: Bool, _ p: Bool) {}
 }
 
@@ -536,7 +545,7 @@ final class MacRowImages {}
 class MacChoiceBox: SceneBoxView {}
 final class AppSceneControl: SceneControlView {}
 
-final class SceneTextView: SceneIdentifiedView {
+final class SceneTextView: SceneIdentifiedView, MacAccessibilityLeaf {
   struct Label { var runs = MacInlineRuns() }
   var label: Label?
   var configurations = 0
@@ -562,6 +571,9 @@ extension NSView {
 }
 
 final class SessionView: NSView {
+  var geometryObservers: SessionView { self }
+  func moved(_ host: SessionView, _ root: UInt32) {}
+
   override var isFlipped: Bool { true }
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?
@@ -629,12 +641,6 @@ func isAppBackdropSubview(_ v: NSView) -> Bool { false }
 func isFormControlSceneKind(_ kind: UInt32) -> Bool { false }
 func macHeaderCovered(_ s: Snapshot, _ id: UInt32) -> Bool { false }
 func macTabContainer(_ s: Snapshot, _ id: UInt32) -> Bool { false }
-func prepareAppRowRecycle(_ h: SessionView, _ s: Snapshot, _ r: Revision, _ rm: [UInt32]) -> Int {
-  0
-}
-func appRowRecycleContainsOld(_ plan: Int, _ id: UInt32) -> Bool { false }
-func detachAppRecycledViews(_ h: SessionView, _ plan: Int) -> Int { 0 }
-func adoptAppRecycledViews(_ h: SessionView, _ d: Int) {}
 func postAppNativeEvent(
   _ s: UnsafeMutableRawPointer, _ t: ExactSceneTarget, _ k: Int32, _ m: String, _ snap: Snapshot
 ) -> Bool { false }
@@ -646,7 +652,12 @@ func collectTestIdentifiers(
   _ s: UnsafeMutableRawPointer, _ c: inout UInt64, _ sl: inout [UInt32: UInt64],
   _ ids: inout [UInt32: String]
 ) {}
-func revisitAppScrollOrder(_ h: SessionView, _ p: inout [ObjectIdentifier: NSView]) {}
+extension SessionView {
+  func prepareMacRowRecycle(_ s: Snapshot, _ r: Revision, _ rm: [UInt32]) -> Int { 0 }
+  func detachMacRecycledViews(_ plan: Int) -> Int { 0 }
+  func adoptMacRecycledViews(_ d: Int) {}
+}
+func appRowRecycleContainsOld(_ plan: Int, _ id: UInt32) -> Bool { false }
 @MainActor func retireAppBoxShadow(_ h: SessionView, _ id: UInt32) { h.shadows.retire(id) }
 func addGlyphTextTouched(_ set: inout Set<UInt32>, _ r: Revision) {}
 func addVectorTouched(_ set: inout Set<UInt32>, _ r: Revision, _ s: Snapshot) {}
@@ -791,10 +802,14 @@ func resolveMacFont(
   _ size: CGFloat, _ weight: UInt32, _ slant: UInt32, _ numeric: UInt32, _ family: UInt32
 ) -> NSFont { NSFont.systemFont(ofSize: size) }
 func macClippedRowImage(_ v: NSView) -> Bool { false }
-func appListPlacement(
-  _ s: UnsafeMutableRawPointer, _ id: UInt32, _ shift: UnsafeMutablePointer<Double>?,
-  _ slack: UnsafeMutablePointer<Double>?
+func appListRows(
+  _ s: UnsafeMutableRawPointer, _ id: UInt32, _ slack: UnsafeMutablePointer<Double>?
 ) -> Int { 0 }
+func appListPlaced(
+  _ raw: UnsafeMutableRawPointer, _ identity: UInt64, _ generation: UInt32,
+  _ target: UnsafePointer<ExactSceneTarget>, _ sequence: UInt32, _ epoch: UInt32, _ run: UInt32,
+  _ applied: Double, _ offset: Double, _ cancelled: Bool
+) -> Bool { true }
 func snapMacScrollTarget(_ h: SessionView, _ id: UInt32, _ sc: SceneScrollView, _ p: CGPoint)
   -> CGPoint
 { p }
@@ -988,12 +1003,42 @@ private func checkBoxLayerPixelParity() {
   control.needsDisplay = true
   let plainBezel = captureRGBA(control)
   control.setAccessibilitySelected(true)
-  _ = control.applyNativeButton(
+  let face = control.applyNativeButton(
     title: "Select", font: .systemFont(ofSize: 13), ink: nil, drawBezel: true,
     bezels: MacButtonBezels())
   control.needsDisplay = true
   let selectedPixels = captureRGBA(control)
   precondition(selectedPixels != plainBezel, "selected bezel must paint")
+  func pixels() -> CGImage {
+    face.updateLayer()
+    guard let image = face.layer?.contents else { fatalError("missing button bitmap") }
+    return image as! CGImage
+  }
+  let first = pixels()
+  face.needsDisplay = true
+  precondition(pixels() === first, "unchanged caption repainted")
+  _ = control.applyNativeButton(
+    title: "Remove", font: .systemFont(ofSize: 13), ink: nil, drawBezel: true,
+    bezels: MacButtonBezels())
+  let renamed = pixels()
+  precondition(renamed !== first, "reused the previous title")
+  control.setPressed(true)
+  control.updateLayer()
+  let down = pixels()
+  precondition(down !== renamed, "reused the released button")
+  control.setPressed(false)
+  control.updateLayer()
+  precondition(pixels() !== down, "button stayed pressed")
+  face.appearance = NSAppearance(named: .darkAqua)
+  let dark = pixels()
+  face.appearance = NSAppearance(named: .aqua)
+  precondition(pixels() !== dark, "reused a dark caption")
+  face.setFrameSize(NSSize(width: 140, height: 28))
+  let resized = pixels()
+  precondition(resized.width > first.width, "old bitmap stretched after resize")
+  root.scaleUnitSquare(to: NSSize(width: 2, height: 2))
+  precondition(pixels().width == 2 * resized.width, "button ignored page zoom")
+  root.scaleUnitSquare(to: NSSize(width: 0.5, height: 0.5))
   control.setAccessibilitySelected(false)
   control.clearNativeButton()
   control.needsDisplay = true
@@ -1420,6 +1465,8 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
       add(2, .text, 0, 4, 0, 40, 20, [])
     })
   precondition(horizontal.frame.minX == 4 && horizontal.axHidden && vertical.axHidden)
+  precondition(vertical.configurations == 3, "inertness reconfigured a stationary label")
+  checkInheritedState(host, &revNum)
 }
 
 MainActor.assumeIsolated {

@@ -514,20 +514,26 @@ impl Step {
         self.run = read;
     }
 }
+
 pub struct Frame<'a> {
     steps: &'a [Step],
-    callbacks: Vec<callback::Callback>,
-    locals: Vec<Value>,
     pub plan: &'a Plan,
     pub scope: &'a mut dyn Scope,
     stack: Vec<Value>,
-    next: usize,
+    locals: Vec<Value>,
+    callbacks: Vec<callback::Callback>,
     fuel: &'a mut Fuel,
+    next: usize,
+    callback_end: usize,
+    stack_base: usize,
+    locals_base: usize,
+    callback_base: usize,
     depth: usize,
     cut: u16,
-    result: Option<Value>,
+    done: bool,
 }
 impl<'a> Frame<'a> {
+    #[inline]
     fn new(
         steps: &'a [Step],
         plan: &'a Plan,
@@ -536,19 +542,22 @@ impl<'a> Frame<'a> {
     ) -> Self {
         Self {
             steps,
-            callbacks: Vec::new(),
-            locals: Vec::new(),
             plan,
             scope,
             stack: Vec::new(),
-            next: 0,
+            locals: Vec::new(),
+            callbacks: Vec::new(),
             fuel,
+            next: 0,
+            callback_end: usize::MAX,
+            stack_base: 0,
+            locals_base: 0,
+            callback_base: 0,
             depth: 0,
             cut: 0,
-            result: None,
+            done: false,
         }
     }
-
     fn wire(&self, index: usize) -> u32 {
         self.steps.get(index).map_or_else(
             || self.steps.last().map_or(0, |s| s.pc as u32 + 1),
@@ -556,13 +565,34 @@ impl<'a> Frame<'a> {
         )
     }
     /// A table operand of a plan that may not be the one the body came from.
+    #[inline]
     fn index(&self, s: &Step, len: usize) -> Result<u32, Trap> {
         (s.operand < len as u64)
             .then_some(s.operand as u32)
             .ok_or(Trap::Malformed { pc: s.pc })
     }
+    #[inline]
+    fn arguments(&self, count: usize) -> Option<usize> {
+        self.stack
+            .len()
+            .checked_sub(count)
+            .filter(|&at| at >= self.stack_base)
+    }
+    #[inline]
     fn pop(&mut self, pc: usize) -> Result<Value, Trap> {
-        self.stack.pop().ok_or_else(|| Trap::StackUnderflow { pc })
+        if self.stack.len() == self.stack_base {
+            return Err(Trap::StackUnderflow { pc });
+        }
+        self.stack.pop().ok_or(Trap::StackUnderflow { pc })
+    }
+    #[inline]
+    fn top_mut(&mut self, pc: usize) -> Result<&mut Value, Trap> {
+        self.stack[self.stack_base..]
+            .last_mut()
+            .ok_or(Trap::StackUnderflow { pc })
+    }
+    fn active_callback(&self) -> Option<&callback::Callback> {
+        self.callbacks[self.callback_base..].last()
     }
 }
 
@@ -583,8 +613,8 @@ impl Scratch {
     ) -> Result<Value, Trap> {
         let mut fuel = Fuel::default();
         let mut frame = Frame {
-            locals: core::mem::take(&mut self.locals),
             stack: core::mem::take(&mut self.stack),
+            locals: core::mem::take(&mut self.locals),
             ..Frame::new(steps, plan, scope, &mut fuel)
         };
         let result = execute(&mut frame)?;
@@ -597,7 +627,7 @@ impl Scratch {
 }
 
 pub fn run(steps: &[Step], plan: &Plan, scope: &mut dyn Scope) -> Result<Value, Trap> {
-    evaluate(steps, plan, scope, &mut Fuel::default(), 0, 0)
+    run_at_depth(steps, plan, scope, 0)
 }
 
 /// Evaluate `steps` at an explicit call depth (used by compiled-once component prop
@@ -608,7 +638,13 @@ pub fn run_at_depth(
     scope: &mut dyn Scope,
     depth: usize,
 ) -> Result<Value, Trap> {
-    evaluate(steps, plan, scope, &mut Fuel::default(), depth, 0)
+    let mut fuel = Fuel::default();
+    let mut f = Frame {
+        stack: Vec::with_capacity(steps.len().min(16)),
+        depth,
+        ..Frame::new(steps, plan, scope, &mut fuel)
+    };
+    execute(&mut f)
 }
 
 /// Evaluate an expression unit with pre-populated outer locals (used for marked write arguments).
@@ -642,17 +678,7 @@ where
 {
     let mut fuel = Fuel::default();
     let mut f = Frame::new(steps, plan, scope, &mut fuel);
-    loop {
-        if let Some(c) = f.callbacks.last() {
-            if f.next == c.end {
-                let pc = f.wire(c.end) as usize;
-                (c.resume)(&mut f, pc)?;
-                continue;
-            }
-        }
-        let Some(step) = steps.get(f.next) else {
-            return Err(Trap::NoResult);
-        };
+    execute_with(&mut f, |f, step| {
         if f.callbacks.is_empty() {
             if let Ok(index) = markers.binary_search(&(step.pc as u32)) {
                 let binds_id = code.get(step.pc + 1) == Some(&(Opcode::BindLocal as u8));
@@ -660,57 +686,49 @@ where
                 if binds_id {
                     let key = made.ok_or(Trap::Malformed { pc: step.pc })?;
                     f.stack.push(key);
-                    f.next += 1;
-                    continue;
+                    return Ok(());
                 }
             }
         }
-        f.next += 1;
-        (step.run)(&mut f, step)?;
-        if let Some(result) = f.result.take() {
-            return Ok(result);
-        }
-    }
+        (step.run)(f, step)
+    })
 }
+
 #[derive(Default)]
 struct Fuel {
     lists: usize,
     calls: usize,
 }
-fn evaluate(
-    steps: &[Step],
-    plan: &Plan,
-    scope: &mut dyn Scope,
-    fuel: &mut Fuel,
-    depth: usize,
-    cut: u16,
-) -> Result<Value, Trap> {
-    let mut f = Frame {
-        stack: Vec::with_capacity(16),
-        depth,
-        cut,
-        ..Frame::new(steps, plan, scope, fuel)
-    };
-    execute(&mut f)
+
+#[inline(never)]
+fn resume_callback(f: &mut Frame<'_>) -> Result<(), Trap> {
+    let c = f.active_callback().ok_or(Trap::NoResult)?;
+    (c.resume)(f, f.wire(c.end) as usize)
 }
 
 fn execute(f: &mut Frame<'_>) -> Result<Value, Trap> {
+    execute_with(f, |f, step| (step.run)(f, step))
+}
+
+fn execute_with(
+    f: &mut Frame<'_>,
+    mut dispatch: impl FnMut(&mut Frame<'_>, &Step) -> Result<(), Trap>,
+) -> Result<Value, Trap> {
+    let steps = f.steps;
     loop {
-        if let Some(c) = f.callbacks.last() {
-            if f.next == c.end {
-                let pc = f.wire(c.end) as usize;
-                (c.resume)(f, pc)?;
-                continue;
-            }
+        if f.next == f.callback_end {
+            resume_callback(f)?;
+            continue;
         }
-        let Some(step) = f.steps.get(f.next) else {
-            return Err(Trap::NoResult);
+        let Some(step) = steps.get(f.next) else {
+            return if f.done {
+                Ok(f.pop(0).unwrap_or(Value::Unit))
+            } else {
+                Err(Trap::NoResult)
+            };
         };
         f.next += 1;
-        (step.run)(f, step)?;
-        if let Some(result) = f.result.take() {
-            return Ok(result);
-        }
+        dispatch(f, step)?;
     }
 }
 
@@ -766,7 +784,26 @@ pub mod op {
                 .scope
                 .executable(derive)
                 .ok_or(Trap::Malformed { pc: s.pc })?;
-            evaluate(&body, f.plan, f.scope, f.fuel, f.depth + 1, cut)?
+            // A derive starts above the caller's values and suspended callbacks.
+            // A trap discards the entire evaluation, including the borrowed storage.
+            let mut child = Frame {
+                stack_base: f.stack.len(),
+                locals_base: f.locals.len(),
+                callback_base: f.callbacks.len(),
+                stack: core::mem::take(&mut f.stack),
+                locals: core::mem::take(&mut f.locals),
+                callbacks: core::mem::take(&mut f.callbacks),
+                depth: f.depth + 1,
+                cut,
+                ..Frame::new(&body, f.plan, f.scope, f.fuel)
+            };
+            let result = execute(&mut child)?;
+            child.stack.truncate(child.stack_base);
+            child.locals.truncate(child.locals_base);
+            f.stack = child.stack;
+            f.locals = child.locals;
+            f.callbacks = child.callbacks;
+            result
         } else {
             f.scope.derive(derive, s.pc)?
         };
@@ -856,9 +893,7 @@ pub mod op {
             return Err(Trap::Malformed { pc: s.pc });
         }
         let start = f
-            .stack
-            .len()
-            .checked_sub(arity)
+            .arguments(arity)
             .ok_or(Trap::StackUnderflow { pc: s.pc })?;
         let args = f.stack.split_off(start);
         f.scope.send(index, source, args, s.pc)
@@ -870,9 +905,7 @@ pub mod op {
             return Err(Trap::Malformed { pc: s.pc });
         }
         let start = f
-            .stack
-            .len()
-            .checked_sub(arity)
+            .arguments(arity)
             .ok_or(Trap::StackUnderflow { pc: s.pc })?;
         let args = f.stack.split_off(start);
         f.scope.command(name, args, s.pc)
@@ -890,26 +923,25 @@ pub mod op {
             .checked_mul(2)
             .ok_or(Trap::StackUnderflow { pc: s.pc })?;
         let start = f
-            .stack
-            .len()
-            .checked_sub(count)
+            .arguments(count)
             .ok_or(Trap::StackUnderflow { pc: s.pc })?;
-        let pairs = f.stack.split_off(start);
-        let json = native_props::serialize(&pairs).ok_or(Trap::TypeMismatch {
+        let json = native_props::serialize(&f.stack[start..]).ok_or(Trap::TypeMismatch {
             pc: s.pc,
             op: Opcode::NativeProps,
         })?;
         if json.len() > exact_plan::strings::MAX_STRING {
             return Err(Trap::StringTooLong { pc: s.pc });
         }
+        f.stack.truncate(start);
         f.stack.push(Value::str(&json));
         Ok(())
     }
     pub fn finish(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        if !f.callbacks.is_empty() {
+        if f.callbacks.len() != f.callback_base {
             return Err(Trap::Malformed { pc: s.pc });
         }
-        f.result = Some(f.stack.pop().unwrap_or(Value::Unit));
+        f.done = true;
+        f.next = f.steps.len();
         Ok(())
     }
 }

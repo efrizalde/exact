@@ -326,6 +326,7 @@ pub fn default_display(name: &str) -> Option<Display> {
         "table" => Display::Table,
         "tbody" | "tr" => Display::TableRow,
         "td" => Display::TableCell,
+        "caption" => Display::Block,
         _ if form_control(name) => Display::InlineBlock,
         "html" | "body" | "div" | "p" | "section" | "article" | "main" | "header" | "footer"
         | "aside" | "nav" | "hgroup" | "search" | "figure" | "figcaption" | "form" | "h1"
@@ -567,6 +568,16 @@ fn harness_after_head(html: &Html, source: &str) -> bool {
 }
 
 impl<'a> Document<'a> {
+    pub fn unique_id(&self, id: &str) -> Option<usize> {
+        let mut matches = self
+            .elements
+            .iter()
+            .enumerate()
+            .filter(|(_, element)| element.attrs.get("id").is_some_and(|value| value == id));
+        let (index, _) = matches.next()?;
+        matches.next().is_none().then_some(index)
+    }
+
     pub fn ancestors(&self, index: usize) -> impl Iterator<Item = usize> + '_ {
         std::iter::successors(self.elements[index].parent, |&parent| {
             self.elements[parent].parent
@@ -628,7 +639,7 @@ impl<'a> Document<'a> {
         let mut scripts = 0;
         let mut setup = false;
         let mut style_change_loaded = false;
-        let mut onload_fn: Option<(String, bool)> = None;
+        let mut onload_fn = None;
         let mut raw_inline_scripts: Vec<(usize, bool, String)> = Vec::new();
         let mut font_sheet = false;
         let mut inline_time = None;
@@ -750,15 +761,10 @@ impl<'a> Document<'a> {
             }
             result.push(html.root_element(), None);
             let (script_index, in_body, source) = raw_inline_scripts.pop().unwrap();
-            let (when, parsed) = if let Some((ref fn_name, waits_fonts)) = onload_fn {
-                let parsed = mutations::parse_script(
-                    &source,
-                    Some(fn_name),
-                    !waits_fonts,
-                    style_change_loaded,
-                    &result,
-                )?;
-                let when = if waits_fonts {
+            let (when, parsed) = if let Some(handler) = onload_fn {
+                let parsed =
+                    mutations::parse_script(&source, Some(&handler), style_change_loaded, &result)?;
+                let when = if handler.waits_fonts {
                     When::LoadAndFonts
                 } else {
                     When::Load
@@ -767,8 +773,7 @@ impl<'a> Document<'a> {
             } else {
                 // Check for inline `window.onload = function() { ... }` or `document.fonts.ready.then(() => { ... })` or straight-line body script.
                 let (when, body_str) = unwrap_mutation_script(&source)?;
-                let parsed =
-                    mutations::parse_script(body_str, None, false, style_change_loaded, &result)?;
+                let parsed = mutations::parse_script(body_str, None, style_change_loaded, &result)?;
                 if !when.installs_load_handler()
                     && (!in_body || last_layout_input.is_some_and(|last| last > script_index))
                 {

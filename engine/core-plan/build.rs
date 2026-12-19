@@ -87,7 +87,10 @@ macro_rules! admission {
                     emit(&format!("style.{name}"), &format!("Paint({})", id as u16));
                 }
             }
-            $(if (image_nodes || $key != "node.Image")
+            let geometry = env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
+                || env::var_os("CARGO_CFG_EXACT_GEOMETRY_OBSERVERS").is_some();
+            $(if (geometry || !matches!($key, "handlers.event.resize" | "handlers.event.intersect"))
+                && (image_nodes || $key != "node.Image")
                 && (vectors || $key != "style.transform")
                 && ($key != "style.control_size" || env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
                     || env::var_os("CARGO_CFG_EXACT_BUTTON_METRICS").is_some()) {
@@ -179,6 +182,7 @@ fn main() {
     let level = rows(&heading["fields"]).find(|f| f[0] == "level").unwrap();
     let bounds = &level[2];
     writeln!(out, "pub const HEADING_LEVEL: [u32; 2] = {bounds};").unwrap();
+    println!("cargo:rustc-check-cfg=cfg(exact_geometry_observers)");
     println!("cargo:rustc-check-cfg=cfg(exact_button_metrics)");
     println!("cargo:rustc-check-cfg=cfg(exact_core_product)");
     println!("cargo:rustc-check-cfg=cfg(exact_native)");

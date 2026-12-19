@@ -5,9 +5,9 @@
     "name": "routed-href",
     "post": "",
     "pre": "",
-    "read": "text",
+    "read": "link",
     "selection": "routes.rs:navigation_helpers; routes.rs:fragment_href",
-    "value": "Fragment",
+    "value": "Fragment /away#target",
     "view": "      link href=@\n        text \"Fragment\" testId=\"@\"\n      button press=edit@\n        text \"Change\"\n"
   }
 }

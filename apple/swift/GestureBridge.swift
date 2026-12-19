@@ -91,16 +91,13 @@ class ReorderGrip: UIGestureRecognizer {
   }
 }
 
-@MainActor @inline(__always)
-private func cancelFoldAnimations<T: UIView>(_: T, _: CALayer, verticalOnly: Bool) {}
-@MainActor @inline(__always)
-private func syncFoldGestureDrag<T: AnyObject>(_: T, _: AnyObject, height: CGFloat) {}
-@MainActor @inline(__always)
-private func cancelFoldGestureHeight<T: AnyObject>(_: T, _: UIView, _: CALayer?) {}
-@MainActor @inline(__always)
-private func clearFoldGestureDrag<T: AnyObject>(_: T, _: AnyObject) {}
-@MainActor @inline(__always)
-private func syncFoldHeightDrag<T: AnyObject>(_: T, node: UInt32, view: UIView?, active: Bool) {}
+@MainActor private func cancelFoldAnimations(_: some UIView, _: CALayer, verticalOnly: Bool) {}
+@MainActor private func syncFoldGestureDrag(_: some AnyObject, _: AnyObject, height: CGFloat) {}
+@MainActor private func cancelFoldGestureHeight(_: some AnyObject, _: UIView, _: CALayer?) {}
+@MainActor private func clearFoldGestureDrag(_: some AnyObject, _: AnyObject) {}
+@MainActor private func syncFoldHeightDrag(
+  _: some AnyObject, node: UInt32, view: UIView?, active: Bool
+) {}
 
 // Each grip has its own recognizer, but a reorder session owns one contact.
 @MainActor

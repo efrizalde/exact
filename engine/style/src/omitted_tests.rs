@@ -64,7 +64,7 @@ fn omitted_record_lookup_visits_only_the_three_chain_records() {
 fn seeded_scan_once_fails_the_same_record_lookup_bound() {
     let (mut table, key) = table(8, 0);
     accept(&table, key).unwrap();
-    table.1["seed_scan"] = true.into();
+    table.1.seed_scan = true;
     let e = accept(&table, key).unwrap_err();
     eprintln!("scan seed refused: {e}");
     assert_eq!(e, "chain lookup visits 12 records; bound is 3");
@@ -114,4 +114,16 @@ fn seeded_non_record_payload_refuses_without_panicking() {
     assert!(
         matches!(result, Err(e) if e == "invalid selection payload; rebuild development sites")
     );
+}
+
+#[test]
+fn seeded_selection_keys_cannot_alias_other_declarations() {
+    for field in ["rows", "tokens"] {
+        let result = seed_wire(|payload, _| {
+            let entry = serde_json::json!({"candidates": [], "tuples": []});
+            payload[field]["0"] = entry.clone();
+            payload[field]["00"] = entry;
+        });
+        assert!(matches!(result, Err(e) if e.contains("key")), "{field}");
+    }
 }

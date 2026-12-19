@@ -73,8 +73,8 @@ pub(super) fn group_sizes_only(
 }
 
 impl Build<'_, '_, '_> {
-    pub(super) fn subtree_has_text(&self, index: usize) -> bool {
-        if self.styles[index].hidden {
+    pub(super) fn subtree_needs_text_metrics(&self, index: usize) -> bool {
+        if self.styles[index].hidden || self.independent_text.contains(&index) {
             return false;
         }
         self.doc.elements[index]
@@ -82,7 +82,7 @@ impl Build<'_, '_, '_> {
             .iter()
             .any(|child| match child {
                 Child::Text(t) => !css_whitespace(t),
-                Child::Element(id) => self.subtree_has_text(*id),
+                Child::Element(id) => self.subtree_needs_text_metrics(*id),
             })
     }
 
@@ -262,7 +262,8 @@ impl Build<'_, '_, '_> {
                 && children.iter().all(|child| match child {
                     Child::Text(t) => css_whitespace(t),
                     Child::Element(id) => {
-                        fixed_inline(&self.computed[*id].style) && !self.subtree_has_text(*id)
+                        fixed_inline(&self.computed[*id].style)
+                            && !self.subtree_needs_text_metrics(*id)
                     }
                 });
         }
@@ -295,7 +296,7 @@ impl Build<'_, '_, '_> {
                     || self.doc.elements[*id].name == "br"
                     || (inline(s.display)
                         && s.display != Display::Inline
-                        && (!self.subtree_has_text(*id)
+                        && (!self.subtree_needs_text_metrics(*id)
                             || (s.font.ready(self.doc) && atomic(s.display))))
             }
         });

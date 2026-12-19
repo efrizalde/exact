@@ -86,13 +86,25 @@ component App
 fn geometry_resource_selects_only_the_requested_owner_measurements() {
     for (field, keyboard) in [
         ("keyboard: Keys?", true),
+        ("keyboard: Guide?", true),
+        ("keyboard: Near?", true),
+        ("keyboard: Away?", true),
+        ("keyboard: Occupancy?", true),
         ("observations: Observed?", true),
+        ("observations: Floating?", true),
         ("observations: Minimum?", false),
     ] {
         let source = r#"
 type Keys = { docked: bool? }
+type Guide = { guide: Rect? }
+type Near = { near: Flags? }
+type Away = { away: Flags? }
+type Flags = { bottom: bool }
+type Occupancy = { occupancy: Rect? }
+type Rect = { x: number }
 type Insets = { bottom: number }
 type Observed = { keyboard: Insets? }
+type Floating = { keyboardUndocked: Insets? }
 type Minimum = { systemMinimumLayoutMargins: Insets? }
 type Box = { available: bool, FIELD }
 component App
@@ -106,6 +118,23 @@ component App
         let policy = owner_policy(&plan);
         assert!(policy.enabled, "{field}");
         assert_eq!(policy.owner_keyboard, keyboard, "{field}");
+        let tracking = matches!(field, "keyboard: Near?" | "keyboard: Away?");
+        let followed = tracking
+            || matches!(
+                field,
+                "observations: Floating?" | "keyboard: Guide?" | "keyboard: Keys?"
+            );
+        assert_eq!(policy.samples_bands(), followed, "{field}");
+        let mut out = String::new();
+        crate::build::swift_hooks::SwiftHooks {
+            owner: policy,
+            viewport: true,
+            ..Default::default()
+        }
+        .emit(&mut out);
+        assert_eq!(out.contains("KeyboardHost.keyboardGuide(in:"), followed);
+        assert_eq!(out.contains("activeWhenNearEdge:"), tracking, "{field}");
+        assert_eq!(out.contains("activeWhenAwayFrom:"), tracking, "{field}");
         assert!(!policy.regions && !policy.chain && !policy.inset_padding);
     }
 }

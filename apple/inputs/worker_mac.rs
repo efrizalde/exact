@@ -10,6 +10,12 @@ use names::IdentifierRows;
 #[path = "worker_inspector.rs"]
 mod inspector;
 
+#[cfg(exact_host_appkit)]
+#[path = "worker_list_placement.rs"]
+mod list_placement;
+#[cfg(exact_host_appkit)]
+pub use list_placement::*;
+
 // The caller transfers an unmeasured context with immutable font descriptors.
 // Only the engine thread may create or access the lazy measurement caches.
 struct MacFontSeed(ContextStyledMeasure);
@@ -218,6 +224,11 @@ pub(super) fn apply_window(
             .loaded
             .engine
             .update_column(id, sample, geometry.0, geometry.1),
+        #[cfg(exact_native)]
+        WindowEvent::PlaceLists(pixel) => {
+            core.loaded.engine.set_list_placement(true, pixel);
+            return Verdict::Accepted;
+        }
         WindowEvent::TextScale(scale) => core.loaded.engine.set_text_scale(scale),
         WindowEvent::Page {
             focused,
@@ -329,6 +340,14 @@ pub(super) struct WindowRequests {
 #[cfg(all(exact_native, exact_host_appkit))]
 impl WorkerCore {
     pub(super) fn post_window_input(&mut self, event: Event) -> Verdict {
+        // Each report sets the gesture it belongs to, as main does before a direct post.
+        if let Event::Observed { record, .. } = &event {
+            if record.kind == exact_scene::Observed::Scroll as u32 {
+                self.loaded
+                    .engine
+                    .set_scroll_interactive(record.interaction != 0);
+            }
+        }
         let request = match &event {
             Event::Shown { input, .. } => match **input {
                 Event::Native {
@@ -858,9 +877,9 @@ pub(super) struct Frame {
     #[cfg(all(exact_host_appkit, exact_native))]
     column: exact_apple_session::ColumnRectC,
     #[cfg(all(exact_host_appkit, exact_native))]
-    scroll_targets: Vec<(ContentOwnerId, Option<SafeAreaInsets>)>,
+    scroll_targets: Vec<(ContentOwnerId, u8, Option<ScrollMeasurement>)>,
     #[cfg(exact_host_appkit)]
-    list_placements: BTreeMap<u32, exact_apple_session::ListPlacement>,
+    list_rows: BTreeMap<u32, exact_apple_session::ListRows>,
     #[cfg(all(exact_core_product, exact_tier2_text))]
     fonts: exact_apple_session::tier2_text::appkit::DrawFonts,
     quiet: Quiet,
@@ -922,34 +941,6 @@ pub unsafe extern "C" fn exact_worker_font_ref(
 ) -> *const c_void {
     let s = &*raw.cast::<WorkerSession>();
     s.frame_value(|frame| frame.fonts.get(face, size_bits))
-}
-
-/// # Safety
-/// Supply the live worker session for the presenting window and a null
-/// or writable pointer for each placement output.
-#[cfg(exact_host_appkit)]
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_list_placement_v2(
-    raw: *mut c_void,
-    node: u32,
-    shift: *mut f64,
-    end_slack: *mut f64,
-) -> usize {
-    let s = &*raw.cast::<WorkerSession>();
-    let placement = s.frame_value(|frame| {
-        frame
-            .list_placements
-            .get(&node)
-            .copied()
-            .unwrap_or_default()
-    });
-    if !shift.is_null() {
-        *shift = placement.shift;
-    }
-    if !end_slack.is_null() {
-        *end_slack = placement.end_slack;
-    }
-    placement.count
 }
 
 impl Projection {
@@ -1022,12 +1013,12 @@ impl WorkerCore {
             shown,
             quiet,
             #[cfg(exact_host_appkit)]
-            list_placements: self
+            list_rows: self
                 .live_scroll_nodes
                 .iter()
                 .take_while(|_| has_lists)
                 .copied()
-                .filter_map(|node| Some((node, self.loaded.engine.list_placement(node)?)))
+                .filter_map(|node| Some((node, self.loaded.engine.list_rows(node)?)))
                 .collect(),
             #[cfg(exact_native)]
             revision: revision.header.revision,
@@ -1367,16 +1358,19 @@ pub unsafe extern "C" fn exact_worker_next_scroll_geometry(
     raw: *mut c_void,
     cursor: *mut usize,
     out: *mut ContentOwnerId,
-    prior: *mut SafeAreaInsets,
+    fields: *mut u8,
+    prior: *mut ScrollMeasurement,
 ) -> i32 {
     let session = &*raw.cast::<WorkerSession>();
-    let Some((id, edges)) = session.frame_value(|f| f.scroll_targets.get(*cursor).copied()) else {
+    let Some((id, mask, sample)) = session.frame_value(|f| f.scroll_targets.get(*cursor).copied())
+    else {
         return 0;
     };
     *cursor += 1;
     out.write(id);
-    if let Some(insets) = edges {
-        prior.write(insets);
+    fields.write(mask);
+    if let Some(value) = sample {
+        prior.write(value);
         2
     } else {
         1
@@ -1391,10 +1385,10 @@ pub unsafe extern "C" fn exact_worker_update_scroll_geometry(
     raw: *mut c_void,
     revision: u64,
     id: ContentOwnerId,
-    adjusted: *const SafeAreaInsets,
+    sample: *const ScrollMeasurement,
 ) -> i32 {
     let session = &mut *raw.cast::<WorkerSession>();
     session.post_window("scroll geometry", (-1, -2), |worker| {
-        worker.update_scroll_geometry(revision, id, adjusted.as_ref().copied())
+        worker.update_scroll_geometry(revision, id, sample.as_ref().copied())
     })
 }

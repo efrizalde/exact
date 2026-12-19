@@ -171,6 +171,7 @@ fn a_zero_inset_caption_replaces_and_restores_the_default() {
 fn repeated_rows_share_computed_and_solver_styles() {
     use exact_core::{layout_seam::LayoutDriver, SlotId};
 
+    const STYLES: u32 = 48;
     let mut driver = crate::inspectable_driver();
     let slot = SlotId::initial;
     let kind = LayoutKind::Container;
@@ -182,9 +183,9 @@ fn repeated_rows_share_computed_and_solver_styles() {
 
     let mount_rows = |driver: &mut CoreLayoutDriver| {
         driver.begin();
-        for i in 1..=24 {
+        for i in 1..=2 * STYLES {
             let mut style = ComputedStyle::default();
-            style.padding[0] = StyleValue::Length((i as i32 - 1) % 12 * 64);
+            style.padding[0] = StyleValue::Length(((i - 1) % STYLES) as i32 * 64);
             assert!(driver
                 .mount(slot(i), Some(slot(0)), kind, &style, "", None)
                 .unwrap());
@@ -202,13 +203,13 @@ fn repeated_rows_share_computed_and_solver_styles() {
         let (job, key) = driver.solver_box(slot(i)).unwrap();
         job.tree().style(key)
     };
-    for i in 1..=12 {
+    for i in 1..=STYLES {
         assert_eq!(
             computed(i).padding[0],
             StyleValue::Length((i as i32 - 1) * 64)
         );
-        assert!(Rc::ptr_eq(computed(i), computed(i + 12)));
-        assert!(core::ptr::eq(solved(i), solved(i + 12)));
+        assert!(Rc::ptr_eq(computed(i), computed(i + STYLES)));
+        assert!(core::ptr::eq(solved(i), solved(i + STYLES)));
     }
 }
 

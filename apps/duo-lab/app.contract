@@ -54,6 +54,41 @@ type KeyboardRow = {
   id: number,
 }
 
+type KeyboardFrame = { x: number, y: number, width: number, height: number }
+type KeyboardEdges = { top: bool, right: bool, bottom: bool, left: bool }
+type KeyboardFacts = { guide: KeyboardFrame?, occupancy: KeyboardFrame?, near: KeyboardEdges?, away: KeyboardEdges? }
+type EditorBox = { keyboard: KeyboardFacts? }
+
+fn keyboardGuide(box: EditorBox) -> string =
+  match box.keyboard {
+    case some(keys) => match keys.guide {
+      case some(r) => `Guide at (${round(r.x)}, ${round(r.y)}), ${round(r.width)} × ${round(r.height)}`,
+      case none => "Guide unavailable"
+    },
+    case none => "Waiting for keyboard guide"
+  }
+
+fn keyboardDepth(box: EditorBox) -> string =
+  match box.keyboard {
+    case some(keys) => match keys.occupancy {
+      case some(r) => `Docked height ${round(r.height)} pt`,
+      case none => "Docked height unavailable"
+    },
+    case none => "Waiting for keyboard height"
+  }
+
+fn edgeNames(flags: KeyboardEdges?) -> string =
+  match flags {
+    case some(e) => (e.top || e.right || e.bottom || e.left) ? `${e.top ? " top" : ""}${e.right ? " right" : ""}${e.bottom ? " bottom" : ""}${e.left ? " left" : ""}` : " none",
+    case none => " unavailable"
+  }
+
+fn keyboardEdges(box: EditorBox) -> string =
+  match box.keyboard {
+    case some(keys) => `Near${edgeNames(keys.near)} · Away${edgeNames(keys.away)}`,
+    case none => "Waiting for keyboard edges"
+  }
+
 style Screen:
   position="absolute"
   top=0
@@ -113,6 +148,7 @@ component DuoLab:
   resource rows = imageRows() as shape ImageRow[]
   resource doc = document() as shape Document
   resource feed = feed() as shape FeedRow[]
+  resource editorBox = exactGeometry("keyboard-editor") as shape EditorBox
   resource keyboardRows = keyboardRows() as shape KeyboardRow[]
   state arrangementSeed = ArrangementSettings(layout="split", titleDisplay="automatic", barMinimization="automatic", safeAreaAdjustment="automatic", contentScroll="automatic")
   state selected = 1
@@ -307,6 +343,10 @@ component DuoLab:
                           box-sizing="border-box"
                         button press=checkDismissBack testId="keyboard-dismiss-back":
                           text "Dismiss keyboard and go Back"
+                        column gap=4:
+                          text keyboardGuide(editorBox) testId="keyboard-editor-guide"
+                          text keyboardDepth(editorBox) testId="keyboard-editor-occupancy"
+                          text keyboardEdges(editorBox) testId="keyboard-editor-edges"
                         text "If a blank band appears, tap Share immediately. The file keeps the recent geometry from before the share sheet."
                   if entry.name == "keyboard-form":
                     list id=`keyboard-scroll-${entry.id}` flex=1 min-height=0 listStyle="inset-grouped" class=ReadableList testId="keyboard-long-form":

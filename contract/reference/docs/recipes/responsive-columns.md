@@ -53,7 +53,7 @@ For paging on iOS, group cards into rows and put `reachend=` on a
 [long list recipe](long-lists.md). A plain scroller has no collection edges.
 Use `scroll=` on it to read offsets.
 
-Only the web delivers `intersect`. Put one marker after the columns, inside
+The web and macOS deliver `intersect`. Put one marker after the columns, inside
 their scroller. The bottom margin below starts the next page when the marker
 comes within 800 pixels of the visible area.
 
@@ -77,7 +77,7 @@ component Feed
             height=1 testId="load-more"
 ```
 
-The web reports the marker's initial visibility and each entry and exit.
+Both hosts report the marker's initial visibility and each entry and exit.
 Ignore exits. Remount the keyed marker after appending to fill a short page.
 Remove it at the end. A server feed also skips while a request is pending
 and rekeys only after appending its answer.

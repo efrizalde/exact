@@ -333,6 +333,12 @@ internal fun SceneNode.moveScroll(x: Float, y: Float): Boolean {
     return reportOffset != before
 }
 
+internal interface VideoTouch {
+    val accessibilityView: android.view.View? get() = null
+    fun hitsBar(fromBottomDp: Float): Boolean
+    fun tap()
+}
+
 internal fun shouldFirePressOnUp(
     dragging: Boolean,
     downTargetId: Int,
@@ -343,12 +349,17 @@ internal fun shouldFirePressOnUp(
     upX: Float,
     upY: Float,
     touchSlopPx: Float,
+    videoTap: VideoTouch? = null,
 ): Boolean {
     if (dragging || downTargetId == 0) return false
     // The down point passed the transformed hit test. Motion within slop stays a tap.
     if (ExactCanvasView.exceededTouchSlop(abs(upX - downX), abs(upY - downY), touchSlopPx)) return false
     val live = scene.nodes[downTargetId] ?: return false
-    return !live.inert && !live.isDisabled && !live.isPointerNone && live.isPressable && live.generation == downTargetGen
+    if (live.inert || live.isDisabled || live.isPointerNone || live.generation != downTargetGen) return false
+    if (EXACT_VIDEO_CONTROLS_ENABLED && videoTap != null) {
+        return live.kind == KIND_VIDEO && scene.videoControls?.invoke(live.id) === videoTap
+    }
+    return live.isPressable
 }
 
 internal fun OverScroller.releaseScroll(

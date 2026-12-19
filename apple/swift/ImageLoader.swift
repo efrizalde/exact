@@ -126,11 +126,6 @@ final class ImageLoader {
       statsLock.unlock()
     #endif
   }
-  func cachedAssetImage(named name: String, pixels: CGSize) -> CGImage? {
-    dispatchPrecondition(condition: .onQueue(.main))
-    let (cacheKey, _) = assetKey(name, pixels)
-    return lookupDecoded(cacheKey)?.image.cgImage
-  }
   func assetKey(_ name: String, _ pixels: CGSize) -> (NSString, Int) {
     let styleRaw = UITraitCollection.current.userInterfaceStyle.rawValue
     let rawMax = max(1, Int(ceil(max(pixels.width, pixels.height))))

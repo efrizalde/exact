@@ -53,7 +53,7 @@ func remountReleasedReadoutsHook(_ s: SessionView, _ snap: Snapshot) {
   var (lv, ll) = ([ObjectIdentifier: UIView](), [ObjectIdentifier: CALayer]())
   for id in ordered {
     _ = s.mount(
-      id, ordering: true, tail: false, framing: live.contains(id), skipOrder: false,
+      id, ordering: true, tail: false, framing: live.contains(id),
       lastView: &lv, lastLayer: &ll)
   }
 }

@@ -130,6 +130,39 @@ fn a_reply_decoded_against_the_held_list_builds_only_what_changed() {
     }
 }
 
+#[test]
+fn held_strings_keep_only_the_matching_prefix_across_fields() {
+    for width in [16, 17] {
+        let shape = Shape::record(
+            (0..width)
+                .map(|i| (format!("k{i}"), Shape::String))
+                .collect::<Vec<_>>(),
+        );
+        let held = Value::record(vec![Value::str("héllo world"); width]);
+        let mut body = String::from(r#"{"k0":"h\u00e9llo there","k1":"h\u00e9","k2":"""#);
+        for i in (3..width).rev() {
+            body.push_str(&format!(r#","k{i}":"héllo world""#));
+        }
+        body.push('}');
+        let selection = Selection {
+            pointer: &[],
+            shape: &shape,
+            errors: false,
+            held: Some(&held),
+            repeat: false,
+        };
+        let (Some(Value::Record(fields)), counts) =
+            select::<Converted>(body.as_bytes(), &selection)
+        else {
+            panic!("expected a record with {width} fields");
+        };
+        assert_eq!(fields[0].as_str(), Some("héllo there"));
+        assert_eq!(fields[1].as_str(), Some("hé"));
+        assert_eq!(fields[2].as_str(), Some(""));
+        assert_eq!(counts.copied, "héllo therehé".len() as u64);
+    }
+}
+
 /// Whether the equal reply's decode copied anything, with the list built eagerly: the seed
 /// the equal-reply check refuses.
 #[test]

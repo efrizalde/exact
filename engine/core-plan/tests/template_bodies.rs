@@ -239,3 +239,71 @@ fn opening_a_closed_arm_keeps_its_plan_paged() {
     );
     assert!(!p.is_code_materialized());
 }
+
+#[test]
+fn one_render_shares_the_stack_across_bindings_and_their_derives() {
+    use exact_core_eval::{Scope, Trap};
+    use exact_plan::{SlotsId, Value};
+    use std::rc::Rc;
+
+    struct Input {
+        body: Rc<[Step]>,
+        reads: usize,
+    }
+    impl Scope for Input {
+        fn slot(&mut self, _: SlotsId, _: usize) -> Result<Value, Trap> {
+            self.reads += 1;
+            Ok(Value::str("row"))
+        }
+        fn executable(&self, id: u32) -> Option<Rc<[Step]>> {
+            (id == 0).then(|| self.body.clone())
+        }
+        fn cut(&self, _: Option<u32>) -> Option<u16> {
+            Some(0)
+        }
+    }
+
+    let calls = |expr: &str, expected_reads| {
+        let rows = format!("        text {expr}\n").repeat(32);
+        let mut p = compile(&format!(
+            "component App:\n  state label = \"row\"\n  derive title = label.toUpperCase()\n  view:\n    view:\n      if true:\n{rows}"
+        ));
+        // Execute the derive on every read so the measurement includes nested frames.
+        p.derives[0].unsettled = true;
+        let mut input = Input {
+            body: lower(p.code(p.derives[0].body)).unwrap().into(),
+            reads: 0,
+        };
+        let links = exact_core_plan::REGIONS;
+        let forest = (links.lower)(&p, lower, None, None, None).unwrap();
+        let render = |scope: &mut Input| {
+            (links.render)(
+                forest.as_ref(),
+                &p,
+                scope,
+                &Default::default(),
+                &Default::default(),
+                &mut None,
+            )
+            .unwrap()
+        };
+        drop(render(&mut input));
+        input.reads = 0;
+        let before = COUNT.get().0;
+        let (rows, _) = render(&mut input);
+        let allocations = COUNT.get().0 - before;
+        assert_eq!(input.reads, expected_reads);
+        assert_eq!(rows.len(), 32);
+        assert!(rows
+            .iter()
+            .all(|node| node.row.text == Some(Value::str("ROW"))));
+        allocations
+    };
+    let literal = calls("\"ROW\"", 0);
+    let dynamic = calls("title", 32);
+    println!("32 text rows used {dynamic} allocations for bindings and {literal} for literals");
+    assert!(
+        dynamic <= literal + 1,
+        "{dynamic} allocations for bindings, {literal} for literals"
+    );
+}

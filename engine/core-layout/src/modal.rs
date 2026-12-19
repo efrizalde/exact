@@ -74,14 +74,11 @@ impl CoreLayoutDriver {
         kind: LayoutKind,
         style: &ComputedStyle,
     ) -> Result<(Rc<ComputedStyle>, Rc<BoxStyle>), CoreFault> {
-        let space = if kind.is_top_layer() {
-            self.nodes
-                .find(&slot_key(id))
-                .and_then(|m| m.root_space())
-                .unwrap_or_default()
-        } else {
-            Constraints::default()
-        };
+        let space = kind
+            .is_top_layer()
+            .then(|| self.nodes.find(&slot_key(id)).and_then(|m| m.root_space()))
+            .flatten()
+            .unwrap_or_default();
         self.styled(id, kind, style, space)
     }
 
@@ -98,14 +95,7 @@ impl CoreLayoutDriver {
         } else {
             self.covered.remove(&id);
         }
-        let Some(meta) = self.nodes.find(&slot_key(id)) else {
-            return Ok(());
-        };
-        let (Some(key), kind, style) = (meta.key, meta.kind, meta.style.clone()) else {
-            return Ok(());
-        };
-        let (_, box_style) = self.styled_for(id, kind, &style)?;
-        self.job.txn_set_shared_style(key, box_style);
+        self.restyle_slot(id)?;
         Ok(())
     }
 
@@ -135,15 +125,13 @@ impl CoreLayoutDriver {
             .find_mut(&slot_key(id))
             .ok_or(CoreFault::StaleSlot)?;
         meta.root_mut().space = Some(space);
+        let is_top = meta.kind.is_top_layer();
         if let Some(viewport) = meta.viewport() {
-            self.job.txn_set_style(viewport, viewport_style(space));
+            let vp = self.viewport_box_style(space);
+            self.job.txn_set_shared_style(viewport, vp);
         }
-        if meta.kind.is_top_layer() {
-            if let Some(key) = meta.key {
-                let (kind, style) = (meta.kind, meta.style.clone());
-                let (_, solved) = self.styled(id, kind, &style, space)?;
-                self.job.txn_set_shared_style(key, solved);
-            }
+        if is_top {
+            self.restyle_slot(id)?;
         }
         Ok(())
     }
@@ -164,7 +152,8 @@ impl CoreLayoutDriver {
         };
         if !old_kind.is_top_layer() && new_kind.is_top_layer() {
             let space = self.document(parent).ok_or(CoreFault::StaleSlot)?.1;
-            let viewport = self.job.txn_insert(None, viewport_style(space));
+            let vp = self.viewport_box_style(space);
+            let viewport = self.job.txn_insert_shared(None, vp);
             self.job.txn_reparent(key, viewport, 0);
             let meta = self.nodes.find_mut(&slot_key(id)).unwrap();
             meta.root = NodeMeta::root(Some(space), Some(viewport));
@@ -305,11 +294,17 @@ impl CoreLayoutDriver {
                 meta.participates = true;
                 meta.size = geometry.size;
                 meta.baseline = geometry.baselines.first.unwrap_or(geometry.size.height);
-                meta.interior = box_interior(geometry, meta.kind).map(Rc::new);
-                meta.first_baseline = meta
-                    .key
-                    .and_then(|key| self.job.tree().measured_leaf(key))
-                    .map_or(0, |leaf| leaf.first_line());
+                let next_interior = box_interior(geometry, meta.kind);
+                if meta.interior.as_deref().copied() != next_interior {
+                    meta.interior = next_interior.map(Rc::new);
+                }
+                meta.first_baseline = if Self::is_measured_leaf(meta.kind) {
+                    meta.key
+                        .and_then(|key| self.job.tree().measured_leaf(key))
+                        .map_or(0, |leaf| leaf.first_line())
+                } else {
+                    0
+                };
             }
             if let Some((parent, offset)) = placement {
                 let placed = parent.map(|(key, _)| key);

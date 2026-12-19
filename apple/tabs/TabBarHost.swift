@@ -256,7 +256,14 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
     if tbc.view.frame != targetBounds {
       tbc.view.frame = targetBounds
     }
-    tbc.view.layoutIfNeeded()
+    // When a bar changes edges it can cover the whole controller and give
+    // the selected child a full-height bottom inset. Let UIKit place it again.
+    if !hidden, tbc.view.window != nil, !tbc.view.bounds.isEmpty,
+      tbc.tabBar.bounds.size == tbc.view.bounds.size, !tbc.tabBar.isHidden,
+      tbc.tabBar.convert(tbc.tabBar.bounds, to: tbc.view) == tbc.view.bounds
+    {
+      tbc.view.setNeedsLayout()
+    }
     #if NAVIGATION
       if session.splitColumnCount(outletNode) > 1 {
         session.layoutSplitColumns(outletNode)
@@ -273,7 +280,6 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
         }
         if nav.view.frame != container.view.bounds {
           nav.view.frame = container.view.bounds
-          nav.view.layoutIfNeeded()
         }
       }
     #endif

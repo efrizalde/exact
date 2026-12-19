@@ -28,5 +28,4 @@ extension SessionView {
   }
 }
 
-@inline(__always)
-private func finishDeleteSwipe<T: UIView>(_: T, _: UIScrollView, _: inout CGFloat) {}
+private func finishDeleteSwipe(_: some UIView, _: UIScrollView, _: inout CGFloat) {}

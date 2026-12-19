@@ -7,6 +7,6 @@ gate = true
 
 package = "exact-static-web"
 
-paths = ["web", "apps", "contract/corpus", "contract/reference/docs/recipes/corner-overlay.md", "engine", "model", "bun.lock", "contract", "kernel", "location", "package.json", "plan", "route", "toolchain/web-bake", "tools/browser"]
+paths = ["web", "apps", "contract/corpus", "contract/reference/docs/recipes/corner-overlay.md", "engine", "model", "bun.lock", "contract", "kernel", "location", "modules/packages", "modules/web", "package.json", "plan", "route", "toolchain/web-bake", "tools/browser"]
 
 reason = "Admission, binding work, output, route and regression checks block with the Hello and Counter fixtures, byte limits and an unmount seed. The complete library suite runs hourly, including publication matrices, component scaling and paginated requests."

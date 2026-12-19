@@ -1,9 +1,38 @@
 use super::{
     css_whitespace, grid_labels, inline, inline_spacing, parity, replaced_flow, Child, Display,
-    Document, FloatSide, LengthValue, Position, Resolved, Writing,
+    Document, FloatSide, LengthValue, Overflow, Position, Resolved, Writing,
 };
-use crate::mutations::ScriptAction;
-use std::collections::BTreeSet;
+use crate::mutations::{ElementRef, ScriptAction};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) fn margin(key: &str) -> bool {
+    matches!(
+        key,
+        "margin-left" | "margin-right" | "margin-top" | "margin-bottom"
+    )
+}
+
+// Propagated overflow affects the viewport, leaving the source box in
+// normal flow. An inner scroll container can change the formatting context.
+pub(super) fn normal_path(name: &str, viewport: bool, rules: &BTreeMap<String, String>) -> bool {
+    rules.iter().all(|(key, value)| match key.as_str() {
+        "overflow-x" | "overflow-y" => {
+            viewport && matches!(value.as_str(), "visible" | "scroll" | "auto")
+        }
+        "scrollbar-width" | "scrollbar-gutter" => viewport,
+        "padding-left" | "padding-right" | "padding-top" | "padding-bottom" => {
+            name == "body" && matches!(value.as_str(), "0" | "0px")
+        }
+        _ => name != "html" && (key == "width" || margin(key)),
+    })
+}
+
+fn text_only(children: &[Child]) -> bool {
+    children.iter().all(|c| matches!(c, Child::Text(_)))
+        && children
+            .iter()
+            .any(|c| matches!(c, Child::Text(t) if !css_whitespace(t)))
+}
 
 /// In normal block flow the lines in one block can move a sibling without
 /// changing its available width or indefinite height basis (CSS 2 §9.4.1,
@@ -17,22 +46,41 @@ pub(super) fn independent_text(
     let body = doc.elements.iter().position(|node| node.name == "body")?;
     let plain_block = |i: usize| {
         let width = computed[i].style.size[0];
-        styles[i].only_width_and_margins
+        styles[i].normal_flow_path
             && (matches!(width, LengthValue::Auto | LengthValue::Px(_)) || width.is_percentage())
             && styles[i].writing == Writing::default()
             && styles[i].display == Display::Block
     };
-    if has_generated_boxes
-        || !styles[0].unstyled
-        || !plain_block(0)
-        || !plain_block(body)
-        || doc.actions.iter().any(|action| match action {
-            ScriptAction::SetDataAttr { .. } | ScriptAction::SetViewportSize { .. } => true,
-            ScriptAction::SetStyle { prop, .. } => !matches!(prop.as_str(), "width" | "height"),
-            _ => false,
-        })
-    {
+    if has_generated_boxes || !plain_block(0) || !plain_block(body) {
         return None;
+    }
+    if let [ScriptAction::SetViewportSize {
+        target: ElementRef::Id(target),
+        deduction: Some((probe, _)),
+        ..
+    }, ScriptAction::Check { .. }] = doc.actions.as_slice()
+    {
+        return probe_text(
+            doc,
+            computed,
+            body,
+            doc.unique_id(target)?,
+            doc.unique_id(probe)?,
+        );
+    }
+    if doc.actions.iter().any(|action| match action {
+        ScriptAction::SetViewportSize { .. } => true,
+        ScriptAction::SetStyle { target, prop, .. } => match prop.as_str() {
+            "width" | "height" => false,
+            "grid-auto-flow" | "order" => !matches!(target, ElementRef::Index(_)),
+            _ => true,
+        },
+        _ => false,
+    }) {
+        return None;
+    }
+    if let Some(text) = super::definite::text(doc, styles, computed, body) {
+        return Some(text);
     }
     // The DOM is in preorder. Descend only through blocks whose width
     // comes from their containing block or an explicit length.
@@ -42,14 +90,12 @@ pub(super) fn independent_text(
         if i != body && (!node.parent.is_some_and(|p| groups[p]) || !plain_block(i)) {
             continue;
         }
-        if i != body
-            && !styles[i].font.monospace()
-            && node.children.iter().all(|c| matches!(c, Child::Text(_)))
-            && node
-                .children
-                .iter()
-                .any(|c| matches!(c, Child::Text(t) if !css_whitespace(t)))
-        {
+        if i != body && text_only(&node.children) {
+            if styles[i].font.monospace()
+                && !(node.name == "pre" && node.parent == Some(body) && styles[i].unstyled)
+            {
+                continue;
+            }
             labels.insert(i);
             continue;
         }
@@ -69,6 +115,9 @@ pub(super) fn independent_text(
         });
     }
     let &first = labels.first()?;
+    if labels.iter().any(|&i| styles[i].font.monospace()) {
+        return local_to_positioned_siblings(doc, computed, body).then_some(labels);
+    }
     if !independent_positions(doc, styles, computed, body) {
         return (labels.len() == 1 && leading_float_group(doc, styles, computed, body, first))
             .then_some(labels);
@@ -87,6 +136,78 @@ pub(super) fn independent_text(
         local(i) && computed[i].style.position == Position::Relative
     })
     .then_some(labels)
+}
+
+// A preformatted line can move an entire sibling. Its size and origin
+// stay outside the checks when a sibling supplies the offset parent.
+fn local_to_positioned_siblings(
+    doc: &Document<'_>,
+    computed: &[parity::Computed],
+    body: usize,
+) -> bool {
+    let sibling = |i: usize| {
+        let s = &computed[i].style;
+        doc.elements[i].parent == Some(body)
+            && s.position == Position::Relative
+            && matches!(
+                s.display,
+                Display::Block | Display::FlowRoot | Display::Flex | Display::Grid
+            )
+    };
+    doc.actions.is_empty()
+        && doc.stable_when_logging()
+        && computed.iter().all(|c| {
+            matches!(c.style.position, Position::Static | Position::Relative)
+                && c.style.float == FloatSide::None
+        })
+        && crate::compare::only_subtree_geometry(doc, |i, _| doc.ancestors(i).any(sibling), sibling)
+}
+
+// Text can change the probe's height and move its siblings. The script
+// reads only the probe's widths and the target's own border-box sizes.
+fn probe_text(
+    doc: &Document<'_>,
+    computed: &[parity::Computed],
+    body: usize,
+    target: usize,
+    probe: usize,
+) -> Option<BTreeSet<usize>> {
+    let block = |i: usize| {
+        let s = &computed[i].style;
+        s.display == Display::Block && s.writing == Writing::default()
+    };
+    let scroll = &computed[probe].style;
+    if target == probe
+        || ![target, probe]
+            .into_iter()
+            .all(|i| doc.elements[i].parent == Some(body) && block(i))
+        || scroll.overflow != [Overflow::Scroll; 2]
+        || !matches!(scroll.size[0], LengthValue::Px(_))
+        || scroll.min_size[0] != LengthValue::Auto
+        || scroll.max_size[0] != LengthValue::Auto
+        || scroll.aspect_ratio.is_some()
+        || computed
+            .iter()
+            .any(|c| c.style.position != Position::Static || c.style.float != FloatSide::None)
+        || !crate::compare::only_subtree_geometry(doc, |i, _| i == target, |_| false)
+    {
+        return None;
+    }
+    let mut labels = BTreeSet::new();
+    for child in &doc.elements[probe].children {
+        match *child {
+            Child::Text(ref text) if css_whitespace(text) => {}
+            Child::Element(i)
+                if block(i)
+                    && computed[i].style.overflow == [Overflow::Visible; 2]
+                    && text_only(&doc.elements[i].children) =>
+            {
+                labels.insert(i);
+            }
+            _ => return None,
+        }
+    }
+    Some(labels)
 }
 
 // Floats can share the outer formatting context only in a single group

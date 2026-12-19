@@ -88,7 +88,13 @@ extension ExactMacAppDelegate {
     guard let port = find("port").flatMap({ host.views[$0] as? SceneScrollView }),
       let adjust = find("adjust")
     else { fatalError("missing scroll settings") }
-    func measured() -> String { find("adjusted").flatMap { host.snapshot?.text($0) } ?? "" }
+    func measured(_ id: String = "adjusted") -> String {
+      find(id).flatMap { host.snapshot?.text($0) } ?? ""
+    }
+    func rect(_ r: CGRect) -> String {
+      [r.origin.x, r.origin.y, r.width, r.height].map { String(Int($0.rounded())) }.joined(
+        separator: ",")
+    }
     func native() -> String {
       let edges = port.contentView.contentInsets
       return [edges.top, edges.right, edges.bottom, edges.left].map { String(Int($0)) }.joined(
@@ -101,6 +107,8 @@ extension ExactMacAppDelegate {
       let deadline = Date().addingTimeInterval(5)
       while !NSEdgeInsetsEqual(port.contentView.contentInsets, inset)
         || !NSEdgeInsetsEqual(port.scrollerInsets, track) || measured() != native()
+        || measured("frame-guide") != rect(port.bounds)
+        || measured("content-guide") != rect(port.documentView?.frame ?? .zero)
       {
         if Date() > deadline {
           fatalError(

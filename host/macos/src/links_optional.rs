@@ -7,6 +7,12 @@
 use crate::build::SelectedPlan;
 use contract_types::url::{allowed_schemes, UrlSink};
 
+/// Only standalone products with captured sessions can answer placement requests.
+pub(crate) fn list_placement_prefix(selected: &SelectedPlan) -> Option<&'static str> {
+    (selected.scroll && selected.virtual_lists && !selected.origin && selected.captured.is_some())
+        .then(|| selected.session_prefix())
+}
+
 pub(crate) fn emit_optional_host_links(
     selected: &SelectedPlan,
     header: &mut String,
@@ -14,14 +20,15 @@ pub(crate) fn emit_optional_host_links(
 ) {
     if selected.scroll && selected.scroll_geometry && !selected.origin {
         if selected.worker_engine {
-            header.push_str("int32_t exact_worker_next_scroll_geometry(void *, size_t *, ExactContentOwnerId *, ExactSafeAreaInsets *);\nint32_t exact_worker_update_scroll_geometry(void *, uint64_t, ExactContentOwnerId, const ExactSafeAreaInsets *);\n");
+            header.push_str("int32_t exact_worker_next_scroll_geometry(void *, size_t *, ExactContentOwnerId *, uint8_t *, ExactScrollMeasurement *);\nint32_t exact_worker_update_scroll_geometry(void *, uint64_t, ExactContentOwnerId, const ExactScrollMeasurement *);\n");
             swift.push_str("let nextMacScrollGeometry = exact_worker_next_scroll_geometry\nlet exact_session_update_scroll_geometry = exact_worker_update_scroll_geometry\n");
         } else {
             swift.push_str(
                 r#"
 func nextMacScrollGeometry(_ session: UnsafeMutableRawPointer, _ cursor: inout Int,
-  _ id: inout ExactContentOwnerId, _ prior: inout ExactSafeAreaInsets) -> Int32 {
-  exact_session_next_scroll_geometry(session, &cursor, &id) ? 1 : 0
+  _ id: inout ExactContentOwnerId, _ fields: inout UInt8, _ prior: inout ExactScrollMeasurement) -> Int32 {
+  fields = exact_session_next_scroll_geometry(session, &cursor, &id)
+  return fields == 0 ? 0 : 1
 }
 "#,
             );
@@ -37,18 +44,36 @@ struct MacScrollGeometry {
 "#,
         );
     }
-    if selected.scroll {
-        if selected.captured.is_some() && selected.virtual_lists && !selected.origin {
-            let prefix = selected.session_prefix();
-            header.push_str(&format!(
-                "size_t {prefix}list_placement_v2(void *, uint32_t, double *, double *);\n"
-            ));
-            swift.push_str(&format!(
-                "let appListPlacement = {prefix}list_placement_v2\n"
-            ));
-        } else {
-            swift.push_str("func appListPlacement(_ session: UnsafeMutableRawPointer, _ node: UInt32, _ shift: UnsafeMutablePointer<Double>?, _ endSlack: UnsafeMutablePointer<Double>?) -> Int { 0 }\n");
+    if let Some(prefix) = list_placement_prefix(selected) {
+        let worker = selected.worker_engine;
+        let result = if worker { "bool" } else { "void" };
+        let discard = if worker { "_ = " } else { "" };
+        header.push_str(&format!(
+            "size_t {prefix}list_rows(void *, uint32_t, double *);\n\
+             bool {prefix}placed(void *, uint64_t, uint32_t, const ExactSceneTarget *, uint32_t, uint32_t, uint32_t, double, double, bool);\n\
+             {result} {prefix}place_lists(void *, double);\n"
+        ));
+        swift.push_str(&format!(
+            r#"let appListRows = {prefix}list_rows
+let appListPlaced = {prefix}placed
+/// Core publishes placement requests once the host answers them, at this display's pixel.
+@MainActor func enableAppListPlacement(_ host: SessionView, _ session: UnsafeMutableRawPointer) {{
+  let scale = host.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 0
+  {discard}{prefix}place_lists(session, scale > 0 ? 1 / Double(scale) : 0)
+}}
+"#
+        ));
+    } else {
+        if selected.scroll {
+            swift.push_str(
+                r#"@inline(__always) func appListRows(_ session: UnsafeMutableRawPointer, _ node: UInt32, _ endSlack: UnsafeMutablePointer<Double>?) -> Int { 0 }
+@inline(__always) func appListPlaced(_ session: UnsafeMutableRawPointer, _ sessId: UInt64, _ pubGen: UInt32, _ target: UnsafePointer<ExactSceneTarget>, _ sequence: UInt32, _ epoch: UInt32, _ run: UInt32, _ applied: Double, _ offset: Double, _ cancelled: Bool) -> Bool { true }
+"#,
+            );
         }
+        swift.push_str(
+            "@inline(__always) func enableAppListPlacement(_ host: SessionView, _ session: UnsafeMutableRawPointer) {}\n",
+        );
     }
     if selected.archive_plan.images && selected.symbol_paint {
         swift.push_str(exact_scene_images::SYMBOL_INK_SWIFT);
@@ -249,9 +274,7 @@ func macTabRanksChanged(_ revision: Revision) -> Bool {
   exact_snapshot_row(snapshot.raw, SceneTable.advisorytitle.rawValue, UInt64(id)) != nil
 }
 func macAdvisoryTitle(_ snapshot: Snapshot, _ id: UInt32) -> String? {
-  let text = stringBytes {
-    exact_snapshot_side_text(snapshot.raw, SceneTable.advisorytitle.rawValue, UInt64(id), $0)
-  }
+  let text = snapshot.sideText(id, .advisorytitle)
   return text.isEmpty ? nil : text
 }
 @MainActor func applyMacTitle(_ view: NSView, _ snapshot: Snapshot, _ id: UInt32) {
@@ -458,17 +481,14 @@ struct MacSectionHeaders {
     swift.push_str(if selected.scroll && selected.reveal {
         include_str!("../swift/Reveal.swift")
     } else {
-        "struct MacReveal { @inline(__always) func apply(_ host: SessionView, _ id: UInt32, _ kind: UInt32) {} }
-"
+        "struct MacReveal { @inline(__always) func apply(_ host: SessionView, _ id: UInt32, _ kind: UInt32) {} }\n"
     });
     if selected.scroll {
         swift.push_str(include_str!("../swift/StripReader.swift"));
+        swift.push_str(include_str!("../swift/DeferredDisplays.swift"));
         swift.push_str(
             r#"@MainActor func macScrollIsLive(_ view: NSView) -> Bool { (view as? SceneScrollView)?.isLiveScrolling == true }
 func isMacScrollView(_ view: NSView) -> Bool { view is SceneScrollView }
-@MainActor private func macScrollPath(_ view: NSView) -> some Sequence<NSView> {
-  sequence(first: view) { $0.enclosingScrollView }.dropFirst()
-}
 @MainActor func revealMacKeyView(
   _ host: SessionView?, from origin: NSView? = nil, expecting field: NSView? = nil
 ) {
@@ -497,7 +517,7 @@ func isMacScrollView(_ view: NSView) -> Bool { view is SceneScrollView }
   return macScrollPath(hit).contains(where: macScrollIsLive)
 }
 func makeMacScrollView(_ id: UInt32, host: SessionView) -> NSView {
-  let s = SceneScrollView(nodeId: id, frame: .zero)
+  let s = SceneScrollView(nodeId: id)
   s.host = host
   return s
 }
@@ -509,9 +529,6 @@ func macScrollDocumentNode(_ view: NSView) -> UInt32? {
 }
 @MainActor func deferAppScrollOrder(_ parent: NSView, _ desired: [NSView]) -> Bool {
   macCoreOffMain && (parent as? FlippedDocumentView)?.deferOrder(desired) == true
-}
-@MainActor func revisitAppScrollOrder(_ host: SessionView, _ parents: inout [ObjectIdentifier: NSView]) {
-  (host.scrollReportsStorage as? MacScrollReports)?.revisitOrder(&parents)
 }
 func configureMacScrollView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?, _ axHidden: Bool) -> Bool {
   guard let scroll = view as? SceneScrollView else { return false }
@@ -542,11 +559,7 @@ func configureMacScrollView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, 
       hidden: node.flags & SceneFlag.scrollbarHidden != 0,
       thin: node.flags & SceneFlag.scrollbarThin != 0)
   }
-  if macosHasSnap, let snap = snapshotSnapPortRow(snapshot, id) {
-    scroll.snapAxis = snap.axes
-  } else {
-    scroll.snapAxis = 0
-  }
+  scroll.snapAxis = macosHasSnap ? (snapshotSnapPortRow(snapshot, id)?.axes ?? 0) : 0
   if let paint: ExactScenePaint = snapshot.row(id, .paint) {
     let r = CGFloat(paint.top_left_x)
     scroll.applyRoundedClip(
@@ -562,32 +575,14 @@ func configureMacScrollView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, 
   scroll.syncAccessibility(label: label == nil ? "" : snapshot.name(id), identifier: testId ?? "", hidden: axHidden)
   return true
 }
-func resetRecycledMacScroll(_ view: NSView, oldId: UInt32, newId: UInt32, host: SessionView) {
-  (view as? SceneScrollView)?.resetForRecycle(oldId: oldId, newId: newId, host: host)
-}
-func forwardBoxWheelToScrollOwner(_ box: NSView, _ event: NSEvent) -> Bool {
-  var cur: NSView? = box.superview
-  while let v = cur {
-    if let doc = v as? FlippedDocumentView, let scroller = doc.scrollOwner {
-      scroller.scrollWheel(with: event)
-      return true
-    }
-    cur = v.superview
-  }
-  return false
-}
-func cancelAppScrollReports(_ host: SessionView) {
-  (host.scrollReportsStorage as? MacScrollReports)?.cancel()
-}
-func appScrollQuietHits(_ host: SessionView) -> Int {
-  (host.scrollReportsStorage as? MacScrollReports)?.quietHitCount ?? 0
-}
-func appScrollPostedCount(_ host: SessionView) -> Int {
-  (host.scrollReportsStorage as? MacScrollReports)?.postedCount ?? 0
+@MainActor func forwardBoxWheelToScrollOwner(_ box: NSView, _ event: NSEvent) -> Bool {
+  guard let owner = macScrollOwner(box) else { return false }
+  owner.scrollWheel(with: event)
+  return true
 }
 func scriptAppScroll(_ host: SessionView, _ id: UInt32, _ offset: Double) -> Bool {
   guard let scroll = host.views[id] as? SceneScrollView else { return false }
-  scroll.isLiveScrolling = true
+  if !scroll.isLiveScrolling { scroll.beginScrollGesture() }
   let axis = scroll.mainAxis()
   let clamped = max(0, min(axis.maximum, offset))
   let pt = axis.across ? NSPoint(x: clamped, y: 0) : NSPoint(x: 0, y: clamped)
@@ -602,50 +597,46 @@ func scriptAppScrollSettle(_ host: SessionView, _ id: UInt32) -> Bool {
   scroll.finishScrollSettle()
   return true
 }
-func prepareAppRowRecycle(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision, _ removed: [UInt32]) -> MacRowRecyclePlan {
-  host.prepareMacRowRecycle(snapshot, revision, removed)
-}
 func appRowRecycleContainsOld(_ plan: MacRowRecyclePlan, _ id: UInt32) -> Bool {
   plan.contains { $0.old == id }
-}
-func detachAppRecycledViews(_ host: SessionView, _ plan: MacRowRecyclePlan) -> MacRecycledViews {
-  host.detachMacRecycledViews(plan)
-}
-func adoptAppRecycledViews(_ host: SessionView, _ detached: MacRecycledViews) {
-  host.adoptMacRecycledViews(detached)
 }
 "#,
         );
     } else {
         swift.push_str(
-            r#"@inline(__always) func macScrollIsLive(_ view: NSView) -> Bool { false }
+            r#"@inline(__always) func deferMacScrollText(_ view: NSView) -> Bool { false }
+@inline(__always) func macScrollIsLive(_ view: NSView) -> Bool { false }
 @inline(__always) func revealMacKeyView(
   _ host: SessionView?, from origin: NSView? = nil, expecting field: NSView? = nil
 ) {}
+struct MacScrollReports {
+  var quietHitCount: Int { 0 }
+  var postedCount: Int { 0 }
+  func cancel() {}
+  func revisitOrder(_ parents: inout [ObjectIdentifier: NSView]) {}
+}
+extension SessionView {
+  var scrollReports: MacScrollReports { MacScrollReports() }
+  @inline(__always) func prepareMacRowRecycle(_ snapshot: Snapshot, _ revision: Revision, _ removed: [UInt32]) -> Int { 0 }
+  @inline(__always) func detachMacRecycledViews(_ plan: Int) -> Int { 0 }
+  @inline(__always) func adoptMacRecycledViews(_ detached: Int) {}
+}
+@inline(__always) func appRowRecycleContainsOld(_ plan: Int, _ id: UInt32) -> Bool { false }
 @inline(__always) func isMacScrollView(_ view: NSView) -> Bool { false }
 @inline(__always) func appDefersRestingPointer(_ hit: NSView?) -> Bool { false }
 @inline(__always) func makeMacScrollView(_ id: UInt32, host: SessionView) -> NSView { SceneBoxView(nodeId: id, frame: .zero) }
 @inline(__always) func macScrollDocumentContainer(_ view: NSView) -> NSView? { nil }
 @inline(__always) func macScrollDocumentNode(_ view: NSView) -> UInt32? { nil }
 @inline(__always) func deferAppScrollOrder(_ parent: NSView, _ desired: [NSView]) -> Bool { false }
-@inline(__always) func revisitAppScrollOrder(_ host: SessionView, _ parents: inout [ObjectIdentifier: NSView]) {}
 @inline(__always) func updateAppScrollExtent(
-  _ view: NSView, _ extent: @autoclosure () -> CGSize, revision: Revision? = nil,
-  paneSize: CGSize? = nil, extentDirty: Bool? = nil, place: () -> Void = {}
+  _ view: NSView, _ extent: @autoclosure () -> CGSize, paneSize: CGSize? = nil,
+  extentDirty: Bool = true, place: () -> Void = {}
 ) { place() }
 @inline(__always) func configureMacScrollView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?, _ axHidden: Bool) -> Bool { false }
-@inline(__always) func resetRecycledMacScroll(_ view: NSView, oldId: UInt32, newId: UInt32, host: SessionView) {}
 @inline(__always) func forwardBoxWheelToScrollOwner(_ box: NSView, _ event: NSEvent) -> Bool { false }
 @discardableResult @inline(__always) func flushAppScrollReports(_ host: SessionView, beforeDrop: Bool = false) -> Bool { true }
-@inline(__always) func cancelAppScrollReports(_ host: SessionView) {}
-@inline(__always) func appScrollQuietHits(_ host: SessionView) -> Int { 0 }
-@inline(__always) func appScrollPostedCount(_ host: SessionView) -> Int { 0 }
 @inline(__always) func scriptAppScroll(_ host: SessionView, _ id: UInt32, _ y: Double) -> Bool { false }
 @inline(__always) func scriptAppScrollSettle(_ host: SessionView, _ id: UInt32) -> Bool { false }
-@inline(__always) func prepareAppRowRecycle(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision, _ removed: [UInt32]) -> Int { 0 }
-@inline(__always) func appRowRecycleContainsOld(_ plan: Int, _ id: UInt32) -> Bool { false }
-@inline(__always) func detachAppRecycledViews(_ host: SessionView, _ plan: Int) -> Int { 0 }
-@inline(__always) func adoptAppRecycledViews(_ host: SessionView, _ detached: Int) {}
 "#,
         );
     }
@@ -760,11 +751,8 @@ extension SessionView {
         "struct MacURLCommand { @MainActor @inline(__always) mutating func consume(_ host: SessionView, _ kind: UInt32, _ arg: UInt32) -> Bool { false } }\n"
     });
     swift.push_str(if hrefs {
-        r#"private func appHrefValue(_ snapshot: Snapshot, _ id: UInt32) -> String {
-  stringBytes { exact_snapshot_side_text(snapshot.raw, SceneTable.href.rawValue, UInt64(id), $0) }
-}
-private func appExternalURL(_ snapshot: Snapshot, _ id: UInt32) -> URL? {
-  AppExternalLinks.destination(appHrefValue(snapshot, id))
+        r#"private func appExternalURL(_ snapshot: Snapshot, _ id: UInt32) -> URL? {
+  AppExternalLinks.destination(snapshot.sideText(id, .href))
 }
 extension SceneControlView {
   override func accessibilityURL() -> URL? {
@@ -783,7 +771,7 @@ func followAppHref(_ host: SessionView, _ id: UInt32, _ snapshot: Snapshot) -> B
     let target = ExactSceneTarget(
       revision: snapshot.header.revision, node: id, generation: node.generation)
     // Native event wire: navigate = 3.
-    if postAppNativeEvent(session, target, 3, appHrefValue(snapshot, id), snapshot) {
+    if postAppNativeEvent(session, target, 3, snapshot.sideText(id, .href), snapshot) {
       host.take()
     }
     return true
@@ -881,11 +869,8 @@ fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut String) {
     guard menu != nil || shortcut != nil, let node = snapshot.node(id) else { return nil }
     let enabled = (node.flags & SceneFlag.disabled) == 0 && !snapshot.inert(id)
       && ((menu?.flags ?? 0) & 1) == 0 && host.hasCommandLayout(node, in: snapshot)
-    func commandText(_ table: SceneTable) -> String {
-      stringBytes { exact_snapshot_side_text(snapshot.raw, table.rawValue, UInt64(id), $0) }
-    }
-    let spec = menu.map { _ in decodeLenPrefixed3(commandText(.menucommand)) }
-    let keys = shortcut.map { _ in commandText(.shortcut) } ?? spec?.1 ?? ""
+    let spec = menu.map { _ in decodeLenPrefixed3(snapshot.sideText(id, .menucommand)) }
+    let keys = shortcut.map { _ in snapshot.sideText(id, .shortcut) } ?? spec?.1 ?? ""
     let chords = keys.split(whereSeparator: \.isWhitespace).compactMap { MacKeyChord.parse(String($0)) }
     var item: MacProjectedMenuItem?
     if let menu, let (placement, _, title) = spec, let destination = macMenuPlacement(placement) {
@@ -1163,9 +1148,7 @@ func refreshNavigationInsets(_ host: SessionView, route: UInt32? = nil) {
         enabled: snapshot.acceptsTarget(id, generation: node.generation), leading: false)
       return MacToolbarHost.Action(route: row.route, ordinal: row.ordinal, item: item, field: true)
     }
-    let raw = stringBytes {
-      exact_snapshot_side_text(snapshot.raw, SceneTable.chromeitem.rawValue, UInt64(id), $0)
-    }
+    let raw = snapshot.sideText(id, .chromeitem)
     let (title, symbol, label) = decodeLenPrefixed3(raw)
     let display = title.isEmpty ? (label.isEmpty ? "Action" : label) : title
     // The native action replaces its covered header. Scene admission excludes
@@ -1227,7 +1210,7 @@ func refreshNavigationInsets(_ host: SessionView, route: UInt32? = nil) {
     let owner = sheet.toolbarStorage as? MacToolbarHost
       ?? MacToolbarHost(identifier: "exact.sheet.\(ObjectIdentifier(sheet).hashValue)", host: host)
     sheet.toolbarStorage = owner
-    let title = stringBytes { exact_snapshot_side_text(snapshot.raw, SceneTable.chrome.rawValue, UInt64(route), $0) }
+    let title = snapshot.sideText(route, .chrome)
     if sheet.title != title { sheet.title = title }
     installMacToolbar(host, snapshot, sheet, th, owner, [route], sheet.pushed, sheet.pushed ? route : nil)
   }

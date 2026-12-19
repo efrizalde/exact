@@ -52,5 +52,4 @@ extension SessionView {
     #endif
   }
 }
-@inline(__always)
-private func clearAttributedForTypography<T: UIView>(_: T, _: UILabel) {}
+private func clearAttributedForTypography(_: some UIView, _: UILabel) {}

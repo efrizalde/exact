@@ -95,10 +95,14 @@ fn retiring_a_large_window_releases_node_and_pixel_storage() {
     let mut grid = PixelGrid::default();
     producer.walked(window(1024)).unwrap().unwrap();
     grid.update(producer.snapshot(), true, 2., &[], []);
+    let mut scaled = PixelGrid::default();
+    assert_eq!(scaled.update(producer.snapshot(), false, 2., &[], []).len(), 1024);
     producer.acknowledge(&Acknowledgement::new(1, 1, 1)).unwrap();
     let change = producer.walked(window(64)).unwrap().unwrap();
     let scene = producer.snapshot();
-    grid.update(scene, false, 2., &[1], change.removals.iter().map(|r| r.key as u32));
+    let removed = change.removals.iter().map(|r| r.key as u32);
+    grid.update(scene, false, 2., &[1], removed.clone());
+    assert_eq!(scaled.update(scene, false, 3., &[1], removed).len(), 64);
     assert_eq!(scene.tables(), window(64));
     assert_eq!(grid.origins.len(), 64);
     for capacity in [
@@ -106,8 +110,11 @@ fn retiring_a_large_window_releases_node_and_pixel_storage() {
         scene.items.index.capacity(),
         scene.parents.capacity(),
         grid.origins.capacity(),
+        grid.stack.capacity(),
+        scaled.origins.capacity(),
+        scaled.changed.capacity(),
     ] {
-        assert!(capacity <= 4 * 64, "kept capacity {capacity} for 64 nodes");
+        assert!(capacity <= 2 * 64, "kept capacity {capacity} for 64 nodes");
     }
 }
 

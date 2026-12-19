@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { parseAst } from 'rolldown/parseAst';
 
 export function* syntax(node) {
@@ -33,7 +36,8 @@ export function guardedVisitInputs(nodes) {
 
 export function resourceValue(node, index) {
   return node.type === 'MemberExpression' && node.property.name === 'value' &&
-    node.object.type === 'MemberExpression' && node.object.object.name === 'resources' &&
+    node.object.type === 'MemberExpression' && (node.object.object.name === 'resources' ||
+      node.object.object.object?.name === '$c' && node.object.object.property.name === 'resources') &&
     node.object.property.value === index;
 }
 
@@ -55,6 +59,8 @@ export function editActivation(text, changes) {
     : [{start: 0, source: text}];
   const activations = scripts.flatMap(({start,source}) => {
     const nodes = [...syntax(parseAst(source))];
+    const libraries = nodes.filter(node => node.type === 'FunctionDeclaration' && node.id?.name === 'regionLibrary');
+    if (libraries.length) return libraries.map(root => ({start,source,nodes,root}));
     const roots = nodes.filter(node => node.type === 'VariableDeclaration' && node.declarations.some(({id,init}) =>
       id.name === 'r' && init?.type === 'MemberExpression' && (
         init.property.name === 'body' && init.object.name === 'document' ||
@@ -68,4 +74,18 @@ export function editActivation(text, changes) {
   const script = edits.sort(([a],[b]) => b-a)
     .reduce((text,[start,end,replacement]) => text.slice(0,start)+replacement+text.slice(end),source);
   return text.slice(0,start) + script + text.slice(start+source.length);
+}
+
+// Verify the release bytes first. Keep the browser's integrity checks on the edited modules.
+export function pinModules(html, dir, modules, edit) {
+  const hash = source => createHash('sha256').update(source).digest('base64url');
+  return html.replace(/"\/regions\/([\w-]{43})\.js":"sha256-\1"/g, (pin, id) => {
+    const path = '/regions/' + id + '.js';
+    if (!modules.has(path)) {
+      const source = readFileSync(join(dir, 'regions', id + '.js'), 'utf8');
+      if (hash(source) !== id) throw Error('Module digest mismatch for ' + path);
+      modules.set(path, edit(source));
+    }
+    return pin.replace('sha256-' + id, 'sha256-' + hash(modules.get(path)));
+  });
 }

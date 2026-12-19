@@ -191,7 +191,7 @@ impl CoreSession {
             if start != mark.writes {
                 yield_checkpoint().await;
             }
-            self.prepare_writes(start..(start + WRITE_CHUNK).min(writes_end), epoch)?;
+            self.prepare_writes(start..(start + WRITE_CHUNK).min(writes_end), epoch, None)?;
         }
         if writes_end > mark.writes {
             yield_checkpoint().await;
@@ -235,7 +235,7 @@ impl CoreSession {
         Ok(changed)
     }
 
-    fn settle_prepared_node(
+    pub(crate) fn settle_prepared_node(
         &mut self,
         id: SlotId,
         reader: &mut ReaderProjection,
@@ -245,8 +245,13 @@ impl CoreSession {
         {
             self.counters.settlement_row_visits += 1;
         }
-        let layout = self.layout.output(id);
-        let extended = layout.and(self.layout.extended_with(id, self.layout_links.borders));
+        let (layout, extended) = match self
+            .layout
+            .output_and_extended(id, self.layout_links.borders)
+        {
+            Some((l, e)) => (Some(l), e),
+            None => (None, None),
+        };
         #[cfg(test)]
         let extended = extended.and_then(|mut e| {
             let seeds = &self.seeds;
@@ -256,20 +261,41 @@ impl CoreSession {
             if seeds.clip_blind {
                 e.clear_scroll();
             }
-            (e.bits() != 0).then_some(e)
+            (e.bits() != 0 || e.has_extra()).then_some(e)
         });
-        let new = self.nodes.get(id).map(|(text, properties)| TextNode {
-            properties: properties.clone(),
-            mount_generation: self.arena.mount(id),
-            number: self.arena.number(id),
-            id,
-            text: text.clone(),
-            layout,
-        });
-        let extended = new.as_ref().and(extended);
-        if new == self.scene.reader.get(id) && extended == self.scene.reader.extended(id) {
+        let node_entry = self.nodes.get(id);
+        let extended = node_entry.and(extended);
+        let (same_row, ids) = match node_entry {
+            Some((text, properties)) => {
+                let mount_generation = self.arena.mount(id);
+                let number = self.arena.number(id);
+                (
+                    self.scene.reader.matches_row(
+                        id,
+                        mount_generation,
+                        number,
+                        text,
+                        properties,
+                        layout,
+                    ),
+                    Some((mount_generation, number)),
+                )
+            }
+            None => (self.scene.reader.row_absent(id), None),
+        };
+        if same_row && extended == self.scene.reader.extended(id) {
             return Ok(false);
         }
+        let new = node_entry
+            .zip(ids)
+            .map(|((text, properties), (mg, num))| TextNode {
+                properties: properties.clone(),
+                mount_generation: mg,
+                number: num,
+                id,
+                text: text.clone(),
+                layout,
+            });
         let directed = new.as_ref().and_then(|n| n.layout?.parent).is_some();
         reader.set_directed(
             id,

@@ -274,30 +274,7 @@ ExactViewportSample probe_last_sample(void) { return g_last_sample; }
     );
 
     let probe_h = dir.join("ProbeBridge.h");
-    fs::write(
-        &probe_h,
-        r#"
-#include "Session.h"
-void probe_set_column_rects(const ExactColumnRect *cols, size_t count);
-void probe_set_sample_result(int32_t r);
-int probe_sample_calls(void);
-void probe_contain(void);
-void probe_cover(void);
-int probe_owner_calls(void);
-int probe_second_calls(void);
-float probe_owner_keyboard(void);
-float probe_min_left(void);
-float probe_min_right(void);
-ExactOwnerSample probe_owner(void);
-ExactLayoutRegions probe_regions(void);
-ExactLayoutRegions probe_view_regions(void);
-ExactSafeAreaInsets probe_guide(void);
-ExactNativeBand probe_band(size_t);
-int probe_insets_calls(void);
-ExactViewportSample probe_last_sample(void);
-"#,
-    )
-    .unwrap();
+    fs::write(&probe_h, include_str!("navigation/OwnerProbe.h")).unwrap();
 
     let mut args = vec![
         "--sdk".to_owned(),
@@ -1300,7 +1277,11 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     assert_ne!(backing, axis);
     let sheets = include_str!("navigation/SheetInsets.swift");
     let title = include_str!("navigation/TitleMotion.swift");
-    let chain = include_str!("navigation/NativeChain.swift");
+    let chain = concat!(
+        include_str!("navigation/NativeChain.swift"),
+        include_str!("../../swift/KeyboardEdges.swift"),
+        include_str!("../../swift/ScrollGeometry.swift"),
+    );
     let anim = include_str!("navigation/FoldLayoutAnimation.swift");
     let (geometry, _) = include_str!("../../swift/GestureBridge.swift")
         .split_once("@MainActor\nprivate func resizeHeightDrag")

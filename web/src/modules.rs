@@ -9,21 +9,31 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-/// The 13 locked Beta packages with first-party Web adapters under `modules/packages/<slug>/web/`.
-const BETA_SLUGS: &[&str] = &[
-    "auth-session",
-    "background",
-    "clipboard",
-    "device",
-    "keyboard",
-    "local-auth",
-    "local-server",
-    "media",
-    "notifications",
-    "oauth",
-    "photos",
-    "sign-in",
-    "webview",
+// A publisher can outlive the checkout that built it. Keep each package's
+// entry first, followed by the slices it can publish on their own.
+type Adapter = (&'static str, &'static [u8]);
+macro_rules! package {
+    ($name:literal $(, $slice:literal)*) => {
+        ($name, &[
+            ($name, include_bytes!(concat!("../../modules/packages/", $name, "/web/", $name, ".mjs"))),
+            $(($slice, include_bytes!(concat!("../../modules/packages/", $name, "/web/", $slice, ".mjs"))),)*
+        ])
+    };
+}
+const BETA: &[(&str, &[Adapter])] = &[
+    package!("auth-session"),
+    package!("background"),
+    package!("clipboard"),
+    package!("device"),
+    package!("keyboard"),
+    package!("local-auth"),
+    package!("local-server"),
+    package!("media", "audio", "camera"),
+    package!("notifications"),
+    package!("oauth"),
+    package!("photos"),
+    package!("sign-in", "apple", "google"),
+    package!("webview"),
 ];
 
 #[derive(Clone, Default)]
@@ -106,17 +116,7 @@ impl Modules {
         copy_text: bool,
         resolve: &mut ResolveInput,
     ) -> Result<Self, String> {
-        let sdk_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .ok_or("cannot locate workspace root for modules/packages")?;
-        let reached_slices = contract::reached_module_slices(plan);
-        let mut slices_by_pkg: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-        for (pkg, slice) in &reached_slices {
-            slices_by_pkg
-                .entry(pkg.as_str())
-                .or_default()
-                .insert(slice.as_str());
-        }
+        let reached = contract::reached_module_slices(plan);
         let mut loaders = BTreeMap::new();
         let mut local_grants = BTreeSet::new();
         let mut configs = BTreeMap::new();
@@ -154,36 +154,18 @@ impl Modules {
                     local::bundle(app, pkg, &mut views, assets, &mut local_grants)?;
                 needs_activation |= activation;
                 loaders.insert(ext.to_owned(), path);
-            } else if BETA_SLUGS.contains(&slug) {
-                let web_dir = sdk_root.join("modules/packages").join(slug).join("web");
-                let slices = slices_by_pkg.get(pkg);
-                let (entry_file, extras): (&str, &[&str]) = match slug {
-                    "media" => match slices.map(BTreeSet::len) {
-                        Some(1) if slices.unwrap().contains("audio") => ("audio.mjs", &[]),
-                        Some(1) if slices.unwrap().contains("camera") => ("camera.mjs", &[]),
-                        _ => ("media.mjs", &["audio.mjs", "camera.mjs"]),
-                    },
-                    "sign-in" => match slices.map(BTreeSet::len) {
-                        Some(1) if slices.unwrap().contains("apple") => ("apple.mjs", &[]),
-                        Some(1) if slices.unwrap().contains("google") => ("google.mjs", &[]),
-                        _ => ("sign-in.mjs", &["apple.mjs", "google.mjs"]),
-                    },
-                    _ => (&format!("{slug}.mjs"), &[]),
+            } else if let Some(&(_, files)) = BETA.iter().find(|(name, _)| *name == slug) {
+                let mut slices = reached.iter().filter(|(name, _)| name == pkg);
+                let single = match (slices.next(), slices.next()) {
+                    (Some((_, slice)), None) => files[1..].iter().find(|(name, _)| name == slice),
+                    _ => None,
                 };
-                let entry_path = web_dir.join(entry_file);
-                let bytes = std::fs::read(&entry_path).map_err(|e| {
-                    format!("Package {pkg} web adapter {}: {e}", entry_path.display())
-                })?;
-                let emitted = format!("exact-pkg/{slug}/{entry_file}");
-                assets.insert(emitted.clone(), bytes);
-                for extra in extras {
-                    let extra_path = web_dir.join(extra);
-                    let extra_bytes = std::fs::read(&extra_path).map_err(|e| {
-                        format!("Package {pkg} slice {}: {e}", extra_path.display())
-                    })?;
-                    assets.insert(format!("exact-pkg/{slug}/{extra}"), extra_bytes);
+                let files = single.map_or(files, std::slice::from_ref);
+                let path = |name: &str| format!("exact-pkg/{slug}/{name}.mjs");
+                for &(name, bytes) in files {
+                    assets.insert(path(name), bytes.to_vec());
                 }
-                loaders.insert(ext.to_owned(), emitted);
+                loaders.insert(ext.to_owned(), path(files[0].0));
                 if matches!(slug, "auth-session" | "oauth") {
                     needs_auth_callback = true;
                 }
@@ -264,15 +246,14 @@ impl Modules {
         }
         assets.insert("exact-modules.mjs".into(), runtime.into_bytes());
         if needs_auth_callback {
-            let auth_dir = sdk_root.join("modules/web");
-            for (src, dst) in [
-                ("auth-callback.html", ".exact/auth/callback"),
-                ("auth-callback.js", ".exact/auth/callback.js"),
-            ] {
-                let bytes = std::fs::read(auth_dir.join(src))
-                    .map_err(|e| format!("auth callback asset {src}: {e}"))?;
-                assets.insert(dst.into(), bytes);
-            }
+            assets.insert(
+                ".exact/auth/callback".into(),
+                include_bytes!("../../modules/web/auth-callback.html").to_vec(),
+            );
+            assets.insert(
+                ".exact/auth/callback.js".into(),
+                include_bytes!("../../modules/web/auth-callback.js").to_vec(),
+            );
         }
 
         // Legacy and standard providers consume the application's grant list.

@@ -158,12 +158,8 @@ Put the game’s built directory inside the app and declare the name used by the
 - **Whole-game pages.** A whole-game page may combine `devices: true` and `embed` in `page.mjs` so the game gets device bindings while Contract keeps its shortcuts and HUD. In a development build, listen for the bubbling `exactgameframe` event on the canvas to read `event.detail`.
 
 ```contract
-type Count = {
-  count: number,
-}
-type Hud = {
-  count: Count,
-}
+type Count = { count: number }
+type Hud = { count: Count }
 component App:
   resource hud = exactSurface("world") as shape Hud
   state problem = ""
@@ -184,9 +180,7 @@ This example uses the bridge fixture’s `count` publication and text command. A
 Use `sendGameMessage("world", "topic", value)` for a named input. The publisher checks the topic and the Contract payload type against the bundle’s `bridge.json`. Record fields match by name, including nested records and lists. For the counter game, these two messages add 12 and emit two `added` edits in order.
 
 ```contract
-type Delta = {
-  amount: number,
-}
+type Delta = { amount: number }
 component App:
   action addBoth:
     sendGameMessage("world", "commands", "add 7")

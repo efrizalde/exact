@@ -24,6 +24,15 @@ pub struct OwnerSample {
     pub cover: u32,
 }
 
+/// One observation of a mounted scroll port, in native points.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScrollMeasurement {
+    pub adjusted: SafeAreaInsets,
+    pub frame: SegmentRect,
+    pub content: SegmentRect,
+}
+
 /// A scroll port's reach to the controller edges, remaining unsafe overlap,
 /// and keyboard occlusion measured from the extended port.
 #[repr(C)]

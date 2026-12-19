@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {fixtureReady,selectByTyping} from './support/browser.mjs';
-let browser,server,temp,html,ranges,site,holdRegion;
+let browser,server,temp,html,ranges,site;
 const fallback='if(r.contains(n)&&edit===n._edit)controlRepair(n)';
 const settlement = s => s.includes('if(r.contains(n)&&!(n._offer&&!run))controlRepair(n)')
  ? 'if(r.contains(n)&&!(n._offer&&!run))controlRepair(n)' : 'if(r.contains(n))controlRepair(n)';
@@ -19,9 +19,7 @@ beforeAll(async()=>{
  server=Bun.serve({hostname:'127.0.0.1',port:0,fetch:async request=>{
   const path=new URL(request.url).pathname;
   if(site&&path.startsWith('/regions/')){
-   const asset=Bun.file(resolve(site,'.'+path));
-   await holdRegion?.();
-   return new Response(asset);
+   return new Response(Bun.file(resolve(site,'.'+path)));
   }
   return new Response(html,{headers:{'content-type':'text/html'}});
  }});
@@ -46,9 +44,13 @@ async function cancelGesture(kind,e,send){
  const selector=kind==='select'?'select':'input';
  await e(`globalThis.cancelEvents=[];for(const type of ['input','change','keydown','pointercancel'])document.querySelector('${selector}').addEventListener(type,e=>cancelEvents.push([e.type,e.key,e.target.value]))`);
  if(kind==='select'){await e(`(()=>{const n=document.querySelector('select');n.focus();n.value='c';n.dispatchEvent(new Event('input'));n.addEventListener('keydown',e=>{if(e.key==='Escape')n.value='b'})})()`)}else{await send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});await send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[await point(e,'input',.2)]});await send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[await point(e,'input',.8)]})}
+ // The touch dispatch reply can arrive before Chrome delivers the input.
+ const saw=event=>fixtureReady({evaluate:e},kind+' '+event,`cancelEvents.some(([type])=>type==='${event}')`);
+ await saw('input');
  await e(`globalThis.cancelWork={repairs:0,reads:0,turns:0};globalThis.cancelStart=performance.now()`);
  console.info('CANCEL_BEFORE_'+kind+'='+JSON.stringify(await e(`({events:cancelEvents,value:document.querySelector('${selector}').value,observation:(document.querySelector('${selector}')._offer??null),model:document.querySelector('[data-testid=accepted]').textContent})`)));
  if(kind==='select')await key(send,'Escape','Escape',27);else await send('Input.dispatchTouchEvent',{type:'touchCancel',touchPoints:[]});
+ if(kind==='range')await saw('pointercancel');
  await e(`new Promise(done=>setTimeout(done,0))`);
  const r=await e(`({events:cancelEvents,value:document.querySelector('${selector}').value,observation:(document.querySelector('${selector}')._offer??null),model:document.querySelector('[data-testid=accepted]').textContent})`);
  console.info('CANCEL_AFTER_'+kind+'='+JSON.stringify(r));
@@ -80,7 +82,7 @@ async function lateChange(e,send,kind){
   await send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[await point(e,selector,.2)]});
   await send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[await point(e,selector,.8)]});
  }else await e(`const n=document.querySelector('select');n.value='c';n.dispatchEvent(new Event('input'))`);
- expect(await e(`String(document.querySelector('${selector}')._offer?.value)`)).not.toBe('undefined');
+ await fixtureReady({evaluate:e},kind+' offer',`document.querySelector('${selector}')._offer?.value!==undefined`);
  const read=()=>e(`({
    model:document.querySelector('[data-testid=accepted]').textContent,
    edits:Number(document.querySelector('[data-testid=edits]').textContent),
@@ -90,6 +92,8 @@ async function lateChange(e,send,kind){
  await e('globalThis.cancelWork={repairs:0,reads:0,turns:0};globalThis.cancelStart=performance.now()');
  if(kind==='range')await send('Input.dispatchTouchEvent',{type:'touchCancel',touchPoints:[]});
  else await key(send,'Escape','Escape',27);
+ await fixtureReady({evaluate:e},kind+' cancel','lateChanges>0');
+ // The cancel handler posts the repair after the event.
  await e('new Promise(done=>setTimeout(done,0))');
  expect(await e('lateChanges')).toBe(1);
  expect(await read()).toEqual({model:initial,edits:0,value:initial});
@@ -156,7 +160,12 @@ for(const mode of ['release','development']){
  test(`${mode} a cancelled composition retains the accepted text`,()=>page('refused-text',mode,async(e,send)=>{await e(`(()=>{const n=document.querySelector('input');n.focus();n.select()})()`);await send('Input.imeSetComposition',{text:'draft',selectionStart:5,selectionEnd:5});expect(await e(`document.querySelector('input').value`)).toBe('draft');await send('Input.imeSetComposition',{text:'',selectionStart:0,selectionEnd:0});expect(await e(`document.querySelector('input').value`)).toBe('Initial');expect(await e(`document.querySelector('[data-testid=accepted]').textContent`)).toBe('Initial')}));
 }
 
-function textProbe(s,excess=false){s=once(s,'<script>(()=>{',"<script>(()=>{globalThis.textWork={writes:0,turns:0};const textValue=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');Object.defineProperty(HTMLInputElement.prototype,'value',{...textValue,set(v){textWork.writes++;return textValue.set.call(this,v)}});");s=once(s,'function turn(body){','function turn(body){textWork.turns++;');if(excess)s=once(s,settlement(s),`${settlement(s)};n.value=n.model;`);return s}
+function textProbe(s,excess=false){
+ s=once(s,'<script>(()=>{',`<script>(()=>{globalThis.textWork={writes:0,turns:0};
+ const proto=HTMLInputElement.prototype,value=Object.getOwnPropertyDescriptor(proto,'value');
+ const count=write=>function(...args){textWork.writes++;return write.apply(this,args)};
+ Object.defineProperty(proto,'value',{...value,set:count(value.set)});
+ proto.setRangeText=count(proto.setRangeText);`);s=once(s,'function turn(body){','function turn(body){textWork.turns++;');if(excess)s=once(s,settlement(s),`${settlement(s)};n.value=n.model;`);return s}
 function textWorkFails(r){return r.writes!==1||r.turns!==1}
 for(const mode of ['release','development'])test(`${mode} refused text costs one turn and one write at 8 and 64 siblings`,async()=>{for(const n of [8,64])for(const seed of [false,true]){const r=await page(`refused-text-${n}`,mode,async(e,send)=>{await e(`textWork.writes=textWork.turns=0;globalThis.textStart=performance.now()`);await refusedText(e,send);return e(`({...textWork,ms:performance.now()-textStart})`)},s=>textProbe(s,seed));expect(textWorkFails(r),JSON.stringify(r)).toBe(seed);if(!seed)console.info(`TEXT_WORK_${mode}_${n}=`+JSON.stringify(r))}});
 async function rebuiltChoice(e,send,choice){const expected=choice==='b'?['b','b']:['',''];expect(await e(`[...document.querySelectorAll('select')].map(n=>n.value)`)).toEqual(expected);await e(`globalThis.previousSelects=[...document.querySelectorAll('select')]`);await click(e,send,'button');expect(await e(`[...document.querySelectorAll('select')].every(n=>!previousSelects.includes(n))`)).toBe(true);expect(await e(`[...document.querySelectorAll('select')].map(n=>n.value)`)).toEqual(expected);expect(await e(`[...document.querySelectorAll('select')].map(n=>n.selectedIndex)`)).toEqual(choice==='b'?[2,2]:[0,0])}
@@ -226,8 +235,8 @@ for(const mode of ['release','development'])test(`${mode} flat controls repair o
 
 for(const mode of ['release','development'])test(`${mode} scanning flat siblings fails the same control law`,async()=>{for(const n of [8,64])expect(flatFails(await flatRun(n,mode,true))).toBe(true)});
 
-function checkboxPageBytes(s){const script=s.match(/<script[^>]*>([\s\S]*?)<\/script>/)?.[1];expect(script).toBeDefined();const row=Bun.TOML.parse(readFileSync(resolve(import.meta.dir,'../ratchets/native_checkbox_page.toml'),'utf8')).native_checkbox_page;expect(Buffer.byteLength(script)).toBeLessThanOrEqual(row.raw)}
-test('release whole checkbox script stays under its publication ratchet',()=>{const html=readFileSync(resolve(temp,'one-checkbox-release.html'),'utf8');checkboxPageBytes(html);expect(()=>checkboxPageBytes(once(html,'<script>(()=>{','<script>(()=>{function carry(){return fetch("/unused")}'+' '.repeat(1600)))).toThrow('toBeLessThanOrEqual')});
+function checkboxPageBytes(s){const script=s.match(/<script[^>]*>([\s\S]*?)<\/script>/)?.[1];expect(script).toBeDefined();const row=Bun.TOML.parse(readFileSync(resolve(import.meta.dir,'../ratchets/native_checkbox_page.toml'),'utf8')).native_checkbox_page;const size=Buffer.byteLength(script);expect(size).toBeLessThanOrEqual(row.raw);return row.raw-size}
+test('release whole checkbox script stays under its publication ratchet',()=>{const html=readFileSync(resolve(temp,'one-checkbox-release.html'),'utf8'),spare=checkboxPageBytes(html);expect(()=>checkboxPageBytes(once(html,'<script>(()=>{','<script>(()=>{'+' '.repeat(spare+1)))).toThrow('toBeLessThanOrEqual')});
 for(const mode of ['release','development'])test(`${mode} the whole one-checkbox page handles real input without transport effects`,()=>page('one-checkbox',mode,async(e,send)=>{await click(e,send);expect(await e(`document.querySelector('input').checked`)).toBe(true);await e(`document.querySelector('input').focus()`);await key(send,' ','Space',32);expect(await e(`document.querySelector('input').checked`)).toBe(false);expect(await e('controlRequests')).toBe(0)},s=>once(s,'<script>(()=>{','<script>(()=>{globalThis.controlRequests=0;const controlFetch=fetch;globalThis.fetch=(...args)=>{controlRequests++;return controlFetch(...args)};')));
 
 async function flatAccepted(n,mode,seed=false){return page(`flat-accepted-${n}`,mode,async(e,send)=>{await e(`flatWork.rows=flatWork.scans=flatWork.repairs=flatWork.unrelated=0;globalThis.flatStart=performance.now();document.querySelector('input').focus()`);await key(send,' ','Space',32);expect(await e(`document.querySelector('input').checked`)).toBe(true);expect(await e(`document.querySelectorAll('[data-testid=retained]').length`)).toBe(n);return e(`({...flatWork,ms:performance.now()-flatStart})`)},s=>flatProbe(s,seed))}
@@ -488,6 +497,7 @@ function retiredProbe(s){
 async function retiredRoute(e,send,n){
  await click(e,send);
  expect(await e("document.querySelector('input').checked")).toBe(true);
+ await e('import(regionPress).then(()=>{})');
  await click(e,send,'[data-testid=next]');
  await fixtureReady({evaluate:e},'live route',"location.pathname==='/next' && !!document.querySelector('[data-testid=mount]')");
  const result=await e(`(()=>{

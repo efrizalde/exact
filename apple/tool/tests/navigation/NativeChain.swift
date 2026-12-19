@@ -43,6 +43,7 @@ extension SessionView {
   }
 }
 
+typealias GeometryScrollBase = UIScrollView
 let readsNativeHierarchy = true
 let readsVerticalBarEdge = true
 
@@ -76,6 +77,7 @@ extension FoldHostProbeMain {
     window.isHidden = false
     defer { window.isHidden = true }
     navigation.view.layoutIfNeeded()
+    verifyScrollGuides(in: child.view)
     child.additionalSafeAreaInsets.top = 13
     child.view.layoutIfNeeded()
     var sample = probe_owner()
@@ -138,6 +140,43 @@ extension FoldHostProbeMain {
 }
 
 extension FoldHostProbeMain {
+  static func verifyKeyboardEdges(_ root: UIView, _ child: UIView) {
+    let keyboard = root.keyboardLayoutGuide
+    let existing = root.widthAnchor.constraint(greaterThanOrEqualToConstant: 0)
+    keyboard.setConstraints([existing], activeWhenNearEdge: .top)
+    _ = KeyboardEdges.update(root)
+    let nearTop = keyboard.constraints(activeWhenNearEdge: .top)
+    check(nearTop.count == 2 && nearTop.contains(existing), "replaced a host constraint")
+    let count = root.layoutGuides.count
+    // Control the independent decisions on each side of UIKit's tracking boundary.
+    for edge: NSDirectionalRectEdge in [.top, .trailing, .bottom, .leading] {
+      keyboard.constraints(activeWhenNearEdge: edge).last!.isActive = edge == .leading
+      keyboard.constraints(activeWhenAwayFrom: edge).last!.isActive = edge == .bottom
+    }
+    // A floating drag can change the active constraints without laying out the root.
+    var moved = ExactNativeBand()
+    KeyboardEdges.read(child, into: &moved)
+    check(moved.keyboard_near == 8 && moved.keyboard_away == 4, "drag waited for root layout")
+    func sample(_ direction: UISemanticContentAttribute, expected: UInt8) {
+      root.semanticContentAttribute = direction
+      _ = KeyboardEdges.update(root)
+      var band = ExactNativeBand()
+      KeyboardEdges.read(child, into: &band)
+      check(
+        band.keyboard_tracking == 1 && band.keyboard_near == expected && band.keyboard_away == 4,
+        "tracking lost the physical side or inferred the opposite state")
+      check(
+        !KeyboardEdges.update(root) && root.layoutGuides.count == count,
+        "duplicate markers or update")
+    }
+    sample(.forceLeftToRight, expected: 8)
+    sample(.forceRightToLeft, expected: 2)
+    root.semanticContentAttribute = .unspecified
+    var detached = ExactNativeBand()
+    KeyboardEdges.read(UIView(), into: &detached)
+    check(detached.keyboard_tracking == 0, "detached view reported tracking")
+  }
+
   static func verifyDocumentChain() {
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     let root = UIViewController()
@@ -171,6 +210,7 @@ extension FoldHostProbeMain {
         && probe_band(3).insets.bottom == Float(window.safeAreaInsets.bottom)
         && probe_band(3).insets.top == Float(window.safeAreaInsets.top),
       "wrong document relations")
+    verifyKeyboardEdges(root.view, host)
     verifyViewMargins(host)
     verifyViewGeometry(host)
     let calls = probe_sample_calls()
@@ -335,5 +375,68 @@ extension FoldHostProbeMain {
     resetViewMargins(host, card)
     check(restored(), "reused view retained margins")
     host.snapshot?.margins = nil
+  }
+}
+
+extension FoldHostProbeMain {
+  static func verifyScrollGuides(in parent: UIView) {
+    let host = SessionView(frame: parent.bounds)
+    let scroll = GeometryScroll(frame: CGRect(x: 4, y: 12, width: 240, height: 120))
+    scroll.tag = 94
+    host.views[94] = scroll
+    parent.addSubview(scroll)
+    defer {
+      scroll.removeFromSuperview()
+      probe_scroll_fields(0)
+    }
+    func settle() {
+      scroll.layoutIfNeeded()
+      RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+    }
+    scroll.contentInsetAdjustmentBehavior = .never
+    scroll.contentInset.top = 13
+    scroll.contentSize = CGSize(width: 240, height: 504.5)
+    settle()
+    probe_scroll_fields(6)
+    sampleScrollGeometry(host)
+    settle()
+    let initial = probe_scroll()
+    check(initial.frame.height == 120 && initial.content.height == 504.5, "lost manual scroll size")
+    check(initial.adjusted.top == 0, "sampled unrequested adjustment")
+    let before = probe_scroll_calls()
+    scroll.contentOffset.y = 40
+    settle()
+    check(probe_scroll_calls() == before, "size-only reader followed offset")
+    probe_scroll_fields(31)
+    sampleScrollGeometry(host)
+    let reported = probe_scroll_calls()
+    scroll.contentOffset.y = 80
+    settle()
+    let moved = probe_scroll()
+    check(
+      probe_scroll_calls() > reported
+        && moved.frame.y == Float(scroll.frameLayoutGuide.layoutFrame.origin.y)
+        && moved.adjusted.top == Float(scroll.adjustedContentInset.top),
+      "stale scroll frame or adjustment")
+    let item = UIView()
+    item.translatesAutoresizingMaskIntoConstraints = false
+    scroll.addSubview(item)
+    let guide = scroll.contentLayoutGuide
+    NSLayoutConstraint.activate([
+      item.topAnchor.constraint(equalTo: guide.topAnchor),
+      item.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+      item.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
+      item.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
+      item.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
+      item.heightAnchor.constraint(equalToConstant: 620),
+    ])
+    parent.layoutIfNeeded()
+    settle()
+    check(
+      guide.layoutFrame.height == 620 && probe_scroll().content.height == 620,
+      "missed native content guide change")
+    scroll.removeFromSuperview()
+    settle()
+    check(probe_scroll().frame.height == 0, "kept detached scroll measurement")
   }
 }

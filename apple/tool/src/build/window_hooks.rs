@@ -439,6 +439,8 @@ pub(crate) struct OwnerPolicy {
     pub enabled: bool,
     pub keep_height: bool,
     pub owner_keyboard: bool,
+    pub keyboard_guide: bool,
+    pub keyboard_tracking: bool,
     pub chain: bool,
     pub vertical_bar: bool,
     pub sidebar: bool,
@@ -461,6 +463,12 @@ pub(crate) struct OwnerPolicy {
     pub scroll_changes: bool,
     pub scroll_completion: bool,
     pub routed: bool,
+}
+
+impl OwnerPolicy {
+    pub(crate) fn samples_bands(self) -> bool {
+        self.chain || self.vertical_bar || self.sidebar || self.keyboard_guide
+    }
 }
 
 fn fitted_routes(specs: &[(u32, Vec<String>)]) -> impl Iterator<Item = u32> + '_ {
@@ -584,6 +592,8 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
         regions,
         routed,
         owner_keyboard: owner_keyboard || keyboard_reader,
+        keyboard_guide: exact_core_plan::geometry_keyboard_guide(plan),
+        keyboard_tracking: exact_core_plan::geometry_keyboard_tracking(plan),
         inspector,
         search_detail: owner_keyboard
             && plan.bindings.iter().any(|b| {
@@ -624,7 +634,37 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     if hooks.owner.view_geometry && !hooks.canvas {
         out.push_str(include_str!("../../../swift/ViewGeometry.swift"));
     }
-    if hooks.owner.chain || hooks.owner.vertical_bar || hooks.owner.sidebar {
+    if hooks.owner.keyboard_tracking {
+        out.push_str(include_str!("../../../swift/KeyboardEdges.swift"));
+    }
+    if hooks.owner.keyboard_guide {
+        out.push_str(
+            r#"@MainActor func followsKeyboardGuide(_ screen: ScreenController) -> Bool { true }
+@MainActor func readKeyboardGuide(_ view: UIView, _ band: inout ExactNativeBand) {
+  guard let (kind, frame) = KeyboardHost.keyboardGuide(in: view) else { return }
+  band.available = 1
+  band.keyboard_kind = kind
+  band.keyboard_frame = ExactSegmentRect(
+    x: Float(frame.minX), y: Float(frame.minY),
+    width: Float(frame.width), height: Float(frame.height))
+"#,
+        );
+        if hooks.owner.keyboard_tracking {
+            out.push_str("  KeyboardEdges.read(view, into: &band)\n");
+        }
+        out.push_str(
+            r#"}
+@MainActor func keyboardGuideMoved(_ screen: ScreenController) {
+  for view in screen.sessions {
+    view.scheduleViewportUpdate()
+"#,
+        );
+        if hooks.window_host {
+            out.push_str("    refreshMountedOwners(view)\n");
+        }
+        out.push_str("  }\n}\n");
+    }
+    if hooks.owner.samples_bands() {
         out.push_str(&format!(
             "let readsNativeHierarchy = {}\nlet readsVerticalBarEdge = {}\n",
             hooks.owner.chain, hooks.owner.vertical_bar
@@ -1081,7 +1121,15 @@ impl super::SwiftHooks {
                 out.push_str("@MainActor @inline(__always) func prepareKeyboardHost(_ screen: ScreenController) { KeyboardHost.ensure(on: screen) }\n");
             }
             out.push_str(
-                "@MainActor @inline(__always) func recordKeyboardLayout(_ screen: ScreenController, _ base: CGRect, _ minY: CGFloat?) { KeyboardHost.recordLayout(on: screen, base: base, minY: minY) }\n\
+                "@MainActor @inline(__always) func recordKeyboardLayout(_ screen: ScreenController, _ base: CGRect, _ minY: CGFloat?) { KeyboardHost.recordLayout(on: screen, base: base, minY: minY)\n",
+            );
+            if self.owner.keyboard_tracking {
+                out.push_str(
+                    "  if KeyboardEdges.update(screen.view) { keyboardGuideMoved(screen) }\n",
+                );
+            }
+            out.push_str(
+                "}\n\
                  @MainActor @inline(__always) func observedKeyboardOverlap(_ host: UIView) -> CGRect? { KeyboardHost.overlapRect(in: host) }\n",
             );
         }

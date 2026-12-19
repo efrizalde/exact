@@ -542,10 +542,10 @@ fn video_controls_are_admitted_on_both_apple_hosts() {
             AdmissionHost::UIKit,
         ] {
             let admission = links.admit_on(host, &plan, |_, _| {}).unwrap();
-            let apple = matches!(host, AdmissionHost::AppKit | AdmissionHost::UIKit);
+            let refuses = matches!(host, AdmissionHost::Portable | AdmissionHost::Gtk);
             assert_eq!(
                 admission.missing.contains_key("value.prop.controls"),
-                controls && !apple,
+                controls && refuses,
                 "{props}: {:?}",
                 admission.missing
             );
@@ -601,8 +601,8 @@ fn video_controls_link_only_when_reachable() {
 fn package_views_select_shown_input_before_a_view_mounts() {
     use super::super::captured_inputs::CapturedInputs;
     let plan = contract::compile("component App:\n  view:\n    text \"Ready\"\n").unwrap();
-    let mut hosts = super::OptInHosts::default();
-    let inputs = |hosts: &super::OptInHosts| {
+    let mut hosts = SwiftHooks::default();
+    let inputs = |hosts: &SwiftHooks| {
         CapturedInputs::for_plan(&plan, false, false, false, hosts.needs_shown_input(false))
     };
     assert!(inputs(&hosts).is_none());
@@ -1019,4 +1019,65 @@ fn radio_segments_follow_the_plan_and_reloadable_host() {
         include_str!("../../../../apps/hello/app.contract"),
         false
     ));
+}
+
+#[test]
+fn only_search_inputs_select_the_search_editor() {
+    let hello = contract::compile(include_str!("../../../../apps/hello/app.contract")).unwrap();
+    let mut sources = Vec::new();
+    let mut hello_hooks = SwiftHooks {
+        field: crate::selection::native(&hello, "Field"),
+        ..Default::default()
+    };
+    hello_hooks.configure_window_hosts(&hello, false, false, false, false, false);
+    hello_hooks.select_editors(false, false, &mut sources);
+    assert!(!hello_hooks.search_field && sources.is_empty());
+
+    for (ty, padded, reloadable, selected) in [
+        (r#""text""#, false, false, false),
+        (r#"(secure ? "password" : "text")"#, true, false, false),
+        (r#""search""#, false, false, true),
+        (r#""SEARCH""#, false, false, true),
+        (r#"(secure ? "text" : "search")"#, true, false, true),
+        (r#""text""#, true, true, true),
+    ] {
+        let padding = if padded { " padding=8" } else { "" };
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state secure = false
+  view:
+    input type={ty}{padding} placeholder="Code" aria-label="Code"
+"#,
+        ))
+        .unwrap();
+        let mut hooks = SwiftHooks {
+            field: crate::selection::native(&plan, "Field"),
+            native_hints: crate::selection::native_hints(&plan),
+            padded_fields: crate::selection::field_insets(&plan),
+            ..Default::default()
+        };
+        let mut sources = Vec::new();
+        hooks.configure_window_hosts(&plan, false, false, false, false, reloadable);
+        hooks.select_editors(false, true, &mut sources);
+        let mut links = String::new();
+        hooks.emit(&mut links);
+        let linked = |name: &str| sources.iter().any(|path| path.ends_with(name));
+        assert!(links.contains("func applyTextInputHints("));
+        assert_eq!(linked("SearchField.swift"), selected, "{ty}");
+        assert_eq!(
+            linked("InsetSearchTextField.swift"),
+            selected && padded,
+            "{ty}"
+        );
+        assert_eq!(
+            links.contains("return singleLineFieldType("),
+            selected,
+            "{ty}"
+        );
+        assert_eq!(
+            links.contains("typealias PlatformSearchField"),
+            selected && !padded,
+            "{ty}"
+        );
+    }
 }

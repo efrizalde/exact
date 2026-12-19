@@ -964,6 +964,35 @@ fn one_physical_pixel_on_a_2x_display_restores_the_pin() {
     two_x(Mutant::None).unwrap();
 }
 
+/// An empty chat that follows its end has no range to report. Its first page
+/// still opens at the measured end.
+#[test]
+fn an_empty_following_list_is_pinned_at_its_first_fill() {
+    let mut trace = Trace::new(policy(Start::Start, true), Mutant::None);
+    assert!(trace.edit(0, 0., true, 0.).is_none());
+    assert!(
+        trace.core.pinned(),
+        "an empty following list was not at its end"
+    );
+    let row = trace.edit(30, 1200., true, 0.);
+    assert!(
+        matches!(
+            row,
+            Some(Request {
+                payload: Payload::End,
+                ..
+            })
+        ),
+        "the first fill published {row:?}"
+    );
+    assert_eq!(trace.frame().unwrap(), 1);
+    trace.at_end().unwrap();
+    let mut ordinary = Trace::new(policy(Start::Start, false), Mutant::None);
+    assert!(ordinary.edit(0, 0., true, 0.).is_none());
+    assert!(ordinary.edit(30, 1200., true, 0.).is_none());
+    assert!(!ordinary.core.pinned());
+}
+
 #[test]
 fn first_fill_opens_at_the_measured_end() {
     first_fill(Mutant::None).unwrap();
@@ -992,6 +1021,12 @@ fn a_following_list_follows_same_count_streaming_growth() {
 #[test]
 fn two_coalesced_prepends_move_the_viewport_once_by_their_total() {
     prepends(Mutant::None).unwrap();
+}
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn each_mounted_list_keeps_at_most_160_bytes_of_placement_state() {
+    assert!(core::mem::size_of::<Planner>() <= 160);
 }
 
 #[test]
@@ -1042,6 +1077,41 @@ fn a_drag_cancels_an_end_published_before_it() {
 #[test]
 fn an_end_cancelled_by_a_drag_at_the_end_applies_at_rest() {
     cancelled_held_end(Mutant::None).unwrap();
+}
+
+#[test]
+fn a_cancelled_end_retries_only_after_a_newer_gesture() {
+    for newer in [false, true] {
+        let mut trace = Trace::opened(Mutant::None).unwrap();
+        let end = trace.edit(31, 1240., true, 0.).unwrap();
+        let ack = Ack {
+            sequence: end.sequence,
+            epoch: end.input_epoch + u32::from(newer),
+            run: 0,
+            applied: 0.,
+            offset: if newer { trace.host.end() } else { 60. },
+            cancelled: true,
+        };
+        let retry = trace.core.acknowledge(ack);
+        assert_eq!(trace.core.pinned(), newer);
+        assert_eq!(retry.map(|row| row.payload), newer.then_some(Payload::End));
+        assert_eq!(trace.core.acknowledge(ack), None);
+        assert_eq!(trace.core.pending(), retry);
+        if !newer {
+            // The new anchor starts at 60. From the old end this report
+            // would look like a move of more than a viewport.
+            let delta = trace.edit(32, 1280., true, 40.).unwrap();
+            assert!(matches!(delta.payload, Payload::Delta { .. }));
+            trace.user(Report {
+                epoch: ack.epoch,
+                offset: ack.offset,
+                maximum: 814.,
+                live: false,
+                origin: Origin::User,
+            });
+            assert_eq!(trace.core.pending(), Some(delta));
+        }
+    }
 }
 
 #[test]
