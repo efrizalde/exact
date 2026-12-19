@@ -23,7 +23,7 @@ class LandingArt {
     this.dragRotation = new Quaternion();
     this.dragDelta = new Quaternion();
     this.target = { x: 0, y: 0 };
-    this.styles = ['Chrome', 'Holographic', 'Yellow balloon', '8-bit', 'ASCII', 'Voxel', 'Oil paint', 'Line skeleton', 'Clay', 'Cell', 'Poké Ball', 'Pixel hologram'];
+    this.styles = ['Chrome', 'Holographic', 'Yellow balloon', '8-bit', 'ASCII', 'Voxel', 'Oil paint', 'Line skeleton', 'Clay', 'Cell', 'Poké Ball', 'Dither mosaic'];
     this.styleIndex = 0;
     this.styleElapsed = 0;
     this.transition = null;
@@ -195,7 +195,7 @@ class LandingArt {
       this.camera = new PerspectiveCamera(40, 522 / 524.411, 1, 2000);
       this.camera.position.z = 760;
       this.flowers = bloom(this.renderer);
-      this.blend = styleBlend(this.renderer, this.flowers.uniforms.lightMode);
+      this.blend = styleBlend(this.renderer);
       this.warmed = false;
       // Match the innermost SVG ring's center at the stage's reference size.
       this.flowers.group.position.set(0.631395988, -0.631923470, 0);

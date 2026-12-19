@@ -43,6 +43,21 @@ function studioReflection(renderer, polished = false, lightMode = false) {
   }
 }
 
+function lightRim(material, lightMode) {
+  const compile = material.onBeforeCompile;
+  const cacheKey = material.customProgramCacheKey();
+  material.onBeforeCompile = function (shader, renderer) {
+    compile.call(this, shader, renderer);
+    shader.uniforms.lightMode = lightMode;
+    shader.fragmentShader = `uniform float lightMode;\n${shader.fragmentShader}`.replace('#include <opaque_fragment>', `
+      float rim = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 3.0);
+      outgoingLight = mix(outgoingLight, vec3(2.2), rim * lightMode * 0.85);
+      #include <opaque_fragment>
+    `);
+  };
+  material.customProgramCacheKey = () => `${cacheKey}:light-rim`;
+}
+
 function filmThickness() {
   const width = 128, height = 64;
   const data = new Uint8Array(width * height * 4);
@@ -210,10 +225,13 @@ export function pearl(uniforms, renderer) {
   const skeleton = skeletonSphere(radius, uniforms);
   const tactile = createTactileStyles(radius, surface, environment);
   const pokeBall = createPokeBall(radius, environment);
+  for (const glossy of [material, holographic, ...tactile.glossyMaterials, ...pokeBall.materials]) {
+    lightRim(glossy, uniforms.lightMode);
+  }
   const modes = [new Mesh(surface, material), new Mesh(surface, holographic), tactile.balloon,
     new Mesh(surface, painted.pixel), new Mesh(surface, painted.ascii), voxel.mesh,
     new Mesh(surface, painted.oil), skeleton.mesh, tactile.clay, tactile.cell,
-    pokeBall.mesh, new Mesh(surface, painted.pixelHologram)];
+    pokeBall.mesh, new Mesh(surface, painted.mosaic)];
   const physicalMaterials = [holographic, voxel.material, ...tactile.materials, ...pokeBall.materials];
   let currentLightMode;
   const sphere = new Group();

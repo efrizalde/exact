@@ -94,16 +94,7 @@ export function registerLandingArtTests({ visit, withPage }) {
           }
           return contrast > 10;
         });
-        const quadrantMeans = [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([dx, dy]) => {
-          const cx = Math.round(canvas.width * (0.5 + dx * 0.09)), cy = Math.round(canvas.height * (0.5 + dy * 0.09));
-          let sum = 0;
-          for (let y = cy - 10; y <= cy + 10; y++) {
-            for (let x = cx - 10; x <= cx + 10; x++) sum += luminance((y * canvas.width + x) * 4);
-          }
-          return sum / 441;
-        });
-        const radialSpread = Math.max(...quadrantMeans) - Math.min(...quadrantMeans);
-        return { meanLuminance: interiorLuminance / interior, painted, chromatic, pink, yellow, red, interior, detailed, faceInk, radialSpread, gridMarks, width: maxX - minX + 1, height: maxY - minY + 1 };
+        return { meanLuminance: interiorLuminance / interior, painted, chromatic, pink, yellow, red, interior, detailed, faceInk, gridMarks, width: maxX - minX + 1, height: maxY - minY + 1 };
       }, { imageBytes: png.toString('base64'), backgroundBytes: background.toString('base64') });
       return { hash: createHash('sha256').update(png).digest('hex'), ...coverage };
     };
@@ -186,7 +177,7 @@ export function registerLandingArtTests({ visit, withPage }) {
     expect(await pixels(gridOnly)).toEqual(stillGrid);
     expect((await pixels(backgroundOnly)).hash).not.toBe(still.hash);
 
-    const styles = ['Chrome', 'Holographic', 'Yellow balloon', '8-bit', 'ASCII', 'Voxel', 'Oil paint', 'Line skeleton', 'Clay', 'Cell', 'Poké Ball', 'Pixel hologram'];
+    const styles = ['Chrome', 'Holographic', 'Yellow balloon', '8-bit', 'ASCII', 'Voxel', 'Oil paint', 'Line skeleton', 'Clay', 'Cell', 'Poké Ball', 'Dither mosaic'];
     const modeHashes = new Set(), lightLuminance = [];
     const stageBox = await stage.boundingBox();
     for (const [index, name] of styles.entries()) {
@@ -195,7 +186,7 @@ export function registerLandingArtTests({ visit, withPage }) {
       lightLuminance.push(mode.meanLuminance);
       expect(mode.painted).toBeGreaterThan(100);
       expect(Math.max(mode.width, mode.height), name).toBeLessThan(stageBox.width * 0.65);
-      if (name === 'Holographic' || name === 'Pixel hologram') expect(mode.chromatic).toBeGreaterThan(mode.painted * 0.02);
+      if (name === 'Holographic' || name === 'Dither mosaic') expect(mode.chromatic).toBeGreaterThan(mode.painted * 0.02);
       else if (name === 'Cell') {
         expect(mode.pink).toBeGreaterThan(mode.painted * 0.1);
         await page.clock.runFor(600);
@@ -204,10 +195,14 @@ export function registerLandingArtTests({ visit, withPage }) {
       else if (name === 'Yellow balloon') expect(mode.yellow).toBeGreaterThan(mode.painted * 0.1);
       else if (name === 'Poké Ball') expect(mode.red).toBeGreaterThan(mode.painted * 0.1);
       else if (name !== 'Clay') expect(mode.chromatic).toBeLessThanOrEqual(mode.painted * 0.01);
-      if (name === 'Pixel hologram') {
+      if (name === 'Dither mosaic') {
         expect(mode.meanLuminance).toBeLessThan(230);
         expect(mode.detailed).toBeGreaterThan(mode.interior * 0.03);
-        expect(mode.radialSpread).toBeLessThan(5);
+        expect(mode.yellow + mode.red).toBeGreaterThan(mode.painted * 0.025);
+        await control.press('ArrowRight');
+        expect((await pixels()).hash).not.toBe(mode.hash);
+        await control.press('ArrowLeft');
+        expect(await pixels()).toEqual(mode);
       }
       modeHashes.add(mode.hash);
       await control.press(index % 2 ? 'Enter' : 'Space');

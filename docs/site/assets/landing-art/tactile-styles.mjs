@@ -116,12 +116,17 @@ function cellSphere(radius, environment, membraneTexture) {
   }
   innerGeometry.computeVertexNormals();
   const forms = [
-    { position: [-0.15, 0.08, 0.22], scale: [0.40, 0.34, 0.30], rotation: [0.65, -0.55, -0.3] },
-    { position: [0.28, -0.24, -0.18], scale: [0.32, 0.26, 0.22], rotation: [0.5, 0.9, 0.5] },
-    { position: [0.12, 0.33, -0.40], scale: [0.28, 0.24, 0.16], rotation: [0.5, 0.3, 0.9] },
+    { position: [-0.27, 0.14, 0.25], scale: [0.29, 0.25, 0.22], rotation: [0.65, -0.55, -0.3] },
+    { position: [0.30, -0.26, 0.20], scale: [0.24, 0.20, 0.16], rotation: [0.5, 0.9, 0.5] },
+    { position: [0.17, 0.37, -0.24], scale: [0.22, 0.18, 0.15], rotation: [0.5, 0.3, 0.9] },
+    { position: [-0.43, -0.30, -0.12], scale: [0.20, 0.16, 0.14], rotation: [-0.4, 0.7, -0.8] },
+    { position: [0.44, 0.10, -0.18], scale: [0.17, 0.21, 0.16], rotation: [0.8, -0.3, 0.4] },
+    { position: [-0.18, 0.48, -0.26], scale: [0.16, 0.13, 0.12], rotation: [-0.6, -0.8, 0.2] },
+    { position: [-0.13, -0.48, 0.10], scale: [0.18, 0.15, 0.12], rotation: [0.3, 0.6, -0.5] },
+    { position: [0.02, -0.05, -0.43], scale: [0.23, 0.20, 0.16], rotation: [-0.5, 0.2, 0.7] },
   ];
   const blobs = forms.map((form, index) => {
-    const blob = new Mesh(innerGeometry, innerMaterials[index]);
+    const blob = new Mesh(innerGeometry, innerMaterials[index % innerMaterials.length]);
     blob.position.fromArray(form.position).multiplyScalar(radius);
     blob.scale.fromArray(form.scale).multiplyScalar(radius);
     blob.rotation.set(...form.rotation);
@@ -130,7 +135,7 @@ function cellSphere(radius, environment, membraneTexture) {
   });
   group.add(new Mesh(membraneGeometry, material));
   return {
-    group, materials: [material, ...innerMaterials],
+    group, membrane: material, materials: [material, ...innerMaterials],
     update(time) {
       for (const [index, blob] of blobs.entries()) {
         const form = forms[index], phase = index * 2.1;
@@ -172,7 +177,8 @@ export function createTactileStyles(radius, surface, environment) {
   const cell = cellSphere(radius, environment, clayMaps.bump);
   const materials = [clayMaterial, ...cell.materials, balloonMaterial];
   return {
-    materials, clay: new Mesh(surface, clayMaterial), cell: cell.group, balloon: new Mesh(surface, balloonMaterial),
+    materials, glossyMaterials: [cell.membrane, balloonMaterial],
+    clay: new Mesh(surface, clayMaterial), cell: cell.group, balloon: new Mesh(surface, balloonMaterial),
     update(rotation, time, animateCell) {
       if (animateCell) cell.update(time);
       for (const material of materials) material.envMapRotation.copy(rotation);
