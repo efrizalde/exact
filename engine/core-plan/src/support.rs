@@ -131,6 +131,8 @@ pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> 
     let apple_canvas = apple || canvas;
     match key {
         "style.transition" if !apple => Some(Metadata),
+        #[cfg(any(not(exact_core_product), exact_geometry_observers))]
+        "handlers.event.resize" | "handlers.event.intersect" if !appkit => None,
         "handlers.event.toggle" | "command.showPopover" | "command.hidePopover" if !appkit => None,
         "style.resize" if !appkit => None,
         #[cfg(any(not(exact_core_product), exact_vectors))]

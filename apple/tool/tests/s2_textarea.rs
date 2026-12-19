@@ -180,7 +180,7 @@ import Foundation
 import UIKit
 
 enum SceneTable: UInt32 { case fieldhints = 1, textcolour = 2, fieldinsets = 3 }
-enum SceneNativeEvent: UInt32 { case focus = 4, blur = 5, fieldselection = 40 }
+enum SceneNativeEvent: UInt32 { case focus = 4, blur = 5, fieldselection = 44 }
 enum SceneFlag {
   static let pressable: UInt32 = 1 << 0
   static let editable: UInt32 = 1 << 1

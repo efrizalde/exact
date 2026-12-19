@@ -648,55 +648,7 @@ where
         let session = self.session.as_ref()?;
         let (node, kind) = match event {
             #[cfg(exact_native)]
-            Event::Native { target, kind, .. } => (
-                target.node,
-                match kind {
-                    exact_scene::NativeEvent::Activate => EventKind::Press,
-                    exact_scene::NativeEvent::Close => EventKind::Close,
-                    exact_scene::NativeEvent::Toggle => EventKind::Toggle,
-                    exact_scene::NativeEvent::RequestClose => EventKind::Cancel,
-                    exact_scene::NativeEvent::Navigate => EventKind::Navigate,
-                    exact_scene::NativeEvent::Key => EventKind::Key,
-                    exact_scene::NativeEvent::HoverEnter | exact_scene::NativeEvent::HoverLeave => {
-                        EventKind::Hover
-                    }
-                    exact_scene::NativeEvent::PointerDown => EventKind::Pointerdown,
-                    exact_scene::NativeEvent::PointerMove => EventKind::Pointermove,
-                    exact_scene::NativeEvent::PointerUp => EventKind::Pointerup,
-                    exact_scene::NativeEvent::SwipeRight => EventKind::Swiperight,
-                    exact_scene::NativeEvent::SwipeLeft => EventKind::Swipeleft,
-                    exact_scene::NativeEvent::DetentRelease => EventKind::Detentrelease,
-                    exact_scene::NativeEvent::HeightRelease => EventKind::Heightrelease,
-                    exact_scene::NativeEvent::TransformRelease => EventKind::Transformrelease,
-                    exact_scene::NativeEvent::TransformGeometry => EventKind::Transformgeometry,
-                    exact_scene::NativeEvent::DoubleTap => EventKind::Dblclick,
-                    exact_scene::NativeEvent::LongPress => EventKind::Longpress,
-                    exact_scene::NativeEvent::Pan => EventKind::Pan,
-                    exact_scene::NativeEvent::PanCancel => EventKind::Pancancel,
-                    exact_scene::NativeEvent::PanRelease => EventKind::Panrelease,
-                    exact_scene::NativeEvent::ReorderDrop => EventKind::Reorderdrop,
-                    exact_scene::NativeEvent::Focus => EventKind::Focus,
-                    exact_scene::NativeEvent::Blur => EventKind::Blur,
-                    exact_scene::NativeEvent::FieldSelection => EventKind::Selectionchange,
-                    exact_scene::NativeEvent::Contextmenu => EventKind::Contextmenu,
-                    exact_scene::NativeEvent::DragStart => EventKind::Dragstart,
-                    exact_scene::NativeEvent::DragEnd => EventKind::Dragend,
-                    exact_scene::NativeEvent::LocalDrop
-                    | exact_scene::NativeEvent::LocalDropPreviewed => EventKind::Drop,
-                    exact_scene::NativeEvent::LocalEnter => EventKind::Dragenter,
-                    exact_scene::NativeEvent::LocalOver => EventKind::Dragover,
-                    exact_scene::NativeEvent::LocalLeave => EventKind::Dragleave,
-                    exact_scene::NativeEvent::ControlInput => EventKind::Input,
-                    exact_scene::NativeEvent::ControlChange => EventKind::Change,
-                    exact_scene::NativeEvent::Load => EventKind::Load,
-                    exact_scene::NativeEvent::ImageError => EventKind::Error,
-                    exact_scene::NativeEvent::Message => EventKind::Message,
-                    exact_scene::NativeEvent::IntrinsicSize => return None,
-                    exact_scene::NativeEvent::Submit => EventKind::Submit,
-                    exact_scene::NativeEvent::Refresh => EventKind::Refresh,
-                    exact_scene::NativeEvent::ScrollDragStart => EventKind::Scrolldragstart,
-                },
-            ),
+            Event::Native { target, kind, .. } => (target.node, crate::input::native_kind(*kind)?),
             Event::KeyboardHeight { points }
                 if self
                     .window

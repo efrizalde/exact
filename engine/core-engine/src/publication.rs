@@ -27,8 +27,7 @@ pub(super) struct Sites<const SELECT: u32> {
     root_font: bool,
     pub(super) hidden_text: bool,
     pub stacking: bool,
-    /// Development only: stacking inputs written into, or copied by a clone of, a
-    /// retained map.
+    /// Tracks writes and clone copies of retained stacking inputs during development.
     pub(super) stacking_written: crate::stacking::Written,
     pub(super) plan: exact_core_plan::PlanRef,
     pub(super) keyboard_policy: core::cell::OnceCell<Option<KeyboardPolicy>>,
@@ -73,8 +72,7 @@ pub(super) struct Sites<const SELECT: u32> {
     /// Seed: a structural revision rebuilds every child of each changed parent.
     #[cfg(test)]
     pub rebuild_siblings: bool,
-    /// Seed: a turn that checks the retained stacking inputs copies the whole map and
-    /// drops the copy, still publishing the map it held.
+    /// Seed a needless clone of the stacking map while publishing the original.
     #[cfg(test)]
     pub copy_stacking: bool,
     #[cfg(test)]
@@ -94,8 +92,7 @@ pub(super) struct Defects {
     pub stale_index: bool,
     /// It splices each changed parent's children as one run.
     pub one_splice: bool,
-    /// It numbers a parent's created children, and a created node's children, last to
-    /// first.
+    /// It numbers new siblings and all children of new nodes in reverse order.
     pub misnumbered: bool,
     /// It leaves the created nodes' side rows out of its revision and the kept tables.
     pub drop_fresh_side: bool,
@@ -942,6 +939,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             record.grouped_edges = presentation.grouped_edges;
             side(sides, record);
         }
+        #[cfg(exact_geometry_observers)]
+        input::observations::project(&self.plan, site.declaration, core, row, node, sides);
         #[cfg(exact_native)]
         crate::native::present::<SELECT>(
             core,

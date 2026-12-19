@@ -562,6 +562,9 @@ extension NSView {
 }
 
 final class SessionView: NSView {
+  var geometryObservers: SessionView { self }
+  func moved(_ host: SessionView, _ root: UInt32) {}
+
   override var isFlipped: Bool { true }
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?

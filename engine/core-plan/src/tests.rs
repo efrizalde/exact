@@ -546,8 +546,12 @@ component App:
     hidePopover("options")
   action changed:
     count = count + 1
+  action measure(w: number, h: number):
+    count = w + h
+  action observe(e: IntersectionObserverEntry):
+    count = e.intersectionRatio
   view:
-    column:
+    column resize=measure intersect=observe:
       button id="anchor" press=show:
         text "Open"
       column id="options" popover="auto" toggle=changed:
@@ -560,12 +564,14 @@ component App:
         .admit_on(AdmissionHost::AppKit, &popover, |_, _| {})
         .unwrap();
     assert!(popover.missing.is_empty(), "{:?}", popover.missing);
-    let popover_keys = [
+    let appkit_keys = [
         "command.showPopover",
         "command.hidePopover",
         "handlers.event.toggle",
+        "handlers.event.resize",
+        "handlers.event.intersect",
     ];
-    for key in popover_keys {
+    for key in appkit_keys {
         assert_eq!(popover.used.get(key), Some(&1), "{key}");
         keys.insert(key.into());
     }
@@ -676,7 +682,7 @@ component App:
             assert!(expected.remove("style.caret_color"));
         }
         if host != AdmissionHost::AppKit {
-            for key in popover_keys {
+            for key in appkit_keys {
                 assert!(expected.remove(key), "{key}");
                 assert!(lookup(key).is_none(), "{key}");
             }

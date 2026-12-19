@@ -1,5 +1,6 @@
 //! Optional native scene readers selected from property and style declarations.
 use exact_plan::{BindingKind, BindingsRow, Opcode, Plan, StrId};
+use exact_schema::{NodeType, PropId};
 
 /// Ordinals of the lift background on a native DragOffer (LLP 1263.003).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -69,6 +70,112 @@ pub fn appkit_window_name(target: &str) -> bool {
         && !target
             .strip_prefix("window-")
             .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+pub fn literal_string(plan: &Plan, expr: exact_plan::Code) -> Option<&str> {
+    let (body, _) = plan.read_code_at(expr);
+    crate::direct(&body, Opcode::Str).map(|id| plan.str(StrId(id)))
+}
+
+// Only internal links send Navigate to Core. A computed href or target can
+// start opening windows after launch, so only rule out known literals here.
+pub fn plan_uses_window_links(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|node| {
+        let mut internal = false;
+        let mut target = None;
+        let mut settings = false;
+        for binding in node.bindings.iter().map(|id| plan.binding(id)) {
+            if binding.kind != BindingKind::Prop {
+                continue;
+            }
+            if binding.id == PropId::Href as u16 {
+                internal = literal_string(plan, binding.expr)
+                    .is_none_or(|url| url.starts_with('/') && !url.starts_with("//"));
+            } else if binding.id == PropId::Target as u16 {
+                target = Some(literal_string(plan, binding.expr).is_none_or(|value| {
+                    value.eq_ignore_ascii_case("_blank")
+                        || value.starts_with("_exact_")
+                        || appkit_window_name(value)
+                }));
+            } else if binding.id == PropId::AccessibilityKeyShortcuts as u16 {
+                settings = literal_string(plan, binding.expr).is_none_or(appkit_settings_shortcut);
+            }
+        }
+        internal && target.unwrap_or(settings)
+    })
+}
+
+pub fn plan_uses_menu_placement(plan: &Plan, token: &str) -> bool {
+    plan.bindings.iter().any(|binding| {
+        if binding.kind != BindingKind::Prop || binding.id != PropId::MenuPlacement as u16 {
+            return false;
+        }
+        let Some(value) = literal_string(plan, binding.expr) else {
+            return true;
+        };
+        // A custom title can itself contain a placement token.
+        let (before, after) = match value.split_once("menu(") {
+            Some((head, title)) => (head, title.split_once(')').map_or("", |(_, tail)| tail)),
+            None => (value, ""),
+        };
+        before
+            .split_whitespace()
+            .chain(after.split_whitespace())
+            .any(|id| id == token)
+    })
+}
+
+#[derive(Default)]
+pub struct KeyListeners {
+    pub any: bool,
+    pub editor: bool,
+    pub multiple: bool,
+}
+
+pub fn key_listeners(plan: &Plan) -> KeyListeners {
+    let mut keys = KeyListeners::default();
+    for node in plan.nodes.iter().filter(|node| {
+        node.handlers
+            .iter()
+            .any(|h| plan.handler(h).event == exact_plan::EventKind::Key)
+    }) {
+        keys.editor |= node.node_type == NodeType::TextInput as u8;
+        // Even one listener under a repeated template can have several instances.
+        keys.multiple = keys.any
+            || core::iter::successors(Some(node), |n| n.parent.map(|id| plan.node(id)))
+                .any(|n| n.arm.is_some());
+        keys.any = true;
+        if keys.editor && keys.multiple {
+            break;
+        }
+    }
+    keys
+}
+
+pub fn bound_vector_metrics(plan: &Plan) -> bool {
+    use crate::paint_field::{field, PaintField};
+    plan.bindings.iter().any(|b| {
+        b.kind == BindingKind::Style
+            && exact_schema::StyleId::from_bit(b.id.into()).is_some_and(|id| {
+                matches!(field::<true>(id.name()), Some(PaintField::VectorMetric(_)))
+            })
+            && crate::literal_value(plan, &b).is_none()
+    })
+}
+
+pub fn node_has(plan: &Plan, kind: NodeType, prop: PropId) -> bool {
+    plan.nodes.iter().any(|n| {
+        n.node_type == kind as u8
+            && n.bindings.iter().any(|id| {
+                let b = plan.binding(id);
+                b.kind == BindingKind::Prop
+                    && PropId::from_wire(b.id) == Some(prop)
+                    && (prop != PropId::Markup || literal_string(plan, b.expr) != Some("none"))
+                    && (prop != PropId::Multiple
+                        || plan.read_code_at(b.expr).0.as_ref()
+                            != [Opcode::Bool as u8, 0, Opcode::Return as u8])
+            })
+    })
 }
 
 /// Single source of truth for UIKit popover presentation semantics (`P11`), shared
