@@ -637,11 +637,10 @@ fn lower_at(
             Opcode::Call => {
                 let f = Stdlib::from_wire(id as u8).ok_or("unknown standard function")?;
                 let args = operands(&mut frame.stack, f.arity())?;
-                if f.localized()
-                    && !matches!(args.last().map(Rc::as_ref), Some(Expr::Text(s)) if s.is_empty())
-                {
-                    return Err(format!("Call lowering ({f:?}) in a format locale's table"));
-                }
+                expr::check_format(f, |i| match &*args[i] {
+                    Expr::Text(s) => Some(s),
+                    _ => None,
+                })?;
                 call(plan, f, args)
             }
             Opcode::List => Expr::List(operands(&mut frame.stack, id as usize)?),

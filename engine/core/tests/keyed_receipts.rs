@@ -621,3 +621,74 @@ fn a_replacement_counts_the_rows_it_reads_before_its_order_breaks() {
         println!("{n} rows: repeated {repeated} reads and {} keys; last key changed {reads} reads and {keys} keys", 3 * n);
     }
 }
+
+#[test]
+fn whole_replacement_forgets_unacknowledged_moves() {
+    use exact_core::splices::*;
+    let parent = SlotId::initial(30);
+    let base = |head| SceneBase {
+        acknowledged: 1,
+        frozen: Some(2),
+        head,
+    };
+    let apply = |p: &PendingSplices, head, edits: &[SpliceEdit]| {
+        coalesce_splices(
+            p,
+            TurnSplices {
+                base: base(head),
+                parent,
+                anchors: &[],
+                edits,
+                head: head + 1,
+            },
+        )
+    };
+    let replace = |index, remove, slots: &[u32]| SpliceEdit::Replace {
+        index,
+        remove,
+        insert: slots.iter().copied().map(SlotId::initial).collect(),
+    };
+    let swap = || SpliceEdit::Move {
+        index: 0,
+        count: 1,
+        dest_after_removal: 1,
+    };
+    let empty = PendingSplices::new(base(2), parent, ChildOrder::default());
+    let start = apply(&empty, 2, &[replace(0, 0, &[1, 2])]).unwrap();
+    let input = PendingSplices::new(base(3), parent, start.order().clone());
+    let staged = apply(&input, 3, &[swap(), replace(2, 0, &[3])]).unwrap();
+    assert!(matches!(
+        apply(&staged, 4, &[replace(0, 4, &[])]),
+        Err(CoreFault::StaleBase)
+    ));
+    let replaced = apply(&staged, 4, &[replace(0, 3, &[4, 5])]).unwrap();
+    let after = apply(&replaced, 5, &[swap()]).unwrap();
+    assert_eq!(
+        after.records(),
+        [D2Splice {
+            parent,
+            index: 0,
+            remove_count: 2,
+            inserted_slice: vec![SlotId::initial(5), SlotId::initial(4)]
+        }]
+    );
+    assert_eq!(after.encoded_len(), 37);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn exchanging_a_row_compares_the_nodes_without_replaying_the_order() {
+    let (mut s, parent) = mount(false);
+    apply(&mut s, parent, vec![insert(0, 1), insert(1, 2)]);
+    settle(&mut s);
+    let removed = s.collection(parent).unwrap().iter().next().unwrap();
+    let base = s.scene_base();
+    let before = s.table_work().read().orders_recomposed;
+    apply(
+        &mut s,
+        parent,
+        vec![KeyedEdit::Delete(removed), insert(1, 3)],
+    );
+    assert_ne!(s.scene_base().head, base.head);
+    assert_eq!(s.table_work().read().orders_recomposed, before);
+}

@@ -717,8 +717,8 @@ final class SceneScrollView: NSScrollView {
     if !NSEdgeInsetsEqual(scrollerInsets, tracks) { scrollerInsets = tracks }
     if policy { automaticallyAdjustsContentInsets = automatic }
     if update {
-      if primary, beforeResize == nil, inset.bottom < clip.bottom {
-        inspectorReader.beforeInsetChange(self, bottom: inset.bottom)
+      if primary, beforeResize == nil {
+        inspectorReader.beforeInsetChange(self, to: inset)
       }
       contentInsets = inset
     }
@@ -747,8 +747,9 @@ final class SceneScrollView: NSScrollView {
     let y =
       (replacingPolicy && top == 0) || (listAnchor != nil && saved.visibleTop <= previous.top)
       ? range.minY + saved.offsetY : saved.origin.y + top
-    // Resolve a clamped inspector before scrolling past its saved row.
-    let reader = saved.bottom && !keepListY ? inspectorReader.recover(self) : nil
+    // A new top inset can move the origin before we resolve the saved row.
+    // Check for a reader move using the distance before the inset changed.
+    let reader = keepListY ? nil : inspectorReader.recover(self, from: saved.offsetY)
     let point = CGPoint(
       x: resolve(
         saved.origin.x

@@ -9,7 +9,6 @@ use exact_windows_editor::{
 
 #[path = "../../../tests/field/window.rs"]
 mod desktop;
-#[cfg(feature = "markdown")]
 #[path = "../../../tests/field/layout.rs"]
 mod layout;
 #[path = "../../../tests/field/readback.rs"]
@@ -358,6 +357,136 @@ fn seeded_page_clip_keeps_the_full_field_for_movement() -> Result<()> {
             assert_eq!(store.selection(), fresh.selection());
             assert!(store.selection().start >= 10);
         }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_top_clip_keeps_the_visible_edit_in_place() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = desktop::window()?;
+    let hwnd = window.0;
+    desktop::show(hwnd)?;
+    compare_top_clip(hwnd, || Ok((Line::interactive(hwnd)?, Line::new()?)))
+}
+
+fn compare_top_clip(hwnd: HWND, painters: impl Fn() -> Result<(Line, Line)>) -> Result<()> {
+    use exact_windows_editor::tsf::{Binding, Motion};
+    use windows::Win32::UI::TextServices::TS_E_NOLAYOUT;
+
+    let field = Field {
+        session: 1,
+        generation: 1,
+        node: 2,
+    };
+    let text = format!("{}\r\nabc", "i".repeat(4096));
+    let at = text.len() - 2;
+    let create = || {
+        let store = Store::multiline(hwnd, Document::new(field, 1, &text).unwrap());
+        store.set_wrap_width(65536)?;
+        store.select_span(at..at)?;
+        store.insert("Z")?;
+        Ok::<_, windows::core::Error>(store)
+    };
+    for (dpi, pitch) in [(96, 22), (120, 28), (144, 33), (192, 44)] {
+        for (extra, reveal) in [(pitch / 2, false), (0, true), (0, false)] {
+            let area = RECT {
+                bottom: AREA.top + 2 * pitch + extra,
+                ..AREA
+            };
+            let store = create()?;
+            let _binding = Binding::focus(&store)?;
+            let (line, reference) = painters()?;
+            let fresh = create()?;
+            let clip = |height| {
+                let shown = RECT {
+                    top: area.bottom - height,
+                    ..area
+                };
+                let child = RECT {
+                    top: -shown.top,
+                    bottom: height,
+                    ..area
+                };
+                for painter in [&line, &reference] {
+                    painter.set_vertical_clip(child, height);
+                }
+                shown
+            };
+            let compare = |shown| -> Result<()> {
+                let (caret, bounds, pixels) = read_area(hwnd, &store, shown)?;
+                // Force the reference to measure the preceding row even
+                // when both painters use the interactive hardware target.
+                reference.paint_for_navigation(&fresh, area, dpi, Motion::Up)?;
+                let (expected, rect, ink) = read_area(hwnd, &fresh, shown)?;
+                assert!(caret.is_some());
+                assert_eq!(caret, expected);
+                assert_eq!(bounds, rect);
+                assert!(pixels == ink);
+                assert_eq!(store.visible_spans()?, fresh.visible_spans()?);
+                assert_eq!(store.span_rects(0..at)?, fresh.span_rects(0..at)?);
+                Ok(())
+            };
+            let shown = clip(pitch);
+            let drawn = line.draw(&store, area, dpi, 0);
+            if extra > 0 {
+                // One preceding line may leave a gap at the start. Measuring
+                // it moves the edited line up by half a row.
+                assert_eq!(drawn.unwrap_err().code(), TS_E_NOLAYOUT);
+                layout::finish(hwnd, &line, &store, area, dpi)?;
+            } else {
+                assert_eq!(drawn?, 1);
+            }
+            compare(shown)?;
+            if reveal {
+                let edge = clip(pitch + 1);
+                assert_eq!(
+                    line.paint(&store, area, dpi).unwrap_err().code(),
+                    TS_E_NOLAYOUT
+                );
+                assert!(store.owned_caret()?.is_none());
+                layout::draw_at(hwnd, &line, &store, area, dpi)?;
+                compare(edge)?;
+            } else if extra == 0 {
+                assert_eq!(
+                    store.navigate(Motion::Up, false).unwrap_err().code(),
+                    TS_E_NOLAYOUT
+                );
+                assert_eq!(store.selection(), at + 1..at + 1);
+                line.paint_for_navigation(&store, area, dpi, Motion::Up)?;
+            }
+            store.navigate(Motion::Up, false)?;
+            fresh.navigate(Motion::Up, false)?;
+            assert_eq!(store.selection(), fresh.selection());
+            assert!(store.selection().start < 4096);
+        }
+
+        // An explicit reveal keeps a reading position at the field's
+        // first row. It must be known even when the page hides it.
+        let store = create()?;
+        store.select_span(0..0)?;
+        store.reveal_span(at..at, false)?;
+        let (line, _) = painters()?;
+        let area = RECT {
+            bottom: AREA.top + 2 * pitch,
+            ..AREA
+        };
+        line.set_vertical_clip(
+            RECT {
+                top: -AREA.top - pitch,
+                bottom: pitch,
+                ..AREA
+            },
+            pitch,
+        );
+        assert_eq!(
+            line.paint(&store, area, dpi).unwrap_err().code(),
+            TS_E_NOLAYOUT
+        );
+        layout::finish(hwnd, &line, &store, area, dpi)?;
+        assert_eq!(store.selection(), 0..0);
+        assert_eq!(store.visible_spans()?, vec![at - 1..at + 3]);
     }
     Ok(())
 }
@@ -730,6 +859,8 @@ fn seeded_hardware_repaint_matches_a_fresh_field() -> Result<()> {
     let hwnd = window.0;
     desktop::show(hwnd)?;
     let device = FieldDevice::default();
+    compare_top_clip(hwnd, || Ok((device.line(hwnd)?, device.line(hwnd)?)))?;
+    assert!(device.active());
     compare_edits(hwnd, device.line(hwnd)?, device.line(hwnd)?)?;
     assert!(device.active());
     Ok(())
@@ -818,6 +949,7 @@ fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
     let joined = " 👩🏾‍🔬 e\u{301} 12 z ".repeat(45);
     let colors = "👍👍🏾👍🏻❤️🎶🤝".repeat(14);
     let changes = &["1", "2", "東", "🦊", ""][..];
+    let scrolled = "Trail ".repeat(70);
     for (wrap, head, edits, after) in [
         (false, "🦊 A 👩🏾‍🔬 ", changes, ""),
         (false, "A ", changes, " 🦊 e\u{301} אבג"),
@@ -827,6 +959,13 @@ fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
         (true, "Paris ", changes, joined.as_str()),
         (true, "👍", changes, colors.as_str()),
         (true, "Paris ", changes, wrapped.as_str()),
+        (true, scrolled.as_str(), &["1", "2", "3"][..], "\nNext"),
+        (
+            true,
+            "Plan ",
+            &end[..],
+            "\ne\u{301}\u{302}\u{303}\u{304} 東京 👍🏾\n英🇬🇧日🇯🇵韓🇰🇷米🇺🇸",
+        ),
         (
             true,
             "🦊 Bogotá 東京 אבג 🌍\nاَلْعَرَبِيَّةُ が\ny\u{323}\u{331}\u{332} fox 🦊\n",
@@ -863,6 +1002,7 @@ fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
                 let (cursor, selection, expected) = sample(hwnd, &reference, &full, dpi)?;
                 assert_eq!(caret, cursor);
                 assert_eq!(bounds, selection);
+                assert_eq!(store.visible_spans()?, reference.visible_spans()?);
                 assert_eq!(actual.len(), expected.len());
                 if let Some(i) = actual.iter().zip(&expected).position(|(a, b)| a != b) {
                     panic!(

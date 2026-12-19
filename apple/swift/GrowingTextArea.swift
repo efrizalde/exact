@@ -61,14 +61,10 @@ class GrowingTextArea: SceneTextArea {
     super.layoutSubviews()
     let hints: ExactSceneFieldHints? = textInputHost?.snapshot?.row(
       UInt32(clamping: tag), .fieldhints)
-    guard hints?.content_sizing == 1 else {
-      if !isScrollEnabled { isScrollEnabled = true }
-      return
-    }
-    let tolerance = 1 / max(1, traitCollection.displayScale)
     // A non-scrolling UITextView can retain its old contentSize after an assignment.
-    let fitted = sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude))
-    let scroll = fitted.height - bounds.height > tolerance
+    let limit = CGSize(width: bounds.width, height: .greatestFiniteMagnitude)
+    let pixel = 1 / max(1, traitCollection.displayScale)
+    let scroll = hints?.content_sizing != 1 || sizeThatFits(limit).height - bounds.height > pixel
     if isScrollEnabled != scroll { isScrollEnabled = scroll }
     if !scroll && contentOffset != .zero { contentOffset = .zero }
   }

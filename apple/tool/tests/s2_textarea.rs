@@ -815,6 +815,9 @@ struct TextAreaProbeMain {
     let formats = (actions?.last as? UIMenu)?.children.compactMap { $0 as? UIAction } ?? []
     check(formats.first { $0.title == "Bold" }?.state == .on, "active format was lost")
     check(!formats.contains { $0.title == "Inline Code" }, "unavailable command was offered")
+    sourceEditor.delegate = nil
+    check(menu() == nil, "detached source editor permitted a command")
+    sourceEditor.delegate = host
     s.inertIds.insert(4)
     check(menu() == nil, "inert source editor permitted a command")
     s.inertIds.remove(4)
@@ -822,13 +825,19 @@ struct TextAreaProbeMain {
     check(menu() == nil, "read-only source editor permitted a command")
     sourceEditor.isEditable = true
     check(sourceEditor.becomeFirstResponder(), "Markdown editor did not focus")
-    for mode: UInt32 in [1, 2, 0] {
+    for (mode, soft): (UInt32, Bool) in [(1, false), (2, false), (2, true), (0, false)] {
       sourceEditor.text = "🎵 note"
       sourceEditor.selectedRange = NSRange(location: 7, length: 0)
       s.hints[4] = ExactSceneFieldHints(markdown: mode)
       let before = g_posted_texts.count
-      sourceEditor.insertText("\n")
-      let expected = mode == 2 ? "🎵 note\n\n" : "🎵 note\n"
+      if soft {
+        let shift = sourceEditor.keyCommands?.first { $0.input == "\r" && $0.modifierFlags == .shift }
+        check(shift?.wantsPriorityOverSystemBehavior == true, "missing Shift-Return command")
+        UIApplication.shared.sendAction(shift!.action, to: sourceEditor, from: shift, for: nil)
+      } else {
+        sourceEditor.insertText("\n")
+      }
+      let expected = mode == 2 && !soft ? "🎵 note\n\n" : "🎵 note\n"
       check(sourceEditor.text == expected, "the live field mode must decide Return")
       check(sourceEditor.selectedRange.location == expected.utf16.count, "lost caret after Return")
       check(g_posted_texts.count == before + 1, "Return must be one native edit")

@@ -12,7 +12,7 @@ use exact_svg_parse::{
     TransformList,
 };
 
-use crate::record::*;
+use crate::{record::*, Catalogue};
 
 /// One `svg` lowered, with what the trial's checks need beside the record.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -190,21 +190,21 @@ struct Lowering<'a> {
     node_ids: Vec<Option<String>>,
     /// Dedupes rows by (site, what).
     rows: BTreeMap<(u32, u8), u16>,
-    bound_shapes: bool,
+    catalogue: Catalogue,
     node_limit_refused: bool,
     row_limit_refused: bool,
 }
 
 /// Lower every `svg` in the plan for UIKit. A refused `svg` yields no record.
 pub fn lower_plan<'a>(plan: &'a Plan, seed: Option<&'a dyn Fn(&str) -> String>) -> (Vec<Lowered>, Vec<Refusal>) {
-    lower_catalogue(plan, seed, true)
+    lower_catalogue(plan, seed, Catalogue::Uikit)
 }
 
 /// Check the same catalogue as the packager, retaining each refusal’s source operand.
 pub fn lower_catalogue<'a>(
     plan: &'a Plan,
     seed: Option<&'a dyn Fn(&str) -> String>,
-    bound_shapes: bool,
+    catalogue: Catalogue,
 ) -> (Vec<Lowered>, Vec<Refusal>) {
     let mut children = BTreeMap::<_, Vec<_>>::new();
     // The plan records the loop body under its arm, separately from the SVG's static children.
@@ -212,7 +212,7 @@ pub fn lower_catalogue<'a>(
     for (i, node) in plan.nodes.iter().enumerate() {
         if let Some(p) = node.parent {
             children.entry(p.0).or_default().push((node.order, i as u32));
-        } else if let Some(arm) = node.arm.filter(|_| bound_shapes) {
+        } else if let Some(arm) = node.arm.filter(|_| catalogue == Catalogue::Uikit) {
             let r = plan.region(plan.arm(arm).region);
             if r.kind == RegionKind::Each && r.parent.is_some_and(|p| plan.node(p).node_type == NodeType::Svg as u8) {
                 svg_loops.entry(arm).or_default().push(node);
@@ -243,17 +243,10 @@ pub fn lower_catalogue<'a>(
             svg_loops: &svg_loops,
             seed,
             refusals: vec![],
-            record: Record {
-                view_box: None,
-                align: Align::Fit(1, 1),
-                slice: false,
-                label: None,
-                nodes: vec![],
-                rows: vec![],
-            },
+            record: Record::default(),
             node_ids: vec![],
             rows: BTreeMap::new(),
-            bound_shapes,
+            catalogue,
             node_limit_refused: false,
             row_limit_refused: false,
         };
@@ -360,13 +353,14 @@ impl Lowering<'_> {
                     _ => self.refuse(site, "a preserveAspectRatio bound to state", "Write it as a literal"),
                 },
                 Some(PropId::AccessibilityLabel) => match v {
-                    Value::Str(s) if !s.trim().is_empty() && s.len() > u16::MAX as usize => self.refuse(
+                    Value::Str(s) if s.len() > u16::MAX as usize && !s.trim().is_empty() => self.refuse(
                         site,
                         format!("accessible label is {} bytes (limit {})", s.len(), u16::MAX),
                         "Shorten the svg aria-label to at most 65,535 UTF-8 bytes",
                     ),
-                    Value::Str(s) if !s.trim().is_empty() => self.record.label = Some(s.into()),
-                    Value::Str(_) => {}
+                    Value::Str(s) => self.record.label = (!s.trim().is_empty()).then(|| s.to_owned()),
+                    // Both hosts read the current name from the scene's Label row.
+                    Value::Bound if matches!(self.catalogue, Catalogue::Android | Catalogue::Uikit) => {}
                     _ => {
                         self.refuse(site, "an accessible name bound to state on an svg", "Write the label as a literal")
                     }
@@ -448,7 +442,7 @@ impl Lowering<'_> {
         let mut b = bindings(plan, site);
         // Scalar updates target a retained shape. Inherited group metrics still
         // require literals because one group can feed many descendants.
-        let metrics = self.bound_shapes && ty != NodeType::SvgGroup;
+        let metrics = self.catalogue == Catalogue::Uikit && ty != NodeType::SvgGroup;
         let mut take_metric = |style| {
             if metrics && b.styles.get(&(style as u16)) == Some(&Value::Bound) {
                 b.styles.remove(&(style as u16));
@@ -467,7 +461,9 @@ impl Lowering<'_> {
             match PropId::from_wire(id) {
                 Some(PropId::TestId) => test_id = str_of(v),
                 Some(p @ (PropId::D | PropId::Points | PropId::X1 | PropId::Y1 | PropId::X2 | PropId::Y2)) => match v {
-                    Value::Bound if self.bound_shapes && ty == NodeType::SvgPath && p == PropId::D => live_path = true,
+                    Value::Bound if self.catalogue == Catalogue::Uikit && ty == NodeType::SvgPath && p == PropId::D => {
+                        live_path = true
+                    }
                     Value::Bound => self.dynamic(
                         site,
                         BindingKind::Prop,
@@ -941,14 +937,7 @@ pub fn template(bounds: &str, paths: &str, even_odd: bool) -> Result<Record, Str
             }),
         });
     }
-    Ok(Record {
-        view_box: Some([b.x, b.y, b.width, b.height]),
-        align: Align::Fit(1, 1),
-        slice: false,
-        label: None,
-        nodes,
-        rows: vec![],
-    })
+    Ok(Record { view_box: Some([b.x, b.y, b.width, b.height]), nodes, ..Record::default() })
 }
 
 fn seg(s: &KSeg) -> Seg {

@@ -1,6 +1,6 @@
 //! Read-only scene observations for the development comparison, independent of any mount.
 use super::*;
-use exact_scene::Host;
+use exact_scene::{Host, Role};
 use serde_json::{json, Value};
 
 /// # Safety
@@ -69,7 +69,14 @@ pub unsafe extern "C" fn exact_snapshot_observe(
     let ax: Vec<_> = scene
         .reading_order()
         .into_iter()
-        .filter(|&id| scene.role(id) != Some(exact_scene::Role::None))
+        .filter(|&id| match scene.role(id) {
+            None | Some(Role::None) => false,
+            Some(Role::Text | Role::Heading) => {
+                !std::iter::successors(scene.parent(id), |&p| scene.parent(p))
+                    .any(|p| scene.role(p) == Some(Role::Button))
+            }
+            _ => true,
+        })
         .map(|id| json!({"node":id,"label":scene.name(id)}))
         .collect();
     let output=json!({"header":scene.header,"nodes":nodes,"accessibility":ax,"points":points,"sides":tables.sides}).to_string();

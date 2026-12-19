@@ -205,7 +205,6 @@ final class SessionView: UIView {
   #endif
   #if REPORTS
     let reports = ScrollReports()
-    var rowArchetypePool: [UInt32: [UIView]] = [:]
   #endif
   #if CLOCK
     let wake = Wake()
@@ -742,7 +741,6 @@ final class SessionView: UIView {
     #endif
     #if REPORTS
       reports.cancel()
-      rowArchetypePool.removeAll()
     #endif
     #if TRANSPORT
       transport?.close()
@@ -933,13 +931,14 @@ final class SessionView: UIView {
         let dismissal = UIScrollView.KeyboardDismissMode(rawValue: mode) ?? .none
         if scroll.keyboardDismissMode != dismissal { scroll.keyboardDismissMode = dismissal }
         var size = snapshot.scrollExtent(id)
-        // UIKit can round the port down to a pixel boundary. A wider child still
-        // needs its full travel even when the scene has no explicit width.
+        // Fit a short document to the pixel-aligned port. Authored margins
+        // extend travel even when the document fits before applying them.
         if scroll.maximumZoomScale == 1, (scrollRow?.width ?? 0) == 0,
           let owner = snapshot.node(id), size.width <= owner.frame.width
         {
           let inset = scroll.adjustedContentInset
-          size.width = min(size.width, max(0, scroll.bounds.width - inset.left - inset.right))
+          let clearance = inset.left + inset.right - appliedScrollMarginWidth(self, id)
+          size.width = min(size.width, max(0, scroll.bounds.width - clearance))
         }
         resize(scroll, id, size)
         #if APPEARANCE
@@ -949,24 +948,20 @@ final class SessionView: UIView {
     }
   #endif
 }
-@inline(__always)
+private func appliedScrollMarginWidth<T: UIView>(_: T, _: UInt32) -> CGFloat { 0 }
 private func defersAppSession<T: UIView>(_: T.Type) -> Bool { false }
 
 // Delivery hooks for an app without `delivery.json`; an app with it gets non-generic hooks in
 // `Links.swift`, which outrank these. The host hangs off the view, so an app without it keeps
 // no stored property for one.
-@inline(__always)
 private func prepareDeliveryHost<T: UIView>(_: T) {}
 
-@inline(__always)
 private func loadDeliveryPlan<T: UIView>(_: T) -> Data? { nil }
 
-@inline(__always)
 private func closeDeliveryHost<T: UIView>(_: T) {}
 
 // The sign-in host's close for an app that does not sign in; an app that does gets the
 // non-generic hook in `Links.swift`, which ends the view's open sheet.
-@inline(__always)
 private func closeAuthHost<T: UIView>(_: T) {}
 
 @inline(__always) private func closeRowRasterHost<T: UIView>(_: T) {}

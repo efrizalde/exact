@@ -28,8 +28,8 @@ use analysis::{hint_values, reused, Navigation};
 pub(crate) use calls::{can_refuse as call_can_refuse, check as call_check, CallCheck};
 use printer::{call, literal, merge_entries, optional_result};
 pub(crate) use printer::{
-    conditional, event_arguments, fold_function, page_read, primitive, primitive_arity, print,
-    request_expr,
+    check_format, conditional, event_arguments, fold_function, page_read, primitive,
+    primitive_arity, print, request_expr,
 };
 pub(crate) use scripts::{finite_helper, script, SCRIPT_START};
 
@@ -145,7 +145,8 @@ pub(crate) const fn function(f: Stdlib) -> Disposition {
         F::FormatTime => Lowered("$time({0},{1},{2})"),
         F::FormatDate => Lowered("$date({0},{1},{2})"),
         F::FormatDay => Lowered("$day({0},{1},{2},{3})"),
-        F::FormatNumber | F::FormatDecimal | F::CalendarDiff => Refused(INTL),
+        F::FormatNumber => Lowered("$decimal({0})"),
+        F::FormatDecimal | F::CalendarDiff => Refused(INTL),
         F::T => Refused("the plan's localized strings are not carried to the page"),
         F::PerformanceNow => Elsewhere("the elapsed time sampled once for an admitted timer action"),
         F::Frame | F::Measure | F::RangeFrame | F::ElementFromPoint | F::ElementsFromPoint => Refused(GEOMETRY),
@@ -371,19 +372,15 @@ fn entry(js: String, scalar: bool) -> Entry {
 
 /// A value the build knows, printed as its literal.
 fn known(v: Value) -> Option<Entry> {
-    let (scalar, option) = (
-        !matches!(v, Value::Option(_)),
-        matches!(v, Value::Option(_)),
-    );
+    let option = matches!(v, Value::Option(_));
     Some(Entry {
         js: literal(&v)?,
-        scalar,
+        scalar: !option,
         option,
         option_tag: match &v {
             Value::Option(payload) => Some(payload.is_some()),
             _ => None,
         },
-        failure: false,
         value: Some(v),
         ..Entry::default()
     })
@@ -506,6 +503,10 @@ fn lower_checked(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("{e:?}"))?;
     let action = plan.actions.iter().any(|a| a.body == code);
+    let format_numbers = !scope.gesture
+        && ops
+            .iter()
+            .any(|i| i.op == Opcode::Call && i.args[0] == Stdlib::FormatNumber as u64);
     let ordered = scope.page
         || transactional
             && !scope.alternatives
@@ -646,8 +647,7 @@ fn lower_checked(
         };
         let unlowered = || format!("resource {:?} lowering", i.op);
         let frame = scope.frame(i.args[0]);
-        let typed =
-            |ty: Option<TypesId>| ty.is_some_and(|t| plan.type_(t).kind == TypeKind::Option);
+        let is_option = |ty| plan.type_(ty).kind == TypeKind::Option;
         let next = (|| -> Checked<Option<Entry>> {
             let length =
                 crate::derive::length_input(plan, &ops[at..], callbacks.last().map(|c| c.0));
@@ -702,7 +702,7 @@ fn lower_checked(
                     let mut value = locals.get(id as usize).ok_or("resource local")?.clone();
                     value.binding = None; // Only the declaring scope owns the initializer.
                     if scope.root_background && !value.option {
-                        if let Some(slot) = value.slot.take() {
+                        if let Some(slot) = value.slot {
                             value.value = crate::option_color::payload(plan, slot)?.map(Value::str);
                         }
                     }
@@ -824,14 +824,17 @@ fn lower_checked(
                     Some(entry("nav".into(), false))
                 }
                 Opcode::LoadSlot => {
-                    if scope.string_choices && crate::bindings::fixed_slot(plan, id) {
-                        let init = plan.slots[id as usize].init;
-                        if let Some(value) = constant(plan, init, &Scope::default()).and_then(known)
+                    let slot = plan.slots.get(id as usize).ok_or("unreached state")?;
+                    let fold = scope.string_choices
+                        || format_numbers && plan.type_(slot.ty).kind == TypeKind::Number;
+                    if fold && crate::bindings::fixed_slot(plan, id) {
+                        if let Some(value) =
+                            constant(plan, slot.init, &Scope::default()).and_then(known)
                         {
                             return Ok(Some(value));
                         }
                     }
-                    let option = typed(plan.slots.get(id as usize).map(|s| s.ty));
+                    let option = is_option(slot.ty);
                     let mut value = scope.slot(plan, id, state()?);
                     if scope.gesture
                         && crate::control::gesture_values::slots(plan)
@@ -842,7 +845,7 @@ fn lower_checked(
                     }
                     Some(Entry {
                         option,
-                        slot: option.then_some(id),
+                        slot: (option || scope.swatch.is_some()).then_some(id),
                         ..entry(value, false)
                     })
                 }
@@ -854,7 +857,7 @@ fn lower_checked(
                     let (_, start, _, _) = scope.component_def.unwrap();
                     let prop_idx = id - start;
                     Some(Entry {
-                        option: typed(Some(plan.derives[id as usize].ty)),
+                        option: is_option(plan.derives[id as usize].ty),
                         ..entry(format!("$p[{prop_idx}]"), false)
                     })
                 }
@@ -866,7 +869,7 @@ fn lower_checked(
                         && !capture_thunk(plan, &plan.derives[id as usize]) =>
                 {
                     let d = &plan.derives[id as usize];
-                    let option = typed(Some(d.ty));
+                    let option = is_option(d.ty);
                     let mut read = crate::derive::call(plan, id, scope)?;
                     // The root cannot change during a derive. Wait for the
                     // first taken read so empty lists and short circuits
@@ -887,7 +890,7 @@ fn lower_checked(
                     })
                 }
                 Opcode::LoadDerive => {
-                    let option = typed(Some(plan.derives[id as usize].ty));
+                    let option = is_option(plan.derives[id as usize].ty);
                     if let Some(lazy) =
                         finite_eval::lazy_derive_entry(plan, id, scope, traps, option)?
                     {
@@ -919,7 +922,7 @@ fn lower_checked(
                             value.js
                         );
                     }
-                    value.option = typed(Some(d.ty));
+                    value.option = is_option(d.ty);
                     Some(value)
                 }
                 Opcode::None => Some(Entry {

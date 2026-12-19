@@ -4452,14 +4452,14 @@ exact test: Run authored Contract tests in fresh hostless sessions.
 
 Usage: exact test [file]
 
-Run the selected test file, or app.test.contract, one fresh session per test. Reports failures, injected replies and the journal checkpoint.
+Uses app.test.contract by default. Reports failures, injected replies, checkpoints and why a test could not run.
 
 Hosts: none; it takes no host.
 Target: <file>, optional. Test file or standalone component file.
 Global flags: --json, --strict, --help.
 Side effects: writes-files, spawns.
 Progress: none. Cancellation: instant.
-Refusals: session.no-app, session.refused, verify.false, and the parser's.
+Refusals: session.no-app, session.refused, verify.false, verify.incomplete, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 
@@ -4501,6 +4501,10 @@ Its result, when it passes:
             "type": "array"
           },
           "name": {
+            "type": "string"
+          },
+          "unknown": {
+            "description": "Why the test could not run.",
             "type": "string"
           }
         },
@@ -4818,7 +4822,7 @@ Flags:
 Global flags: --json, --strict, --help.
 Side effects: writes-files, network, spawns.
 Progress: events. Cancellation: per-file.
-Refusals: build.release-requires-catalogue-link, build.producer-unavailable, build.signing-unavailable, build.host-unavailable, build.stamp-refused, check.finding, and the parser's.
+Refusals: build.release-requires-catalogue-link, build.producer-unavailable, build.signing-unavailable, build.host-unavailable, build.stamp-refused, check.finding, check.warning, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 

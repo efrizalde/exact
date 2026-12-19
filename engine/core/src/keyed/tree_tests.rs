@@ -257,6 +257,50 @@ fn small_order_and_keyed_rows_promote_and_preserve_ranks_and_isolation() {
 }
 
 #[test]
+fn seeded_bound_field_capacity_excludes_text_and_test_id() {
+    use crate::scene_delta::StringProperty;
+    for width in [0, 1, 10] {
+        let mut fields = vec![
+            (Field::Text, 50),
+            (Field::String(StringProperty::TestId), 51),
+        ];
+        fields.extend((0..width).map(|i| (Field::HostStyle(i), i)));
+        let rows = [(9, &[(Field::Text, 52)][..]), (2, &fields[..]), (5, &[])];
+        let mut nodes = Declarations::default();
+        for (id, row) in rows {
+            nodes
+                .resolve(
+                    id,
+                    |out| {
+                        out.extend_from_slice(row);
+                        Ok(LayoutKind::Container)
+                    },
+                    |binding| Ok::<_, ()>(u32::from(binding)),
+                )
+                .unwrap();
+        }
+        for (id, row) in rows {
+            let entry = nodes.resolve(id, |_| Err(()), |_| Err(())).unwrap();
+            assert!(nodes
+                .fields(entry)
+                .iter()
+                .map(|f| (f.field, f.binding))
+                .eq(row.iter().copied()));
+        }
+        let entry = nodes.resolve(2, |_| Err(()), |_| Err(())).unwrap();
+        let node = nodes
+            .evaluate(entry, 2, String::from("k"), |f| Ok::<_, ()>(Some(f.body)))
+            .unwrap();
+        assert_eq!((node.row.text, node.row.test_id), (Some(50), Some(51)));
+        assert_eq!(node.fields.len(), usize::from(width));
+        assert_eq!(node.fields.capacity(), node.fields.len());
+        for (i, pair) in node.fields.into_iter().enumerate() {
+            assert_eq!(pair, (Field::HostStyle(i as u16), Some(i as u32)));
+        }
+    }
+}
+
+#[test]
 fn a_second_insert_at_the_front_keeps_each_binding_with_its_row() {
     let mut session = CoreSession::new(1);
     session.set_layout_driver(Some(Box::new(

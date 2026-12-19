@@ -363,13 +363,15 @@ fn location<'a>(url: *const u8, len: usize) -> Result<std::borrow::Cow<'a, str>,
 }
 
 entry!(exact_origin_view_open(s, url: *const u8, len: usize) -> bool {
+    s.call(|engine| super::clock::open_location(engine, &location(url, len)?)).is_some()
+});
+
+#[cfg(target_os = "macos")]
+entry!(exact_origin_view_refresh_wall_clock(s) -> bool {
     s.call(|engine| {
-        let url = location(url, len)?;
-        engine
-            .open(&url)
-            .map_err(|e| format!("unknown location {url}: {e:?}; open exact3:///"))
-    })
-    .is_some()
+        let (zone, _) = exact_apple_session::device_place();
+        super::clock::refresh_wall(engine, std::time::SystemTime::now, zone)
+    }).is_some()
 });
 
 entry!(exact_origin_view_open_wall(s, url: *const u8, len: usize) -> bool {

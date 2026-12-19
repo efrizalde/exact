@@ -136,8 +136,8 @@ pub struct CoreLayoutDriver {
     asked: Rc<Cell<u64>>,
     txn_active: bool,
     rollback_count: Option<usize>,
-    /// Leaves replaced since the last flush, published again whatever the receipts
-    /// name: a first line can move while its box does not.
+    /// Recheck these boxes even without a solver receipt. A new leaf can move
+    /// its first line and a change of controller can move the local origin.
     releafed: Vec<SlotId>,
     undo: UndoLog,
     text_edit: Option<TextEdit>,

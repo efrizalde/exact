@@ -182,6 +182,69 @@ fn order_edits_survive_each_allocation_refusal() {
 }
 
 #[test]
+fn replacing_all_children_builds_only_the_retained_spans() {
+    use exact_core::splices::*;
+    #[cfg(target_pointer_width = "64")]
+    assert!(std::mem::size_of::<PendingSplices>() <= 96);
+    let parent = SlotId::initial(90);
+    let mut order = ChildOrder::default();
+    let ids = [4, 7, 1].map(|slot| SlotId {
+        slot,
+        generation: 3,
+    });
+    for (n, limit) in [(1, 0), (2, 0), (3, 2), (2, 0), (1, 0), (0, 0)] {
+        let base = SceneBase {
+            acknowledged: 2,
+            frozen: Some(3),
+            head: 4,
+        };
+        REQUEST.set(Some((0, usize::MAX)));
+        let pending = PendingSplices::new(base, parent, order.clone());
+        let (_, left) = REQUEST.replace(None).unwrap();
+        assert_eq!(left, usize::MAX);
+        let insert = ids[..n].to_vec();
+        let edits = [SpliceEdit::Replace {
+            index: 0,
+            remove: order.len(),
+            insert: insert.clone(),
+        }];
+        let turn = |anchors| TurnSplices {
+            base,
+            parent,
+            anchors,
+            edits: &edits,
+            head: 5,
+        };
+        let anchors = [(0, SlotId::initial(4))];
+        assert!(matches!(
+            coalesce_splices(&pending, turn(&anchors)),
+            Err(CoreFault::StaleBase)
+        ));
+        REQUEST.set(Some((0, usize::MAX)));
+        let next = coalesce_splices(&pending, turn(&[]));
+        let (_, left) = REQUEST.replace(None).unwrap();
+        let next = next.unwrap();
+        assert!(
+            usize::MAX - left <= limit,
+            "length {n} allocated {}",
+            usize::MAX - left
+        );
+        assert_eq!(next.encoded_len(), 21 + 8 * n);
+        assert_eq!(
+            next.records(),
+            [D2Splice {
+                parent,
+                index: 0,
+                remove_count: order.len(),
+                inserted_slice: insert
+            }]
+        );
+        assert_eq!(next.order().len(), n as u32);
+        order = next.order().clone();
+    }
+}
+
+#[test]
 fn a_single_row_keeps_its_handle_and_width_without_allocating() {
     let mut tree = CountedOrderTree::default();
     let id = SlotId::initial(7);
@@ -983,4 +1046,72 @@ fn a_new_keyed_style_run_reserves_its_declarations_once() {
     assert_eq!(style.width, StyleValue::Length(5));
     assert_eq!(style.height, StyleValue::Length(4));
     assert_eq!(requests.get(), 1);
+}
+
+#[test]
+fn a_run_of_unchanged_choices_needs_no_copy() {
+    let mut session = exact_core::CoreSession::new(1);
+    let id = session
+        .turn(|t| {
+            let id = t.create_text("row")?;
+            t.set_style_choice(id, 4, 7)?;
+            t.set_style_choice_pair(id, 1, [2, 3])?;
+            Ok(id)
+        })
+        .unwrap();
+    common::settle(&mut session);
+    let mut requests = |pair| {
+        REQUEST.set(Some((0, usize::MAX)));
+        let result = session.turn(|t| {
+            t.set_style_choice(id, 4, 7)?;
+            if pair {
+                t.set_style_choice_pair(id, 1, [2, 3])?;
+            }
+            Ok(())
+        });
+        let (_, left) = REQUEST.replace(None).unwrap();
+        result.unwrap();
+        assert!(session.take_revision().is_none());
+        usize::MAX - left
+    };
+    requests(true);
+    assert_eq!(requests(true), requests(false));
+}
+
+#[test]
+fn each_field_run_needs_only_its_directory_entry() {
+    use exact_core::{
+        keyed::{instances::Instances, tree},
+        scene_delta::Field,
+    };
+    let mut session = exact_core::CoreSession::new(1);
+    let id = session.turn(|turn| turn.create_text("row")).unwrap();
+    let mut next = Instances::default();
+    for value in [1, 2] {
+        let before = next.clone();
+        let fields = vec![(Field::Role, Some(value))];
+        let original = fields.as_ptr();
+        session
+            .turn(|turn| {
+                REQUEST.set(Some((0, usize::MAX)));
+                let result = tree::publish_fields(
+                    turn,
+                    id,
+                    fields,
+                    &before,
+                    &mut next,
+                    i32::eq,
+                    |_, _, _, _| Ok(()),
+                );
+                let (_, left) = REQUEST.replace(None).unwrap();
+                assert_eq!(usize::MAX - left, 1);
+                result
+            })
+            .unwrap();
+        assert_eq!(next.fields(id).as_ptr(), original);
+        assert_eq!(next.fields(id)[0].1, Some(value));
+        if value == 2 {
+            assert_eq!(before.fields(id)[0].1, Some(1));
+        }
+    }
 }

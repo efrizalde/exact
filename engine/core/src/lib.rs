@@ -526,49 +526,8 @@ impl CoreSession {
                 &mut self.counters,
             )?;
         }
-        let mut changed = self.orders_changed(epoch)?;
-        for write in &self.scratch.writes[mark.writes..] {
-            let id = match write {
-                Write::Create(id, _)
-                | Write::Set(id, _)
-                | Write::Property(id, _)
-                | Write::Remove(id) => *id,
-            };
-            #[cfg(debug_assertions)]
-            {
-                self.counters.arena_row_visits += 1;
-            }
-            if !self.arena.contains(id) {
-                return Err(CoreFault::StaleSlot);
-            }
-            if self.scratch.journal.before_node(id.slot, &mut self.nodes)? {
-                self.scratch.touched.try_reserve(1)?;
-                self.scratch.touched.push(id);
-            }
-            match write {
-                Write::Create(_, text) => {
-                    self.nodes.insert(id, (text.clone(), Default::default()))?
-                }
-                Write::Set(_, text) => {
-                    let (_, fields) = self.nodes.get(id).ok_or(CoreFault::StaleSlot)?;
-                    self.nodes.insert(id, (text.clone(), fields.clone()))?;
-                }
-                Write::Property(_, write) => {
-                    let (text, fields) = self.nodes.get(id).ok_or(CoreFault::StaleSlot)?;
-                    let next = self.properties.update(fields, write)?;
-                    self.nodes.insert(id, (text.clone(), next))?;
-                }
-                Write::Remove(_) => {
-                    self.nodes.remove(id).ok_or(CoreFault::StaleSlot)?;
-                    if self.scene.visible(id) {
-                        self.arena
-                            .quarantine_slot(id, epoch, &mut self.scratch.journal)?;
-                    } else {
-                        self.arena.recycle(id, &mut self.scratch.journal)?;
-                    }
-                }
-            }
-        }
+        let mut changed = false;
+        self.prepare_writes(mark.writes..self.scratch.writes.len(), epoch)?;
         let geometry = self
             .scratch
             .journal
@@ -628,6 +587,11 @@ impl CoreSession {
                 #[cfg(debug_assertions)]
                 &mut self.counters,
             )?;
+        }
+        // Every splice has already been validated and staged. Comparing
+        // orders again matters only if no node advanced the head.
+        if !changed {
+            changed = self.orders_changed(epoch)?;
         }
         self.timers.try_reserve(self.scratch.timers.len())?;
         let additional = self.scratch.effects.len() - mark.effects;

@@ -121,6 +121,14 @@ fn seeded_reader_reports_load_without_granting_guest_messages() {
         let plan = contract::compile(&app).unwrap();
         assert!(admit_plan(&plan, dir.path(), false).is_err());
     }
+    for handler in ["navigate", "navigatesuccess"] {
+        let app = source.replace("load=reveal", &format!("load=reveal {handler}=reveal"));
+        let plan = contract::compile(&app).unwrap();
+        let errors = admit_plan(&plan, dir.path(), false).unwrap_err();
+        let message = &errors[0].message;
+        assert!(message.contains(&format!("`{handler}=`")), "{message}");
+        assert!(!message.contains("data:text/html"), "{message}");
+    }
 }
 
 #[test]

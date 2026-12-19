@@ -106,8 +106,7 @@ extension SessionView {
     // A list moving under a resting pointer hands hover to its row once it settles.
     if resting, appDefersRestingPointer(hit) { return }
     if let motion { pointerInput.moved(self, motion, hit) }
-    // A nested action owns the click and cursor. Its row can still own hover.
-    updateHover(appHoverTarget(hit, self))
+    updateHover(hit)
     if let cursor = pointerInput.cursor(hit) {
       currentCursor = cursor
     } else if hit == nil {
@@ -122,25 +121,6 @@ extension SessionView {
       currentCursor = .arrow
     }
     currentCursor.set()
-  }
-
-  private func updateHover(_ nextId: UInt32?) {
-    let previous = hoveredNode
-    hoveredNode = nextId
-    guard previous != nextId, let session, let snapshot else { return }
-
-    func post(_ id: UInt32?, _ event: SceneNativeEvent) -> Bool {
-      guard let id, let node = snapshot.node(id), !snapshot.inert(id),
-        node.flags & (SceneFlag.nativeHover | SceneFlag.disabled) == SceneFlag.nativeHover
-      else { return false }
-      let target = ExactSceneTarget(
-        revision: snapshot.header.revision, node: id, generation: node.generation)
-      return postAppNativeEvent(session, target, event.rawValue, "", snapshot)
-    }
-    // Deliver both edges on the same displayed revision.
-    let left = post(previous, .hoverleave)
-    let entered = post(nextId, .hoverenter)
-    if left || entered { take() }
   }
 
   func refreshPointerTarget() {
@@ -428,7 +408,9 @@ extension NSWindow {
       macInputWindow(host) === self
     else { return false }
     let atRoot = firstResponder === self || firstResponder === root
-    guard let origin = atRoot ? root : firstResponder as? SceneControlView else { return false }
+    guard let origin = atRoot ? root : firstResponder as? NSView,
+      atRoot || origin is SceneControlView || macTabFocusNode(origin) != nil
+    else { return false }
     if atRoot && host.dispatchMacKeyEvent(event) { return true }
     if event.modifierFlags.contains(.shift) {
       selectKeyView(preceding: origin)

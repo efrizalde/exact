@@ -197,6 +197,86 @@ struct SolidDirectCornerMain {
 "#;
 
 #[test]
+fn native_clip_uses_published_size_before_placement() {
+    let temp = tempfile::tempdir().unwrap();
+    let harness = temp.path().join("Probe.swift");
+    let style = root().join("apple/swift/Style.swift");
+    let bin = temp.path().join("native_clip");
+    fs::write(
+        &harness,
+        [
+            BOX_HOST,
+            r#"
+final class NativeContainer: UIView {}
+@MainActor func isNativeViewHook(_ host: SessionView, _ view: UIView) -> Bool {
+  view is NativeContainer
+}
+@main @MainActor struct Probe {
+  static func main() {
+    let host = SessionView()
+    let scene = host.snapshot!
+    let view = NativeContainer()
+    host.views[1] = view
+    host.addSubview(view)
+    var node = ExactSceneNode()
+    node.node = 1
+    var paint = ExactScenePaint()
+    paint.top_left_x = 15
+    paint.top_left_y = 15
+    paint.bottom_right_x = 15
+    paint.bottom_right_y = 15
+    scene.paints[1] = paint
+    var clip = ExactSceneClipRect()
+    for width in [200, 90] {
+      node.width = Float(width)
+      node.height = 80
+      scene.nodes[1] = node
+      clip.width = node.width
+      clip.height = node.height
+      scene.clips[1] = clip
+      let old = view.bounds
+      host.style(1)
+      let expected = CGRect(origin: old.origin, size: node.frame.size)
+      guard let mask = view.layer.mask as? CAShapeLayer, let path = mask.path,
+        mask.frame == expected, view.bounds == old,
+        !path.contains(CGPoint(x: 1, y: 1)),
+        !path.contains(CGPoint(x: expected.width - 1, y: 79)),
+        path.contains(CGPoint(x: 20, y: 20))
+      else {
+        fputs("native clip missed published bounds", stderr)
+        exit(2)
+      }
+      view.bounds = CGRect(x: 3, y: 4, width: width, height: 80)
+    }
+    scene.clips[1] = nil
+    host.style(1)
+    precondition(view.layer.mask == nil)
+  }
+}
+"#,
+        ]
+        .concat(),
+    )
+    .unwrap();
+    compile_swift(&[&style, &harness], &bin, true);
+    let run = Command::new(&bin).output().unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let source = fs::read_to_string(style).unwrap();
+    let seeded = source.replacen(" || isNativeViewHook(self, view)", "", 1);
+    assert_ne!(source, seeded);
+    let path = temp.path().join("Stale.swift");
+    fs::write(&path, seeded).unwrap();
+    compile_swift(&[&path, &harness], &bin, true);
+    let run = Command::new(&bin).output().unwrap();
+    assert_eq!(run.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&run.stderr).contains("native clip missed published bounds"));
+}
+
+#[test]
 fn border_patterns_paint_and_reset_on_a_retained_layer() {
     let temp = tempfile::tempdir().unwrap();
     let harness = temp.path().join("Probe.swift");

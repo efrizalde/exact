@@ -132,6 +132,7 @@
     "image-takes-control-hit",
     "inherited-weight-lost",
     "installs-fallback-parent",
+    "ios-inactive-route-paint-through",
     "italic-dropped",
     "keeps-back-action",
     "keeps-class",
@@ -733,6 +734,15 @@
       "infrastructure": false,
       "find": "      type = foregroundTextType(self, id, type)\n      if let held = views[id], Swift.type(of: held) != type { remove(id) }\n      #if APPEARANCE\n",
       "replace": "      type = foregroundTextType(self, id, type)\n      if let held = views[id], Swift.type(of: held) != type && !seeded(\"keeps-class\") { remove(id) }\n      #if APPEARANCE\n"
+    },
+    {
+      "file": "ApplierApply.swift",
+      "seeds": [
+        "ios-inactive-route-paint-through"
+      ],
+      "infrastructure": false,
+      "find": "      func entryPlacement(_ node: UInt32) {\n        guard let entry = entryByNode[node], let c = controllers[entry.visit] else { return }\n",
+      "replace": "      func entryPlacement(_ node: UInt32) {\n        guard !seeded(\"ios-inactive-route-paint-through\"),\n          let entry = entryByNode[node], let c = controllers[entry.visit]\n        else { return }\n"
     },
     {
       "file": "ApplierApply.swift",

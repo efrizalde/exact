@@ -153,7 +153,7 @@ impl<V> Context<V> {
 /// paths that render writes. A turn stages the next instances beside those that stand and
 /// commits them by a move, which allocates nothing.
 pub struct Instances<V> {
-    fields: Directory<Rc<Vec<(Field, Option<V>)>>>,
+    fields: Directory<Vec<(Field, Option<V>)>>,
     frames: Ordered<Rc<str>, Rc<Frame<V>>>,
     sites: Ordered<Rc<str>, (u32, Context<V>)>,
 }
@@ -183,8 +183,11 @@ impl<V> Instances<V> {
     pub(super) fn has_fields(&self) -> bool {
         !self.fields.is_empty()
     }
-    pub(super) fn set_fields(&mut self, id: SlotId, fields: Vec<(Field, Option<V>)>) {
-        self.fields.put(id.bits(), Rc::new(fields));
+    pub(super) fn set_fields(&mut self, id: SlotId, fields: Vec<(Field, Option<V>)>)
+    where
+        V: Clone,
+    {
+        self.fields.put(id.bits(), fields);
     }
     pub fn is_empty(&self) -> bool {
         self.fields.is_empty() && self.frames.is_empty() && self.sites.is_empty()
@@ -343,9 +346,7 @@ impl<V: Clone> Instances<V> {
             *self = render;
             return;
         }
-        for (id, fields) in render.fields.iter() {
-            self.fields.put(id, fields.clone());
-        }
+        self.fields.overlay(render.fields);
         for (key, frame) in render.frames.iter() {
             self.frames.insert(key.clone(), frame.clone());
         }
@@ -447,6 +448,34 @@ mod tests {
 
     fn site(map: &mut Instances<u32>, key: &str) {
         map.bind(key.into(), 0, &Context::default());
+    }
+
+    #[test]
+    fn staged_fields_keep_the_rendered_entries() {
+        let mut live = Instances::default();
+        let mut render = Instances::default();
+        for slot in 0..64 {
+            live.set_fields(SlotId::initial(slot), vec![(Field::Role, Some(slot))]);
+        }
+        for slot in 32..96 {
+            render.set_fields(SlotId::initial(slot), vec![(Field::Role, Some(slot + 100))]);
+        }
+        let old = SlotId::initial(7);
+        let fresh = SlotId {
+            generation: 1,
+            ..old
+        };
+        let updated = SlotId::initial(35);
+        render.set_fields(fresh, vec![(Field::Role, Some(107))]);
+        let staged = live.staged(&[], &[old, updated], render.clone());
+        assert!(staged.fields(old).is_empty());
+        assert_eq!(live.fields(old)[0].1, Some(7));
+        assert_eq!(live.fields(updated)[0].1, Some(35));
+        assert_eq!(staged.fields(fresh)[0].1, Some(107));
+        assert_eq!(staged.fields(updated)[0].1, Some(135));
+        for (key, entry) in render.fields.iter() {
+            assert!(core::ptr::eq(staged.fields.get(key).unwrap(), entry));
+        }
     }
 
     /// A patch removes what a replaced prefix holds, a path separator apart, but for what

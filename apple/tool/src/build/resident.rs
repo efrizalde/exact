@@ -252,11 +252,19 @@ fn inspect(
         let message = error.to_string();
         admission.push(error, message);
     }
+    for refusal in crate::selection::kind_refusals(plan, true) {
+        let message = refusal.message();
+        for node in refusal.nodes {
+            let error = Failure::finding(&message, &["exact", "check", "ios"]);
+            admission.push(error, located(node.0 as usize, &message));
+        }
+    }
     let command = sharing::command_refusal(plan, !canvas.drawers.is_empty(), false);
     let placement = exact_apple_stamp::classify::unlinked_list_placement(plan);
     let wake = exact_apple_stamp::classify::unlinked_wakelock(plan);
+    let audio = exact_apple_stamp::classify::unlinked_audio(plan);
     let orientation = exact_apple_stamp::classify::unlinked_orientationlock(plan);
-    for (_, message) in [command, placement, wake, orientation]
+    for (_, message) in [command, placement, wake, orientation, audio]
         .into_iter()
         .flatten()
     {

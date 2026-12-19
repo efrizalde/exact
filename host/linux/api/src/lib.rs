@@ -290,12 +290,9 @@ fn describe_inner(
         local = Some(Binding { version, url, rows });
     }
     let mut vectors = std::collections::BTreeMap::new();
-    if plan
-        .nodes
-        .iter()
-        .any(|n| n.node_type == NodeType::Svg as u8)
-    {
-        let (records, errors) = exact_vector::lower::lower_plan(plan, None);
+    if exact_core_link::plan_uses_vectors(plan) {
+        let (records, errors) =
+            exact_vector::lower::lower_catalogue(plan, None, exact_vector::Catalogue::Desktop);
         if let Some(error) = errors.first() {
             return Err(format!(
                 "SVG site {}: {}. {}",

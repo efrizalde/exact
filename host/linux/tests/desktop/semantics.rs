@@ -70,11 +70,15 @@ fn seeded_desktop_roles_keep_unpainted_parents_and_hidden_ancestors() {
 }
 
 fn mount(c: &Control) -> Native {
+    mount_with(&Default::default(), c)
+}
+
+fn mount_with(cache: &native::Mounts, c: &Control) -> Native {
     let mut native = Native::create(
         c,
         mpsc::channel().0,
         Rc::default(),
-        &Default::default(),
+        cache,
         #[cfg(feature = "providers")]
         &Default::default(),
     )
@@ -301,9 +305,7 @@ fn seeded_opening_size_stops_at_the_first_non_resize() {
     .is_err());
 }
 
-#[gtk4::test]
-#[ignore = "requires a GTK display"]
-fn seeded_list_item_joins_with_its_pressable() {
+fn list_controls() -> Vec<Control> {
     let plan = contract::compile(
         r#"component App:
   state picked = -1
@@ -318,7 +320,106 @@ fn seeded_list_item_joins_with_its_pressable() {
     )
     .unwrap();
     let host: Host = Host::boot(plan, "/", (), (), (240, 96)).unwrap();
-    let mut controls = replies(host, [Action::End]).remove(0).controls;
+    replies(host, [Action::End]).remove(0).controls
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_list_item_recycles_only_an_empty_passive_container() {
+    let mut controls = list_controls();
+    let owner = controls
+        .iter()
+        .find(|c| c.role == Role::Listitem)
+        .unwrap()
+        .parent
+        .unwrap();
+    let parent = mount(controls.iter().find(|c| c.target == owner).unwrap());
+    let mut rows = controls.iter_mut().filter(|c| c.role == Role::Listitem);
+    let row = rows.next().unwrap();
+    let next = rows.next().unwrap();
+    let list = row.parent.unwrap();
+    let live = Widgets::from([(list, parent)]);
+    let mut cache = native::Mounts::default();
+    let old = mount(row);
+    let weak = old.widget.downgrade();
+    let retired = Widgets::from([(row.target, old)]);
+    cache.retire(&retired, &live);
+    drop(retired);
+    let reused = mount_with(&cache, next);
+    assert_eq!(weak.upgrade().as_ref(), Some(&reused.widget));
+    assert_eq!(reused.widget.accessible_role(), Ar::ListItem);
+    assert!(reused.widget.first_child().is_none());
+    let mut other = list;
+    other.generation += 1;
+    let retired = Widgets::from([(next.target, reused)]);
+    cache.retire(&retired, &live);
+    drop(retired);
+    next.parent = Some(other);
+    let foreign = mount_with(&cache, next);
+    assert_ne!(weak.upgrade().as_ref(), Some(&foreign.widget));
+    cache.retire(&Widgets::new(), &live);
+    assert!(weak.upgrade().is_none(), "an idle frame kept a row");
+    next.parent = Some(list);
+
+    let target = row.target;
+    let mut refuse = |old: Native, owners: &Widgets| {
+        let weak = old.widget.downgrade();
+        cache.retire(&Widgets::from([(target, old)]), owners);
+        assert!(weak.upgrade().is_none(), "kept an ineligible row");
+    };
+    refuse(mount(row), &Widgets::new());
+    let parent = mount(row);
+    parent.container().put(&Button::new(), 0., 0.);
+    refuse(parent, &live);
+    let active = mount(row);
+    active
+        .widget
+        .set_state_flags(gtk4::StateFlags::ACTIVE, false);
+    refuse(active, &live);
+
+    row.passive = false;
+    row.meta.has_hover = true;
+    let mut hover = mount(row);
+    row.meta.has_hover = false;
+    row.passive = true;
+    hover.apply(row, 0, &mut Default::default());
+    refuse(hover, &live);
+    row.state = state::EXPANDED | state::PRESSED;
+    refuse(mount(row), &live);
+    row.state = 0;
+    row.material = Some(0xff0000ff);
+    refuse(mount(row), &live);
+    row.material = None;
+
+    let shared = mount(row);
+    let weak = shared.widget.downgrade();
+    let held = shared.widget.clone();
+    cache.retire(&Widgets::from([(row.target, shared)]), &live);
+    drop(held);
+    assert!(weak.upgrade().is_none());
+    let old = mount(row);
+    let weak = old.widget.downgrade();
+    cache.retire(&Widgets::from([(row.target, old)]), &live);
+    let held = weak.upgrade().unwrap();
+    assert_ne!(mount_with(&cache, next).widget, held);
+    drop(held);
+
+    let many: Widgets = (0..40)
+        .map(|generation| {
+            row.target.generation = generation;
+            (row.target, mount(row))
+        })
+        .collect();
+    let refs: Vec<_> = many.values().map(|n| n.widget.downgrade()).collect();
+    cache.retire(&many, &live);
+    drop(many);
+    assert_eq!(refs.iter().filter(|w| w.upgrade().is_some()).count(), 32);
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_list_item_joins_with_its_pressable() {
+    let mut controls = list_controls();
     let i = controls
         .iter()
         .position(|c| c.role == Role::Listitem)
@@ -329,7 +430,7 @@ fn seeded_list_item_joins_with_its_pressable() {
     let child = &mut children[0];
     child.rect.x = 15;
     assert_eq!(child.parent, Some(row.target));
-    let group = mount(row);
+    let mut group = mount(row);
     let button = mount(child);
     let list = Fixed::new();
     let first = Rc::new(Cell::new(None));
@@ -343,12 +444,9 @@ fn seeded_list_item_joins_with_its_pressable() {
         }
     });
     let old = HashMap::new();
-    let ready = scroll::NewRow::put(&list, &group.widget, row, Some(child), &old);
-    group.container().put(&button.widget, 0., 0.);
-    place(group.container(), &button.widget, child.rect);
-    if let Some(row) = ready {
-        row.show();
-    }
+    let ready = scroll::NewRow::put(&list, &group.widget, row, Some(child), &old).unwrap();
+    assert!(group.widget.parent().is_none());
+    ready.show(group.container(), &button.widget, child.rect);
     assert_eq!(
         first.get(),
         Some((Ar::Button, Some((15., child.rect.y as f32))))
@@ -362,23 +460,105 @@ fn seeded_list_item_joins_with_its_pressable() {
             .1,
         72.
     );
+    let mut order = HashMap::new();
+    native::record(&mut order, group.container(), &button.widget);
+    assert!(order.is_empty(), "a lone button needs no order entry");
+    group.apply(row, 0, &mut Default::default());
+    native::record(&mut order, group.container(), &button.widget);
+    assert!(order.is_empty(), "the next frame must start a fresh order");
     let extra = Label::new(Some("Later"));
     group.container().put(&extra, 16., 24.);
+    native::record(&mut order, group.container(), extra.upcast_ref());
+    button.widget.insert_after(group.container(), Some(&extra));
+    native::restack(order, [], &gtk4::Overlay::new(), &Default::default());
     assert_eq!(
         button.widget.next_sibling().as_ref(),
         Some(extra.upcast_ref::<Widget>())
     );
+    group.apply(row, 0, &mut Default::default());
+    let mut order = HashMap::new();
+    native::record(&mut order, group.container(), &button.widget);
+    assert!(
+        order.contains_key(group.container()),
+        "a retiring sibling still needs the container"
+    );
+    native::restack(
+        order,
+        [extra.upcast_ref()],
+        &gtk4::Overlay::new(),
+        &Default::default(),
+    );
+    assert!(extra.parent().is_none());
+    assert_eq!(button.widget.parent().as_ref(), Some(&group.widget));
     list.remove(&group.widget);
     assert!(scroll::NewRow::put(&list, &group.widget, row, None, &old).is_none());
     assert_eq!(list.first_child().as_ref(), Some(&group.widget));
+
+    let list = Fixed::new();
+    let group = mount(row);
+    child.rect.x = 0;
+    child.rect.y = 0;
+    let button = mount(child);
+    let ready = scroll::NewRow::put(&list, &group.widget, row, Some(child), &old).unwrap();
+    ready.show(group.container(), &button.widget, child.rect);
+    let window = gtk4::Window::builder().child(&list).build();
+    window.present();
+    composition::wait_for_editor_frame(&window);
+    let hit = group.widget.pick(12., 12., gtk4::PickFlags::DEFAULT);
+    assert_eq!(hit.as_ref(), Some(&button.widget));
+    assert!(button.widget.grab_focus());
+    child.rect.x = 9;
+    place(group.container(), &button.widget, child.rect);
+    assert_eq!(
+        group
+            .container()
+            .child_transform(&button.widget)
+            .unwrap()
+            .to_translate(),
+        (9., 0.)
+    );
+    assert_eq!(button.widget.parent().as_ref(), Some(&group.widget));
+    window.close();
+
+    let ordinary = |child: &Control, known: &HashMap<Target, Native>| {
+        let list = Fixed::new();
+        let group = mount(row);
+        assert!(scroll::NewRow::put(&list, &group.widget, row, Some(child), known).is_none());
+        assert_eq!(list.first_child().as_ref(), Some(&group.widget));
+    };
+    ordinary(child, &HashMap::from([(row.target, group)]));
+    ordinary(child, &HashMap::from([(child.target, button)]));
+    child.sticky = Some(scroll::Sticky {
+        owner: row.target,
+        top: 0.,
+        travel: 3.,
+    });
+    ordinary(child, &old);
+    child.sticky = None;
+    child.meta.has_gesture = true;
+    ordinary(child, &old);
+    child.meta.has_gesture = false;
+    child.meta.popover = Some(Box::new(exact_core_engine::terminal_menus::Popover {
+        site: 1,
+        target: None,
+        hide: false,
+        right: false,
+    }));
+    ordinary(child, &old);
+    child.meta.popover = None;
+    child.group = true;
+    ordinary(child, &old);
+    child.group = false;
+    child.parent = None;
+    ordinary(child, &old);
 }
 
-pub(super) fn siblings(parent: &Fixed, children: Vec<Widget>) -> HashMap<Fixed, native::Siblings> {
-    let mut group = native::Siblings::default();
+pub(super) fn siblings(parent: &Fixed, children: Vec<Widget>) -> native::Siblings {
+    let mut order = native::Siblings::new();
     for child in children {
-        group.push(child);
+        native::record(&mut order, parent, &child);
     }
-    HashMap::from([(parent.clone(), group)])
+    order
 }
 
 #[gtk4::test]
@@ -388,15 +568,11 @@ fn seeded_single_child_keeps_sibling_storage_inline() {
     let button = Button::new();
     row.put(&button, 0., 0.);
     let mut order = siblings(&row, vec![button.clone().upcast()]);
-    let children = order.get_mut(&row).unwrap();
-    assert_eq!(children.earlier.capacity(), 0);
+    assert_eq!(order[&row].1.capacity(), 0);
     let label = Label::new(None);
     row.put(&label, 0., 0.);
-    children.push(label.clone().upcast());
-    assert_eq!(
-        children.earlier.as_slice(),
-        [button.clone().upcast::<Widget>()]
-    );
+    native::record(&mut order, &row, label.upcast_ref());
+    assert_eq!(order[&row].1.as_slice(), [label.clone().upcast::<Widget>()]);
     button.insert_after(&row, Some(&label));
     native::restack(order, [], &gtk4::Overlay::new(), &Default::default());
     assert_eq!(
@@ -548,6 +724,7 @@ fn seeded_desktop_roles_restore_both_flags_before_naming_a_button() {
 #[gtk4::test]
 #[ignore = "requires a GTK display"]
 fn seeded_departing_rows_bound_the_next_widget_map() {
+    use std::hash::BuildHasher;
     let controls = directory();
     let mut widgets = HashMap::new();
     for c in &controls {
@@ -557,7 +734,7 @@ fn seeded_departing_rows_bound_the_next_widget_map() {
     assert!(count >= 8);
     let first = controls[0].target;
     let retained = widgets[&first].widget.clone();
-    let previous = native::refill(&mut widgets, 4 * count);
+    let previous = refill(&mut widgets, None, 4 * count);
     assert!(widgets.is_empty());
     assert_eq!(previous.len(), count);
     let reserved = widgets.capacity();
@@ -566,9 +743,218 @@ fn seeded_departing_rows_bound_the_next_widget_map() {
     assert_eq!(widgets.capacity(), reserved);
     assert_eq!(widgets[&first].widget, retained);
 
-    let previous = native::refill(&mut widgets, 1);
+    assert!(recycle(Widgets::with_capacity(count), count).is_none());
+    let mut retiring = Widgets::with_capacity(count);
+    retiring.insert(first, mount(&controls[0]));
+    let gone = retiring[&first].widget.downgrade();
+    let seed = retiring.hasher().hash_one(first);
+    let slot = std::ptr::from_ref(&retiring[&first]);
+    let spare = recycle(retiring, count).unwrap();
+    assert!(gone.upgrade().is_none());
+    assert!(spare.is_empty());
+    let mut previous = refill(&mut widgets, Some(spare), count);
+    assert!(widgets.is_empty());
+    assert_eq!(widgets.hasher().hash_one(first), seed);
+    widgets.insert(first, previous.remove(&first).unwrap());
+    assert_eq!(std::ptr::from_ref(&widgets[&first]), slot);
+    widgets.extend(previous);
+
+    let spare = HashMap::with_capacity(count);
+    let previous = refill(&mut widgets, Some(spare), 1);
     assert_eq!(previous[&first].widget, retained);
+    assert!(recycle(previous, 1).is_none());
     assert!((1..count).contains(&widgets.capacity()));
-    assert!(native::refill(&mut widgets, count).is_empty());
+    assert!(refill(&mut widgets, None, count).is_empty());
     assert_eq!(widgets.capacity(), 0);
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_stationary_pointer_over_a_direct_button() {
+    use gtk4::StateFlags as Flags;
+    let plan = contract::compile(
+        r#"component App:
+  state picked = -1
+  action pick(n: number):
+    picked = n
+  view:
+    list(virtualized=true, estimated-item-height=48, width=240, height=96):
+      for i in range(8) key=i:
+        button(display="flex", press=pick(i), width="100%", height=48, appearance="none"):
+          text("Open")
+"#,
+    )
+    .unwrap();
+    let host: Host = Host::boot(plan, "/", (), (), (240, 96)).unwrap();
+    let mut controls = replies(host, [Action::End]).remove(0).controls;
+    let i = controls
+        .iter()
+        .position(|c| c.role == Role::Listitem)
+        .unwrap();
+    let (row, children) = controls[i..].split_first_mut().unwrap();
+    row.rect.x = 12;
+    row.rect.y = 16;
+    let child = &mut children[0];
+    child.rect.x = 0;
+    child.rect.y = 0;
+    let list = Fixed::new();
+    let window = gtk4::Window::builder().child(&list).build();
+    for parent_first in [false, true] {
+        for pressed in [false, true] {
+            let old_row = Fixed::new();
+            let old = Button::with_label("Retiring");
+            old.set_size_request(240, 48);
+            old_row.put(&old, 0., 0.);
+            list.put(&old_row, 12., 16.);
+            window.present();
+            composition::wait_for_editor_frame(&window);
+            old_row.unset_state_flags(Flags::PRELIGHT | Flags::ACTIVE);
+            old.unset_state_flags(Flags::PRELIGHT | Flags::ACTIVE);
+            old.set_state_flags(Flags::PRELIGHT, false);
+            if pressed {
+                old_row.set_state_flags(Flags::PRELIGHT, false);
+                old.set_state_flags(Flags::ACTIVE, false);
+            }
+            let next = mount(row);
+            let new = mount(child);
+            let pending =
+                scroll::NewRow::put(&list, &next.widget, row, Some(child), &HashMap::new())
+                    .unwrap();
+            pending.show(next.container(), &new.widget, child.rect);
+            let mut order = siblings(&list, vec![next.widget.clone()]);
+            native::record(&mut order, next.container(), &new.widget);
+            assert!(!order.contains_key(next.container()));
+            assert_eq!(
+                next.widget.prev_sibling().as_ref(),
+                Some(old_row.upcast_ref::<Widget>())
+            );
+            let picked = Rc::new(Cell::new(None));
+            let result = picked.clone();
+            let parent = list.clone();
+            let expected = new.widget.clone();
+            old.connect_unmap(move |_| {
+                let hit = parent.pick(30., 40., gtk4::PickFlags::DEFAULT);
+                result.set(Some(
+                    hit.is_some_and(|w| w == expected || w.is_ancestor(&expected)),
+                ));
+            });
+            let mut retiring: [&Widget; 2] = [old.upcast_ref(), old_row.upcast_ref()];
+            if parent_first {
+                retiring.reverse();
+            }
+            native::restack(order, retiring, &gtk4::Overlay::new(), &Default::default());
+            assert_eq!(picked.get(), Some(!pressed), "{parent_first} {pressed}");
+            assert!(old.parent().is_none() && old_row.parent().is_none());
+            assert_eq!(list.first_child().as_ref(), Some(&next.widget));
+            list.remove(&next.widget);
+        }
+    }
+    window.close();
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+#[allow(deprecated)]
+fn seeded_pressable_owns_its_face_and_keyboard_focus() {
+    let (host, target) = counter();
+    let mut frames = replies(host, [Action::End]);
+    let c = frames[0]
+        .controls
+        .iter_mut()
+        .find(|c| c.target == target)
+        .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let mounts = native::Mounts::default();
+    for (kind, role, group, themed) in [
+        (Kind::Button, Role::Button, false, true),
+        (Kind::Pressable, Role::Link, false, true),
+        (Kind::Pressable, Role::Button, true, true),
+        (Kind::Pressable, Role::Button, false, false),
+        (Kind::Pressable, Role::Button, false, false),
+    ] {
+        c.kind = kind;
+        c.group = group;
+        c.role = role;
+        let mut control = Native::create(
+            c,
+            tx.clone(),
+            Rc::new(Cell::new(0)),
+            &mounts,
+            #[cfg(feature = "providers")]
+            &views::Registry::default(),
+        )
+        .unwrap();
+        control.apply(c, 0, &mut Default::default());
+        let button = control.widget.downcast_ref::<Button>().unwrap();
+        assert_eq!(button.css_name().as_str() == "button", themed);
+        let clicked = glib::subclass::SignalId::lookup("clicked", Button::static_type()).unwrap();
+        assert_eq!(
+            glib::signal::signal_has_handler_pending(button, clicked, None, true),
+            themed,
+            "bare buttons use the class handler"
+        );
+        assert_eq!(button.has_frame(), kind == Kind::Button);
+        assert!(button.is_focusable() && button.can_target());
+        if !themed {
+            let ring = || {
+                let snapshot = gtk4::Snapshot::new();
+                snapshot.render_focus(&button.style_context(), 0., 0., 96., 32.);
+                snapshot.to_node().is_some()
+            };
+            assert!(!ring());
+            button.set_state_flags(
+                gtk4::StateFlags::FOCUSED | gtk4::StateFlags::FOCUS_VISIBLE,
+                false,
+            );
+            assert!(ring(), "missing keyboard focus indicator");
+            let provider = mounts.focus.get().expect("missing window focus style");
+            button.style_context().remove_provider(provider);
+            assert!(!ring(), "button has its own copy of the focus rule");
+        } else {
+            assert!(mounts.focus.get().is_none());
+        }
+        button.emit_clicked();
+        assert!(matches!(rx.try_recv(), Ok(Action::Press(t)) if t == target));
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_pressable_click_keeps_its_generation() {
+    let (host, target) = counter();
+    let mut frames = replies(host, [Action::End]);
+    let c = frames[0]
+        .controls
+        .iter_mut()
+        .find(|c| c.target == target)
+        .unwrap();
+    c.kind = Kind::Pressable;
+    c.group = false;
+    c.role = Role::Button;
+    let (tx, rx) = mpsc::channel();
+    let mounts = native::Mounts::default();
+    let bind = |c: &Control| {
+        let mut native = Native::create(
+            c,
+            tx.clone(),
+            Rc::default(),
+            &mounts,
+            #[cfg(feature = "providers")]
+            &Default::default(),
+        )
+        .unwrap();
+        native.apply(c, 0, &mut Default::default());
+        native.widget.downcast::<Button>().unwrap()
+    };
+    let old = bind(c);
+    c.target.generation += 1;
+    let new = bind(c);
+    for (button, expected) in [(&new, c.target), (&old, target), (&new, c.target)] {
+        assert_eq!(button.css_name().as_str(), "exact-pressable");
+        assert_eq!(button.accessible_role(), gtk4::AccessibleRole::Button);
+        button.emit_clicked();
+        assert!(matches!(rx.try_recv(), Ok(Action::Press(t)) if t == expected));
+        assert!(rx.try_recv().is_err(), "duplicate activation");
+    }
 }
