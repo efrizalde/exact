@@ -727,7 +727,7 @@ impl<'a> Sites<'a> {
         nodes: Vec<Node<Value>>,
         old: &Instances<Value>,
         live: &mut Instances<Value>,
-        siblings: Option<&tree::Siblings>,
+        siblings: Option<&tree::Siblings<Value>>,
     ) -> Result<(), CoreFault> {
         if !self.placed("", parent) {
             tree::reconcile_with(

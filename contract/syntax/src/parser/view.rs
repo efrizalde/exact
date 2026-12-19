@@ -2,6 +2,8 @@
 
 use super::*;
 
+type IfBranch = (Span, Expr, Vec<Node>);
+
 impl Parser<'_> {
     #[inline(never)]
     pub(super) fn record_extent(&mut self, span: Span) {
@@ -55,54 +57,63 @@ impl Parser<'_> {
         Ok(body)
     }
 
+    #[inline(never)]
+    pub(super) fn node_children(&mut self, span: Span, out: &mut Vec<Node>) -> R<()> {
+        self.next();
+        self.newline()?;
+        self.record_extent(span);
+        out.push(Node::Children { span });
+        Ok(())
+    }
+
     /// `if cond:` / `elif cond:` / `else:` (`LLP 1248` D1).
     #[inline(never)]
-    pub(super) fn node_if(&mut self, span: Span, out: &mut Vec<Node>) -> R<()> {
-        let cond = self.node_if_head()?;
-        let then = self.required_view(span, "if")?;
-        let mut chain = vec![(span, cond, then)];
-        let mut depth_added = 0usize;
-        while self.at_ident("elif") {
-            if self.view_depth >= 256 {
-                self.view_depth -= depth_added;
-                return self.err("syntax-view-depth", "views nest more than 256 sites deep");
+    pub(super) fn node_if(&mut self, mut span: Span, out: &mut Vec<Node>) -> R<()> {
+        let mut earlier = Vec::new();
+        loop {
+            let cond = self.node_if_head()?;
+            let then = self.required_view(span, "if")?;
+            if !self.at_ident("elif") {
+                let otherwise = if self.at_ident("else") {
+                    self.node_if_else(span)?
+                } else {
+                    Vec::new()
+                };
+                self.finish_node_if(earlier, (span, cond, then), otherwise, out);
+                return Ok(());
             }
-            self.view_depth += 1;
-            depth_added += 1;
-            let elif_span = self.peek().span;
-            let elif_res = (|| {
-                let elif_cond = self.node_if_head()?;
-                let elif_then = self.required_view(elif_span, "if")?;
-                Ok((elif_span, elif_cond, elif_then))
-            })();
-            match elif_res {
-                Ok(entry) => chain.push(entry),
-                Err(e) => {
-                    self.view_depth -= depth_added;
-                    return Err(e);
-                }
-            }
+            earlier.push((span, cond, then));
+            self.enter_view_site()?;
+            span = self.peek().span;
         }
-        let else_res = if self.at_ident("else") {
-            let last_span = chain.last().map_or(span, |c| c.0);
-            self.node_if_else(last_span)
-        } else {
-            Ok(Vec::new())
-        };
-        self.view_depth -= depth_added;
-        let mut otherwise = else_res?;
-        for (branch_span, branch_cond, branch_then) in chain.into_iter().rev() {
-            self.record_extent(branch_span);
-            otherwise = vec![Node::When {
+    }
+
+    // Keep Node construction off the stack while parsing nested bodies.
+    #[inline(never)]
+    fn finish_node_if(
+        &mut self,
+        mut earlier: Vec<IfBranch>,
+        mut branch: IfBranch,
+        mut otherwise: Vec<Node>,
+        out: &mut Vec<Node>,
+    ) {
+        loop {
+            let (span, cond, then) = branch;
+            self.record_extent(span);
+            let node = Node::When {
                 tag: 0,
-                cond: branch_cond,
-                then: branch_then,
+                cond,
+                then,
                 otherwise,
-                span: branch_span,
-            }];
+                span,
+            };
+            let Some(previous) = earlier.pop() else {
+                out.push(node);
+                return;
+            };
+            otherwise = vec![node];
+            branch = previous;
         }
-        out.extend(otherwise);
-        Ok(())
     }
 
     #[inline(never)]

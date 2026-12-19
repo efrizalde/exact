@@ -34,6 +34,81 @@ fn child(
 }
 
 #[test]
+fn a_rendered_legend_reserves_only_its_excess_and_exports_no_baseline() {
+    for budget in [1, u32::MAX] {
+        let mut tree = SimpleTree::default();
+        let mut style = block();
+        style.border.top = px(20);
+        style.padding[0] = LengthValue::Px(4.);
+        let root = tree.insert(None, style);
+        let caption = tree.insert(Some(root), sized(40., 30.));
+        tree.set_text(caption, "a".into());
+        let content = tree.insert(Some(root), sized(40., 25.));
+        tree.set_text(content, "b".into());
+        let mut job = session(tree);
+        for (legend, height, top, start) in [
+            (false, 30., 24, 54),
+            (true, 30., 0, 34),
+            (true, 10., 5, 24),
+            (false, 10., 24, 34),
+        ] {
+            let style = BoxStyle {
+                rendered_legend: legend,
+                ..sized(40., height)
+            };
+            assert_eq!(
+                job.write(move |t| t.set_style(caption, style)),
+                WriteDisposition::Applied
+            );
+            let id = run(&mut job, root, 100, budget).root;
+            let (at, label) = child(&job, id, 0);
+            let (pos, body) = child(&job, id, 1);
+            let parent = job.arena().get(id);
+            assert_eq!(at.y, px(top));
+            assert_eq!(pos.y, px(start));
+            assert_eq!(parent.size.height, px(start + 25));
+            let first = if legend {
+                pos.y + body.baselines.first.unwrap()
+            } else {
+                at.y + label.baselines.first.unwrap()
+            };
+            assert_eq!(parent.baselines.first, Some(first));
+            assert_eq!(
+                parent.baselines.last,
+                Some(pos.y + body.baselines.last.unwrap())
+            );
+        }
+    }
+}
+
+#[test]
+fn an_empty_legend_keeps_its_border_position_after_a_sibling_edit() {
+    for budget in [1, u32::MAX] {
+        let mut tree = SimpleTree::default();
+        let mut fieldset = block();
+        fieldset.border.top = px(9);
+        let root = tree.insert(None, fieldset);
+        let mut legend = sized(30., 4.);
+        legend.rendered_legend = true;
+        tree.insert(Some(root), legend);
+        let body = tree.insert(Some(root), sized(30., 10.));
+        let mut job = session(tree);
+        let check = |job: &mut LayoutJob, height| {
+            let id = run(job, root, 100, budget).root;
+            assert_eq!(child(job, id, 0).0.y, LayoutUnit::from_raw(px(5).raw() / 2));
+            assert_eq!(child(job, id, 1).0.y, px(9));
+            assert_eq!(job.arena().get(id).size.height, px(9 + height));
+        };
+        check(&mut job, 10);
+        assert_eq!(
+            job.write(move |t| t.set_style(body, sized(30., 20.))),
+            WriteDisposition::Applied
+        );
+        check(&mut job, 20);
+    }
+}
+
+#[test]
 fn fixed_block_size_keeps_visible_line_overflow() {
     for (overflow, extent, propagated) in [
         (Overflow::Visible, 22, 22),

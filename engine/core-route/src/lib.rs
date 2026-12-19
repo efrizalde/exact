@@ -602,9 +602,14 @@ impl Routes {
     pub fn from_launch_rooted(p: &Plan, location: &str) -> Result<(Self, Value), String> {
         Self::boot(p, location, true)
     }
-    fn boot(p: &Plan, location: &str, rooted: bool) -> Result<(Self, Value), String> {
+    /// Read visits under the same stack rules as the window that owns them.
+    pub fn for_window(p: &Plan, rooted: bool) -> Result<Self, String> {
         let mut routes = Self::new(p)?;
         routes.rooted = rooted;
+        Ok(routes)
+    }
+    fn boot(p: &Plan, location: &str, rooted: bool) -> Result<(Self, Value), String> {
+        let mut routes = Self::for_window(p, rooted)?;
         let initial = routes.open_initial(location, rooted).or_else(|message| {
             routes.refused = Some(format!("router launch refused: {message}"));
             routes.open_initial("/", rooted)

@@ -64,7 +64,7 @@ pub use flow::requests_alignment;
 use flow::Child;
 pub use geometry::Metrics as BlockMetrics;
 use geometry::*;
-pub use geometry::{is_inline, positioned, sides, solver};
+pub use geometry::{is_inline, positioned, separate as isolates_floats, sides, solver};
 /// The published line records, read and cut by the columns crate.
 pub mod lines {
     pub use super::line_output::{
@@ -870,14 +870,6 @@ impl MeasuredBlockFrame {
                 node: ctx.node,
                 solver: Solver::Block,
                 kind: QuestionKind::Intrinsic(IntrinsicInput {
-                    // The probe shares one basis for padding and the inline
-                    // limits. Keep a cyclic column indefinite for padding
-                    // and apply row-dependent bounds in the caller.
-                    percent_basis: if has_kw || deferred_edges {
-                        [self.space.padding_basis(), self.space.percent_basis[1]]
-                    } else {
-                        self.space.percent_basis
-                    },
                     // A ratio must see the same fitted height when measuring
                     // its content minimum as when laying out the box.
                     definite_block: if self.metrics.grows[0] && self.space.stretch_fit[1].is_some()

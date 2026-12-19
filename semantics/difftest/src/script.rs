@@ -344,9 +344,10 @@ fn deliver(step: &Step) -> Result<Option<Item>, String> {
         Step::ExpectWakelock { .. } => Item::Observe(step.span()),
         // The mounted link offer is only observable through the session.
         Step::ExpectDrag { .. } => Item::Observe(step.span()),
-        // A control's `disabled` and the focus are read from the host's tree (LLP 1116.010 D3), which Lean has no
-        // model of.
-        Step::ExpectDisabled { .. } | Step::ExpectFocused { .. } => Item::Observe(step.span()),
+        // Lean has no model of these control observations (LLP 1172.025.000).
+        Step::ExpectDisabled { .. } | Step::ExpectFocused { .. } | Step::ExpectName { .. } => {
+            Item::Observe(step.span())
+        }
         // The media session is the host's (LLP 1098 D12): an assertion on
         // it has no oracle, and a test that only asserts it still runs.
         // Its `tap` form is not a press, so it reaches `other` and the
@@ -393,6 +394,7 @@ fn delivered_kind(kind: &str) -> bool {
             | "ExpectDrag"
             | "ExpectDisabled"
             | "ExpectFocused"
+            | "ExpectName"
             | "ExpectMediaSession"
             | "ExpectMediaSessionAction"
     )

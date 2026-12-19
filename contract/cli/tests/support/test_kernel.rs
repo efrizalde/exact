@@ -1,6 +1,8 @@
 //! Test-harness `TestKernel` facade over `StyleTree` + `exact-layout` frames.
 #![allow(dead_code)]
 
+use super::{DevStyleSnapshot, Engine, EngineViewport, Plan};
+use exact_engine_api::{Measurement, Metrics, StyledPlatform};
 use exact_kernel_style::style_tree::{StyleNodeRef, StyleTree};
 use exact_kernel_style::{
     ColorValue, Env, NodeType, PropList, Rect, RowValue, StyleId, StyleMask, StyleProps,
@@ -12,6 +14,43 @@ pub type Frame = contract::testing::Frame;
 pub type SortedMap<K, V> = BTreeMap<K, V>;
 pub type Kernel = TestKernel;
 pub type NodeRef<'a> = TestNodeRef<'a>;
+
+// The snapshot presents the full keyframes. When they cannot be sent to the
+// native compositor, validate them here and leave the native track empty.
+fn snapshot_animation(
+    plan: &exact_plan::Plan,
+    binding: &exact_plan::BindingsRow,
+    value: &exact_plan::Value,
+) -> Option<exact_core_plan::Declaration> {
+    if binding.id != StyleId::Animation as u16 {
+        return None;
+    }
+    let mut animations = exact_motion::Animations::parse(value.as_str()?).ok()?;
+    super::bridge::keyframes(plan)
+        .resolve(&mut animations)
+        .is_empty()
+        .then_some(exact_core_plan::Declaration::EmptyAnim(false))
+}
+
+pub(super) fn snapshot_styles(
+    column: exact_core_plan::StyleColumn,
+) -> &'static exact_core_plan::StyleUnit {
+    use exact_core_plan::{StyleColumn, StyleUnit};
+    macro_rules! styles {
+        ($($col:ident),+) => {
+            match column {
+                $(StyleColumn::$col => {
+                    const BASE: &StyleUnit = exact_core_link::dynamic(StyleColumn::$col).styles.unwrap();
+                    &const { StyleUnit {
+                        parse: |p, b, v| (BASE.parse)(p, b, v).or_else(|| snapshot_animation(p, b, v)),
+                        ..*BASE
+                    } }
+                }),+
+            }
+        };
+    }
+    styles!(Web, Ios, Mac, Neutral, Material, Terminal)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Offer {
@@ -28,6 +67,50 @@ impl Offer {
     pub fn definite(width: f32, height: f32) -> Self {
         Self { width, height }
     }
+}
+
+pub struct Mono;
+impl StyledPlatform for Mono {
+    fn measure(&self, r: &Measurement<'_>) -> Metrics {
+        use exact_kernel_style::mono_text::{
+            FromStyleRows as _, Monospace, Paragraph, TextRun, TextStyle,
+        };
+        let text: String = r.runs.iter().map(|run| run.text.as_ref()).collect();
+        let size = r.runs[0].style.font_size;
+        let runs = [TextRun::new(
+            &text,
+            TextStyle {
+                font_size: size,
+                ..TextStyle::from_style(&Default::default())
+            },
+        )];
+        let m = Monospace::default().measure(
+            &runs,
+            &Paragraph::from_style(&Default::default()),
+            r.width,
+        );
+        Metrics::new(m.width, m.height, m.first_baseline.unwrap_or(0.))
+    }
+}
+
+/// Read measured boxes from the published scene using the same revision's style IDs.
+pub fn first_scene(
+    plan: Plan,
+    width: f32,
+    height: f32,
+) -> (DevStyleSnapshot, exact_scene::Snapshot) {
+    let viewport = EngineViewport {
+        width,
+        height,
+        font: 16.,
+    };
+    let mut engine = super::from_plan_viewport(plan, 1, viewport).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = exact_scene::Snapshot::default();
+    scene
+        .apply(&engine.take_revision().unwrap().unwrap())
+        .unwrap();
+    (engine.style_snapshot().unwrap(), scene)
 }
 
 /// Test-harness facade wrapping `StyleTree` + cached `exact-layout` frames so
@@ -71,7 +154,6 @@ impl TestKernel {
             kernel: self,
             inner,
             frame,
-            key: id,
             id: inner.id,
             node_type: inner.node_type,
             parent: inner.parent,
@@ -177,7 +259,6 @@ pub struct TestNodeRef<'a> {
     kernel: &'a TestKernel,
     inner: StyleNodeRef<'a>,
     pub frame: Frame,
-    pub key: ViewId,
     pub id: ViewId,
     pub node_type: NodeType,
     pub parent: Option<ViewId>,

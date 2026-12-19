@@ -330,6 +330,8 @@ pub(crate) fn held(a: &exact_plan::Value, b: &exact_plan::Value) -> bool {
 pub(crate) const REGION_ROWS: u32 = UNREAD_ROWS | GUARD_CALLS | COMPONENTS | HIDDEN_TEXT;
 
 pub const REGIONS: regions::RegionLinks = regions::RegionLinks {
+    #[cfg(not(exact_core_product))]
+    hostless_lists: false,
     tree: &regions::RegionTree {
         attach: exact_core::keyed::tree::attach,
         reconcile: |turn, parent, rows, old, live, siblings, publish| {
@@ -430,6 +432,10 @@ pub const CLIPBOARD_WRITER: u32 = 4;
 pub const WAKELOCK: u32 = 8;
 /// Admission only. BOUND_STYLE takes this position in the executable selection.
 pub const TEXT_ROOT: u32 = 16;
+/// The hostless test driver supplies image failures. MOUNTED_STYLE uses this bit at runtime.
+pub const IMAGE_ERRORS: u32 = 32;
+/// Admission only. The executable selection derives BORDERS independently.
+pub const ORIENTATIONLOCK: u32 = 64;
 /// A product whose plan executes compiled-once `component_defs`/`component_uses`.
 pub const COMPONENTS: u32 = 1 << 20;
 /// Opt-in hostless/SSR control admission (checkbox, switch, radio, range, select, date/time).
@@ -438,7 +444,7 @@ pub const CONTROLS: u32 = 1 << 21;
 pub const HOST_COMMANDS: u32 = 1 << 22;
 /// A session that can override the host's root font size.
 pub const ROOT_FONT: u32 = 1 << 30;
-/// Send a changed native scroll position to an authored action.
+/// Publish listeners for scroll position, completion and drag start.
 pub const SCROLL_ACTIONS: u32 = 1 << 31;
 /// Admission-only bit in `Links::property_mask` for a literal-colour target (LLP 1252 D2.2).
 /// The product's selection obtains this position from its column link.
@@ -505,10 +511,15 @@ pub(crate) const PROPERTY_SELECTION: u32 = {
         mask |= properties[i];
         i += 1;
     }
-    assert!(LITERAL_COLOURS & DECODE_COMPONENTS == 0);
-    assert!(
-        mask & (LITERAL_COLOURS | DECODE_COMPONENTS | CLIPBOARD_WRITER | WAKELOCK | TEXT_ROOT) == 0
-    );
+    let admission = LITERAL_COLOURS
+        | DECODE_COMPONENTS
+        | CLIPBOARD_WRITER
+        | WAKELOCK
+        | TEXT_ROOT
+        | IMAGE_ERRORS
+        | ORIENTATIONLOCK;
+    assert!(admission.count_ones() == 7);
+    assert!(mask & admission == 0);
     assert!(
         mask & (CARRIED | SCHEDULED | STATEFUL | STYLED | BOUND_STYLE | MOUNTED_STYLE | BORDERS)
             == 0

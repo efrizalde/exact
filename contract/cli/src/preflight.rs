@@ -559,6 +559,27 @@ fn check_legacy_config(
 }
 
 impl ModuleRequirements {
+    pub(crate) fn web_config_keys<'a>(
+        &'a self,
+        slices: &'a BTreeSet<&str>,
+    ) -> impl Iterator<Item = &'a String> {
+        self.rows(slices.iter().copied(), &["web"])
+            .flat_map(|row| &row.required_config_keys)
+    }
+
+    fn rows<'a>(
+        &'a self,
+        slices: impl Iterator<Item = &'a str> + 'a,
+        targets: &'a [&str],
+    ) -> impl Iterator<Item = &'a Requirements> {
+        slices.filter_map(|slice| self.slices.get(slice)).chain(
+            self.target_requirements
+                .iter()
+                .filter(|(target, _)| targets.is_empty() || targets.contains(&target.as_str()))
+                .map(|(_, row)| row),
+        )
+    }
+
     fn operation_refused_on_all(&self, op_name: &str, targets: &[&str]) -> bool {
         if targets.is_empty() {
             return false;
@@ -679,16 +700,7 @@ impl ModuleRequirements {
                 .iter()
                 .any(|target| matches!(*target, "ios" | "macos" | "tvos"));
         let android = targets.is_empty() || targets.contains(&"android");
-        let rows = active_reached
-            .into_iter()
-            .filter_map(|slice| self.slices.get(slice))
-            .chain(
-                self.target_requirements
-                    .iter()
-                    .filter(|(target, _)| targets.is_empty() || targets.contains(&target.as_str()))
-                    .map(|(_, row)| row),
-            );
-        for row in rows {
+        for row in self.rows(active_reached.into_iter(), targets) {
             for key in &row.required_config_keys {
                 if nonempty(&manifest["config"][name][key]).is_none() {
                     issues.named(

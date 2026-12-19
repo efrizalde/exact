@@ -119,6 +119,23 @@ fn restyling_keeps_child_and_text_reads_separate_through_rollback() {
 }
 
 #[test]
+fn anonymous_text_inherits_orientation_after_a_style_change() {
+    let mut tree = SimpleTree::default();
+    let mut grid = BoxStyle {
+        display: Display::Grid,
+        ..Default::default()
+    };
+    grid.writing.mode = WritingMode::VerticalLr;
+    let root = tree.insert(None, grid.clone());
+    tree.set_text(root, "X".into());
+    let text = root.anonymous_text();
+    assert_eq!(tree.style(text).text_orientation, TextOrientation::Mixed);
+    grid.text_orientation = TextOrientation::Sideways;
+    tree.set_style_local(root, grid, &mut Vec::new());
+    assert_eq!(tree.style(text).text_orientation, TextOrientation::Sideways);
+}
+
+#[test]
 fn box_children_restarts_a_text_scan_after_replacement() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, BoxStyle::default());
@@ -531,5 +548,106 @@ fn rollback_of_a_downward_reparent_keeps_the_former_parent_refusing_bits() {
             LayoutTree::check_subtree(job.tree(), root),
             Err(LayoutRefusal::UnsupportedWritingMode)
         );
+    }
+}
+
+#[test]
+fn shared_dimensions_are_read_once_without_sharing_descendant_counts() {
+    use alloc::rc::Rc;
+    let mut tree = SimpleTree::default();
+    let absolute = Rc::new(BoxStyle {
+        display: Display::Block,
+        size: [LengthValue::Px(80.), LengthValue::Auto],
+        ..Default::default()
+    });
+    let relative = Rc::new(BoxStyle {
+        display: Display::Block,
+        size: [LengthValue::Percent(0.5), LengthValue::Auto],
+        ..Default::default()
+    });
+    let mut crossed = Vec::new();
+    let root = tree.insert_shared(None, absolute.clone(), &mut crossed);
+    for _ in 0..12 {
+        let row = tree.insert_shared(Some(root), absolute.clone(), &mut crossed);
+        let child = tree.insert_shared(Some(row), relative.clone(), &mut crossed);
+        assert!(tree.hints(row).node_fixed_px_inline());
+        assert_eq!(tree.deps(row).percentage, [1, 0]);
+        tree.set_shared_style(row, relative.clone(), None, &mut crossed);
+        assert!(!tree.hints(row).node_fixed_px_inline());
+        assert_eq!(tree.deps(row).percentage, [2, 0]);
+        tree.set_shared_style(child, absolute.clone(), None, &mut crossed);
+        assert_eq!(tree.deps(row).percentage, [1, 0]);
+    }
+    assert_eq!(tree.deps(root).percentage, [12, 0]);
+    assert_eq!(tree.calc.box_scans.get(), 2);
+
+    let prior = tree.previous_box_deps(root);
+    let id = tree.calc.insert(CalcExpression {
+        fraction: 0.5,
+        ..Default::default()
+    });
+    assert_eq!(tree.previous_box_deps(root), prior);
+    let calculated = Rc::new(BoxStyle {
+        size: [LengthValue::Auto, LengthValue::Calc(id)],
+        ..Default::default()
+    });
+    tree.set_shared_style(root, calculated, None, &mut crossed);
+    assert_eq!(tree.deps(root).percentage, [12, 0]);
+    assert_eq!(tree.deps(root).calc, [0, 1]);
+    assert_eq!(tree.deps(root).available_block, 1);
+}
+
+#[test]
+fn a_shared_calculation_is_read_in_its_current_table() {
+    use alloc::rc::Rc;
+    let mut tree = SimpleTree::default();
+    let id = tree.calc.insert(CalcExpression::default());
+    let shared = Rc::new(BoxStyle {
+        display: Display::Block,
+        size: [LengthValue::Calc(id), LengthValue::Auto],
+        ..Default::default()
+    });
+    let first = tree.insert_shared(None, shared.clone(), &mut Vec::new());
+    assert_eq!(tree.deps(first).calc, [0, 0]);
+    tree.remove(first);
+    tree.calc = CalcTable::default();
+    assert_eq!(
+        tree.calc.insert(CalcExpression {
+            fraction: 0.5,
+            ..Default::default()
+        }),
+        id
+    );
+    let second = tree.insert_shared(None, shared.clone(), &mut Vec::new());
+    assert_eq!(tree.deps(second).calc, [1, 0]);
+}
+
+#[test]
+fn shared_style_keys_leave_with_the_turn() {
+    use alloc::rc::Rc;
+    let mut job = crate::LayoutReleases::default().into_job(
+        1,
+        1,
+        SimpleTree::default(),
+        crate::SolverRegistry::new(|_, _| unreachable!()),
+    );
+    let mut style = Rc::new(BoxStyle::default());
+    for commit in [false, true] {
+        job.begin_txn();
+        let first = job.txn_insert_shared(None, style.clone());
+        let second = job.txn_insert_shared(None, style.clone());
+        assert_eq!(Rc::strong_count(&style), 3);
+        if commit {
+            for key in [first, second] {
+                job.txn_remove_begin(key);
+                assert!(job.txn_remove_step());
+            }
+            while !job.commit_txn(&mut crate::Budget::new(1)) {}
+        } else {
+            while job.rollback_txn(&mut crate::Budget::new(1)).is_none() {}
+        }
+        Rc::get_mut(&mut style)
+            .expect("no key survives the turn")
+            .size[0] = LengthValue::Percent(0.5);
     }
 }

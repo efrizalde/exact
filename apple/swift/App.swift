@@ -106,6 +106,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       }
     }
     prepareAppTransport(controller)
+    observeWallClock(controller)
     #if FIELD_KEYS
       let window = KeyWindow(windowScene: scene)
     #else
@@ -134,6 +135,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
   }
   func sceneWillEnterForeground(_ scene: UIScene) {
     guard let screen = window?.rootViewController as? ScreenController else { return }
+    refreshWallClock(screen)
     screen.sessions.forEach { $0.syncWindowAuthFence() }
     observeLaunchForeground(screen)
   }
@@ -214,6 +216,9 @@ func openKeyboardMinY(in host: UIView) -> CGFloat? {
   dockedKeyboardFrame(in: host)?.minY
 }
 
+@MainActor @inline(__always) private func observeWallClock<T: UIViewController>(_: T) {}
+@MainActor @inline(__always) private func refreshWallClock<T: UIViewController>(_: T) {}
+
 @MainActor private func makeWindowScreen<T: UIScene>(_: T) -> ScreenController {
   ScreenController()
 }
@@ -224,6 +229,8 @@ class ScreenController: LaunchScreen {
   var rootedLaunch = false
   var restorationActivity: NSUserActivity?
   var sessions: [SessionView] = []
+  // The first session can paint before its sibling has been added.
+  var soleSession: SessionView? { count == 1 && sessions.count == 1 ? sessions.first : nil }
   #if RESIDENT
     var listener: ResidentListener?
   #endif

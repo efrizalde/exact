@@ -108,6 +108,7 @@ selection_flags! {
         app_module_views: false,
         worker_haptics: false,
         wakelock: false,
+        orientationlock: false,
         clipboard_writer: false,
         bar_menus: false,
         arrangement: false,
@@ -116,6 +117,7 @@ selection_flags! {
         bound_path: false,
         date_picker: true,
         select_control: false,
+        switch_control: false,
         wall_clock: false,
         button_metrics: false,
         root_settings: false,
@@ -133,12 +135,14 @@ selection_flags! {
         snap: true,
         scroll_indicators: true,
         scroll_policy: true,
+        scroll_positions: true,
         scroll_geometry: true,
         scroll: true,
         virtual_lists: true,
         pinned_headers: true,
         grouped_rows: true,
         viewport: true,
+        system_scheme: true,
         window_content_insets: true,
         screen_insets: true,
         native_chain: true,
@@ -399,37 +403,6 @@ fn uses_shared_editor(plan: &Plan) -> bool {
     })
 }
 
-// An action prop can forward a press through several component uses.
-// Only the shortest bound prefix for each action can expose a trailing parameter.
-fn takes_mouse_record(plan: &Plan) -> bool {
-    let mut pending: Vec<_> = plan
-        .handlers
-        .iter()
-        .filter(|h| h.event == exact_plan::EventKind::Press)
-        .map(|h| (h.action, h.args.len))
-        .collect();
-    let mut seen = std::collections::BTreeMap::new();
-    while let Some((action, bound)) = pending.pop() {
-        if seen.get(&action.0).is_some_and(|&prior| prior <= bound) {
-            continue;
-        }
-        seen.insert(action.0, bound);
-        if let Some((def, slot)) = plan.component_action_prop(action) {
-            for frame in plan.component_use_frames.iter() {
-                if plan.component_use(frame.use_id).def == def {
-                    if let Some(id) = frame.action_args.iter().nth(slot as usize) {
-                        let arg = plan.component_use_action(id);
-                        pending.push((arg.target, bound.saturating_add(arg.curried.len)));
-                    }
-                }
-            }
-        } else if plan.action(action).params.len > bound {
-            return true;
-        }
-    }
-    false
-}
-
 /// Select the single staticlib archive, scene catalogue, and Swift feature flags for `plan`.
 pub fn select_for_plan(plan: &Plan, config: &MacosAppConfig, release: bool) -> SelectedPlan {
     use exact_apple_tool::build::native_views::local;
@@ -517,8 +490,10 @@ pub(crate) fn select_with_modules(
     let reader_loads = crate::reader::listeners(plan, exact_plan::EventKind::Load);
     let video = exact_core_link::plan_uses_video(plan);
     let (window_content_insets, screen_insets) = selection::appkit_window_insets(plan);
-    let viewport = window_content_insets || screen_insets || selection::appkit_viewport(plan);
-    let mouse_press = takes_mouse_record(plan);
+    let system_scheme = selection::reads_resource(plan, "exactViewport", &["prefersColorScheme"]);
+    let viewport =
+        system_scheme || window_content_insets || screen_insets || selection::appkit_viewport(plan);
+    let mouse_press = plan.takes_mouse_record();
     let has_style = |id: StyleId| {
         plan.bindings
             .iter()
@@ -596,11 +571,9 @@ pub(crate) fn select_with_modules(
     let field = selection::native(plan, "Field");
     let textarea = selection::textarea(plan);
     let tier2 = selection::needs_tier2_text(plan);
-    let heading = selection::heading(plan);
     let test_identifiers = selection::test_identifiers(plan);
     let router = plan.router.is_some();
     let clock = selection::clock(plan);
-    let frame_timers = plan.timers.iter().any(|t| t.frame);
     let captured = CapturedInputs::for_plan(
         plan,
         clock || dialog_commands,
@@ -647,6 +620,7 @@ pub(crate) fn select_with_modules(
         app_module_views: local_views,
         worker_haptics: false,
         wakelock: exact_core_plan::wakelock_required(plan),
+        orientationlock: false,
         clipboard_writer: exact_core_plan::clipboard_writer_required(plan),
         bar_menus: false,
         arrangement: false,
@@ -655,6 +629,7 @@ pub(crate) fn select_with_modules(
         bound_path: false,
         date_picker: selection::date_picker(plan, false, false),
         select_control: false,
+        switch_control: false,
         wall_clock: false,
         button_metrics: false,
         root_settings: plan.root_settings_required(),
@@ -731,6 +706,10 @@ pub(crate) fn select_with_modules(
         snap,
         scroll_indicators: selection::scroll_indicators(plan),
         scroll_policy,
+        scroll_positions: selection::native_property(
+            plan,
+            &[PropId::ScrollLeft, PropId::ScrollTop],
+        ),
         scroll_geometry,
         pinned_headers: scroll && selection::pinned_headers(plan),
         grouped_rows: plan
@@ -740,6 +719,7 @@ pub(crate) fn select_with_modules(
         scroll,
         virtual_lists,
         viewport,
+        system_scheme,
         window_content_insets,
         screen_insets,
         native_chain: selection::native_chain(plan),
@@ -748,14 +728,7 @@ pub(crate) fn select_with_modules(
             && exact_core_plan::native_tables::opening_viewport_cover(plan),
         keep_running: config.window.keep_running,
         accessory: config.accessory,
-        window_name: plan.resources.iter().any(|row| {
-            plan.str(row.source) == exact_plan::page::SOURCE
-                && plan
-                    .type_(row.ty)
-                    .fields
-                    .iter()
-                    .any(|id| plan.str(plan.field(id).name) == "name")
-        }),
+        window_name: selection::reads_resource(plan, exact_plan::page::SOURCE, &["name"]),
         window_page: plan
             .resources
             .iter()
@@ -782,8 +755,8 @@ pub(crate) fn select_with_modules(
         vectors,
         transport,
         clock,
-        frame_timers,
-        heading,
+        frame_timers: plan.timers.iter().any(|t| t.frame),
+        heading: selection::heading(plan),
         test_identifiers,
         router,
         route_inspectors: !plan.route_inspectors.is_empty(),

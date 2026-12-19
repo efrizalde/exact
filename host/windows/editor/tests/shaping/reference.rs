@@ -571,15 +571,32 @@ mod local {
         let defer = |text: &[u16]| defer_layout(text.len(), text.iter().copied());
         assert!(!defer(&units[..1023]));
         assert!(defer(&units[..1024]));
-        for letter in ['ߞ', 'ࡌ'] {
-            let mut text = [u16::from(b' '); 1024];
-            text[..255].fill(letter as u16);
-            assert!(!defer(&text));
-            text[255] = letter as u16;
-            assert!(!defer(&text[..255]));
-            assert!(defer(&text[..256]));
-            assert!(defer(&text));
-            assert!(!dense_fallback(text.len(), text.iter().copied()));
+        // The threshold counts UTF-16 units across runs. A supplementary
+        // letter contributes two. The intervening Latin text contributes none.
+        for letter in [
+            'ߞ', 'ࡌ', 'ස', 'བ', 'ᜀ', 'ᠮ', 'ᤁ', 'ᥐ', 'ᨠ', 'ᬓ', 'ⵜ', 'ꠍ', 'ꤰ', 'ꦏ', 'ꪀ', 'ꯀ', '𐕰',
+            '𐺀', '𑀅', '𑊀', '𓀀', '𖄀', '𖹀', '𖼀', '𘬀', '𛰀', '𞊐', '𞤀',
+        ] {
+            let count = 256 / letter.len_utf16();
+            let mut text = letter.to_string().repeat(count - 1);
+            assert!(!defer(&text.encode_utf16().collect::<Vec<_>>()));
+            text.push(letter);
+            assert!(defer(&text.encode_utf16().collect::<Vec<_>>()), "{letter}");
+            let mut mixed = format!(
+                "{} A {}",
+                "ߞ".repeat(127),
+                letter.to_string().repeat(count / 2)
+            );
+            mixed.push_str(&" ".repeat(1024));
+            assert!(!defer(&mixed.encode_utf16().collect::<Vec<_>>()));
+            mixed.push('ࡌ');
+            let mixed = mixed.encode_utf16().collect::<Vec<_>>();
+            assert!(defer(&mixed), "{letter}");
+            assert!(!dense_fallback(mixed.len(), mixed.iter().copied()));
+        }
+        for letter in ['𐐀', '𝒜', '🦊', '𠀀'] {
+            let text = letter.to_string().repeat(256);
+            assert!(!defer(&text.encode_utf16().collect::<Vec<_>>()), "{letter}");
         }
         let mixed: Vec<_> = "ߞ ࡌ ".repeat(128).encode_utf16().collect();
         assert!(defer(&mixed));
@@ -1080,4 +1097,58 @@ fn seeded_wrapped_selection_queries_only_the_rows_near_the_clip() -> Result<()> 
         }
         Ok(())
     }
+}
+
+#[test]
+fn seeded_distant_points_follow_whole_clusters() -> Result<()> {
+    let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+    let prefix = "The quick brown fox jumps over the lazy dog. ".repeat(24_000);
+    for (units, scale) in [(65_536, 1.5), (131_072, 1.25), (1_048_576, 1.5)] {
+        let format = suffix::format(&factory, scale)?;
+        let tail = format!(" {} {} 🦊W 🇬🇧 𞤀𞤁𞤂", "WXza".repeat(6), "e\u{301}w".repeat(6));
+        let text: Vec<_> = (prefix[..units].to_owned() + &tail)
+            .encode_utf16()
+            .collect();
+        let layout = unsafe {
+            format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            factory.CreateTextLayout(&text, &format, 32_000_000., f32::MAX)?
+        };
+        for at in units..text.len() {
+            let (_, _, cell) = suffix::caret(&layout, at, false, 0, 0.)?;
+            if cell.textPosition as usize != at || cell.width <= 0. {
+                continue;
+            }
+            let y = cell.top + cell.height / 2.;
+            for x in [cell.left, cell.left + cell.width] {
+                // A shared edge can belong to a different directional run.
+                let mut native = DWRITE_HIT_TEST_METRICS::default();
+                let (mut trailing, mut inside) = (BOOL::default(), BOOL::default());
+                unsafe { layout.HitTestPoint(x, y, &mut trailing, &mut inside, &mut native)? };
+                let (hit, after, within) = runs::probe(&layout, x, y)?;
+                assert_eq!(within, inside.as_bool());
+                assert_eq!((hit.top, hit.bidiLevel), (native.top, native.bidiLevel));
+                if !within || native.bidiLevel != cell.bidiLevel {
+                    assert_eq!((hit, after), (native, trailing.as_bool()));
+                } else if native.top == cell.top {
+                    assert!(hit.left <= x && x <= hit.left + hit.width, "at {at}, x={x}");
+                }
+            }
+            for fraction in [0.25, 0.75] {
+                let x = (cell.left + cell.width * fraction).round();
+                if x <= cell.left || x >= cell.left + cell.width {
+                    continue;
+                }
+                let (hit, trailing, inside) = runs::probe(&layout, x, y)?;
+                assert!(inside);
+                assert_eq!(
+                    (hit.textPosition, hit.length),
+                    (cell.textPosition, cell.length),
+                    "at {at}, x={x}"
+                );
+                let rtl = cell.bidiLevel % 2 != 0;
+                assert_eq!(trailing, (fraction > 0.5) != rtl, "at {at}, x={x}");
+            }
+        }
+    }
+    Ok(())
 }

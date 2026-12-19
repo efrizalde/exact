@@ -19,10 +19,12 @@ impl Head {
     pub(super) fn read(manifest: Option<&Value>) -> Result<Self, String> {
         let mut head = Self::default();
         let Some(m) = manifest else { return Ok(head) };
-        let Some(rows) = m.pointer("/host/web/head") else {
-            return Ok(head);
+        let rows: &[Value] = match m.pointer("/host/web/head") {
+            None => &[],
+            Some(Value::Array(rows)) => rows,
+            Some(_) => return Err("host.web.head needs an array".into()),
         };
-        for row in rows.as_array().ok_or("host.web.head needs an array")? {
+        for row in rows {
             if let Some(script) = row.get("script") {
                 if script["defer"] != true || script.as_object().is_none_or(|s| s.len() != 2) {
                     return Err("host.web.head script needs src and defer=true".into());

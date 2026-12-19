@@ -152,12 +152,7 @@ final class Snapshot {
   #if APPEARANCE || os(macOS)
     func baseTier(_ n: ExactSceneNode) -> SceneTier {
       n.tier { table in
-        guard let ptr = exact_snapshot_row(raw, table.rawValue, UInt64(n.node)) else {
-          return false
-        }
-        guard table == .paintorder else { return true }
-        let order = ptr.assumingMemoryBound(to: ExactScenePaintOrder.self).pointee
-        return order.rank != 1 || order.isolated != 0
+        table.raisesTier(exact_snapshot_row(raw, table.rawValue, UInt64(n.node)))
       }
     }
   #endif

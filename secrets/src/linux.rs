@@ -59,7 +59,16 @@ enum Provider {
 }
 
 impl LinuxStore {
+    /// Require Secret Service without ever selecting a file backend.
+    pub fn open_service(root: &Path, id: &str) -> Result<Self> {
+        Self::choose(root, id, None)
+    }
+
     pub fn open(root: &Path, id: &str, journal: Arc<Mutex<Vec<String>>>) -> Result<Self> {
+        Self::choose(root, id, Some(journal))
+    }
+
+    fn choose(root: &Path, id: &str, fallback: Option<Arc<Mutex<Vec<String>>>>) -> Result<Self> {
         if id.contains('\0') || !gio::Application::id_is_valid(id) {
             return Err(SecretError::InvalidName(
                 "Invalid desktop application ID".into(),
@@ -78,6 +87,9 @@ impl LinuxStore {
             }
             None => {
                 let present = available()?;
+                if !present && fallback.is_none() {
+                    return Err(unavailable());
+                }
                 marker
                     .write_credential("backend", Some(if present { "service" } else { "file" }))?;
                 present
@@ -89,7 +101,10 @@ impl LinuxStore {
                 locks: KeyringLocks::new(&directory)?,
             }
         } else {
-            Provider::Files(LoggedFileBackend::new(directory.join("files"), journal).oauth_store()?)
+            Provider::Files(
+                LoggedFileBackend::new(directory.join("files"), fallback.ok_or_else(unavailable)?)
+                    .oauth_store()?,
+            )
         }))
     }
 

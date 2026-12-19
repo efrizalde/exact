@@ -15,6 +15,10 @@ mod indexed;
 mod line_clamp;
 #[path = "support/line_height.rs"]
 mod line_height;
+#[path = "support/live_font.rs"]
+mod live_font;
+#[path = "support/width.rs"]
+mod width;
 
 const VIEWPORT: Viewport = Viewport {
     width: 390.,
@@ -161,6 +165,10 @@ fn fractional_percent_meter_beside_conditional_width_loop_works_in_generated_pro
         assert!((width - expected).abs() <= 1. / 64., "{button}: {width}");
     }
 }
+
+#[cfg(exact_native)]
+#[path = "support/text_selection.rs"]
+mod text_selection;
 
 #[test]
 fn route_text_colour_tracks_the_selected_tab() {

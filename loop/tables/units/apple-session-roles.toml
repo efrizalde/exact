@@ -6,6 +6,6 @@ gate = true
 
 package = "exact-apple-session"
 
-paths = ["apps/product-tabs", "apps/web-fixture/routes/app.contract", "engine", "scene", "apple/account-origin/swift/AccountOriginHost.swift", "apple/transport/Carrier.swift", "apple/vectors/Host.swift"]
+paths = ["apps/product-tabs", "apps/web-fixture/routes/app.contract", "engine", "scene", "apple/account-origin/swift/AccountOriginHost.swift", "apple/tool/tests/accessibility/radio.contract", "apple/transport/Carrier.swift", "apple/vectors/Host.swift"]
 
 reason = "The product screen's roles and states reach the Apple consumer and change in place, through the walk and receipt publishers; without the selection no state is read."

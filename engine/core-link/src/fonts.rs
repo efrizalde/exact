@@ -146,7 +146,7 @@ pub fn plan_uses_select(p: &exact_plan::Plan) -> bool {
                 let b = p.binding(id);
                 b.kind == exact_plan::BindingKind::Prop
                     && b.id == type_prop
-                    && exact_core_plan::direct(p.code(b.expr), exact_plan::Opcode::Str)
+                    && exact_core_plan::direct(&p.code_at(b.expr), exact_plan::Opcode::Str)
                         .is_some_and(|s| p.str(exact_plan::StrId(s)) == "select")
             })
     })

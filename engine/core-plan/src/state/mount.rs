@@ -155,6 +155,11 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         let link = links.routes.ok_or("link the declared router")?;
         let launch = launch_rooted.unwrap_or(link.launch);
         let (routes, initial) = launch(p, location)?;
+        #[cfg(not(exact_core_product))]
+        let initial = admitted
+            .reload_router
+            .as_deref()
+            .map_or(initial, |r| routes.value(r));
         // The launch router is installed by the check every later router passes.
         if !link.admits(p, &routes, &initial) {
             return Err("the route link refuses the launch router".into());
@@ -238,13 +243,15 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 links.data.and_then(|d| d.host_facts),
             )?)
         },
-        live_times: used.contains_key("prop.datetime").then(|| {
-            let mut lt = crate::live_time::LiveTimes::default();
-            if let Some(ref facts) = host_facts {
-                lt.context = crate::live_time::TimeContext::from_host_facts(facts);
-            }
-            Box::new(lt)
-        }),
+        live_times: links
+            .selected_columns::<SELECT>()
+            .filter(|_| used.contains_key("prop.datetime") || used.contains_key("prop.start"))
+            .map(|columns| {
+                Box::new(crate::live_time::LiveTimes::new(
+                    columns,
+                    host_facts.as_ref(),
+                ))
+            }),
         kept_seed: if DATA {
             kept_seed
                 .filter(|k| !k.entries.is_empty())
@@ -306,7 +313,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         } else if let Some(value) = restored_setting(p, &state, i) {
             value
         } else {
-            evaluator(&lower(p.code(row.init))?, p, &mut scope)
+            evaluator(&lower(&p.code_at(row.init))?, p, &mut scope)
                 .map_err(|e| format!("slot {i}: {e:?}"))?
         };
         journal.append(&mut scope.journal);
@@ -356,7 +363,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         if row.unsettled {
             return Ok(());
         }
-        let derived = if let Some(slot) = direct(p.code(row.body), Opcode::LoadSlot)
+        let derived = if let Some(slot) = direct(&p.code_at(row.body), Opcode::LoadSlot)
             .map(SlotsId)
             .or_else(|| {
                 if SELECT & crate::PAGINATED != 0 {
@@ -365,7 +372,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                     None
                 }
             }) {
-            lower(p.code(row.body))?;
+            lower(&p.code_at(row.body))?;
             let cell = core
                 .derive(Expr::Read(
                     state.graph.slots[slot.0 as usize]
@@ -386,14 +393,14 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             }
         } else {
             let name = p.str(row.name);
-            let mut body = lower(p.code(row.body))?;
+            let mut body = lower(&p.code_at(row.body))?;
             let mut image = Image::<DATA>::new(state, &changes);
             image.questions = Some(questions);
             if state.order_members {
                 image.deriving = index as u32;
             }
             let patched = const { DATA && SELECT & crate::PAGINATED != 0 }
-                && append::lengths(p, p.code(row.body), &mut body, image.deriving);
+                && append::lengths(p, &p.code_at(row.body), &mut body, image.deriving);
             let value =
                 evaluator(&body, p, &mut image).map_err(|e| format!("derive {name}: {e:?}"))?;
             if !value.conforms(p, row.ty) {
@@ -486,7 +493,8 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 continue;
             }
             let row = &p.derives[index];
-            let mut reader = exact_plan::bytes::Reader::new(p.code(row.body));
+            let bytes = p.code_at(row.body);
+            let mut reader = exact_plan::bytes::Reader::new(&bytes);
             let mut depends_post_guard = false;
             while !reader.is_empty() {
                 let Ok((op, args)) = exact_core_eval::instruction(&mut reader) else {
@@ -552,7 +560,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         let value = if let Some(value) = restored_setting(p, &state, i) {
             value
         } else {
-            evaluator(&lower(p.code(row.init))?, p, &mut scope)
+            evaluator(&lower(&p.code_at(row.init))?, p, &mut scope)
                 .map_err(|e| format!("slot {i}: {e:?}"))?
         };
         journal.append(&mut scope.journal);
@@ -565,16 +573,15 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         timers::init::<DATA>(p, lower, &mut state, &questions)?;
     }
     let mut links = links;
+    let headers = crate::baked::sheet_headers::<SELECT>(session.styles.as_deref());
     let publish_row = crate::field::repeated::<SELECT>(
         p,
         links.selected_columns::<SELECT>(),
-        session.styles.as_ref().and_then(|s| s.paint()),
+        session.styles.as_deref(),
         links.regions.and_then(|r| r.descriptions),
     );
     let mut region = if let Some((parent, cut)) = marker {
-        let link = links
-            .selected_regions::<SELECT>(p)
-            .ok_or("link the declared region")?;
+        let link = links.regions.ok_or("link the declared region")?;
         let columns = links.selected_columns::<SELECT>();
         let template = if links.selects_list_shape::<SELECT>(p) {
             Some(crate::regions::shape::<true, SELECT> as crate::regions::RegionTemplate)
@@ -584,13 +591,12 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             None
         };
         let program = (link.lower)(p, lower, links.styles, columns, template)?;
-        let (link, program) =
+        let (mut link, program) =
             if SELECT & crate::LISTS != 0 && links.property_mask & crate::LISTS != 0 {
-                crate::lists::cells::select(p, links.style_column.unwrap(), link, program)
+                crate::lists::cells::select(p, &links, link, program)
             } else {
                 (link, program)
             };
-        let mut link = link;
         let window_link = if const { SELECT & crate::WINDOWS != 0 } {
             crate::tabs::window_link(crate::lists::cells::authored(program.as_ref()))
         } else {
@@ -598,7 +604,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         };
         let contextual = crate::theme::contextual(links);
         let windowed = windowed_parent::<SELECT>(p, parent)
-            && !(contextual && crate::lists::fallback_eager(p, parent));
+            && !(contextual && crate::lists::fallback_eager(p, parent, &links));
         let direct = windowed && window_link.is_none();
         if direct {
             link = list::select(p, parent, link);
@@ -611,7 +617,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             .and_then(|k| (k.rows)(program.as_ref()))
             .filter(|_| !windowed || direct);
         let regions = if const { SELECT & crate::WINDOWS != 0 } && !direct {
-            crate::lists::window_regions(p, contextual)
+            crate::lists::window_regions(p, &links)
                 .map(|(i, _)| i)
                 .collect()
         } else {
@@ -709,10 +715,10 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             if paint && crate::literal_value(p, &b).is_some() {
                 continue;
             }
-            let mut body = lower(p.code(b.expr))?;
+            let mut body = lower(&p.code_at(b.expr))?;
             let mut image = Image::<DATA>::new(&state, &changes);
             let patched = const { DATA && SELECT & crate::PAGINATED != 0 }
-                && append::lengths(p, p.code(b.expr), &mut body, image.deriving);
+                && append::lengths(p, &p.code_at(b.expr), &mut body, image.deriving);
             image.questions = Some(&questions);
             let value = match evaluator(&body, p, &mut image) {
                 Err(e) if e.refused() && field.unsets_on_refusal() => None,
@@ -722,9 +728,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             journal.append(&mut image.journal);
             let forms = if SELECT & crate::BOUND_STYLE != 0
                 && (paint || matches!(field, Field::Style(..)))
-                && crate::code::Scan::default()
-                    .literal(p.code(b.expr))
-                    .is_err()
+                && crate::code::Scan::scalar(&p.code_at(b.expr)).is_none()
             {
                 Some(
                     links
@@ -761,6 +765,9 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 .then(|| crate::sites::literal_prop(p, &node, crate::vocab::PropId::Type))
                 .flatten();
             mounted.mount(p, site, id, control)?;
+            if let Some(style) = headers.and_then(|lookup| lookup(id.0)) {
+                turn.set_layout_style(site, style)?;
+            }
             for (field, value, patched_body, reads, forms, binding) in bindings.drain(..) {
                 let target = if let Some(forms) = forms {
                     let view = index as u32 + 1;
@@ -876,7 +883,13 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 (links, k)
             });
             state.region = Some(MountedRegion {
-                links: region_links,
+                render: region_links.render,
+                tree: region_links.tree,
+                descriptions: region_links.descriptions,
+                kept_links: region_links.kept,
+                #[cfg(not(exact_core_product))]
+                hostless_lists: region_links.hostless_lists,
+                uikit: crate::AdmissionHost::CURRENT.uikit_viewport(links.style_column),
                 live,
                 program,
                 position: RegionPosition { parent, cut },

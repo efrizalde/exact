@@ -18,7 +18,7 @@ use crate::abandoned::{Abandoned, AbandonedStore};
 use between::{Between, SourceEdit};
 use exact_engine_api::{
     Answered, Arrival, CallFailure, CapabilityInfo, Cause, Deadlines, Engine, Event, Question,
-    Reply, Ticket, Turn, Verdict, Viewport, Work,
+    Reply, Ticket, Turn, Verdict, Work,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -66,10 +66,9 @@ struct Books<C> {
 }
 impl<C: Clone> Books<C> {
     fn new() -> Self {
-        let (held, outstanding) = (BTreeMap::new(), BTreeSet::new());
         Self {
-            held,
-            outstanding,
+            held: BTreeMap::new(),
+            outstanding: BTreeSet::new(),
             retired: BTreeSet::new(),
         }
     }
@@ -88,29 +87,20 @@ impl<C: Clone> Books<C> {
             info
         };
         let mut released = vec![];
-        for w in engine.take_work() {
-            let Work {
-                capability,
-                target,
-                method,
-                url,
-                headers,
-                body,
-                forced,
-                cacheable,
-            } = w;
-            let info = info(&capability);
+        for work in engine.take_work() {
+            let info = info(&work.capability);
             let seen = Work {
                 capability: info.clone(),
-                target,
-                method,
-                url,
-                headers,
-                body,
-                forced,
-                cacheable,
+                target: work.target,
+                method: work.method,
+                url: work.url,
+                headers: work.headers,
+                body: work.body,
+                forced: work.forced,
+                cacheable: work.cacheable,
             };
-            self.held.insert(info.ticket, (capability, seen.clone()));
+            self.held
+                .insert(info.ticket, (work.capability, seen.clone()));
             self.outstanding.insert(info.ticket);
             released.push(seen);
         }
@@ -252,6 +242,8 @@ pub(crate) struct State<E: Engine> {
     /// Released and cancelled since an engine client's last take.
     work: Vec<Seen>,
     test_work: Option<Vec<Seen>>,
+    /// Some until the first data wait in a test that opens with `before data`.
+    deferred: Option<Vec<(CapabilityInfo, Reply)>>,
     pending_failures: Option<Result<Vec<api::TestFailure>, String>>,
     cancelled: Vec<Ticket>,
     /// The session's name, which qualifies its tickets for `why`.
@@ -317,6 +309,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             authorization_counts: std::cell::Cell::new([0; 4]),
             work,
             test_work: None,
+            deferred: None,
             pending_failures: None,
             cancelled,
             name,
@@ -369,7 +362,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     }
 
     pub fn handle(&mut self, op: Op) -> Result<Answer, Refused> {
-        use Op::{Acknowledge, Refuse, Resize, TakeRevision};
+        use Op::{Acknowledge, Refuse, TakeRevision};
         if let Op::Studio { op, bounds } = op {
             return self.studio(op, bounds);
         }
@@ -477,8 +470,9 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             }
             Op::State(read) => Answer::State(self.read_state(&read)),
             Op::TestValue(path) => return Ok(Answer::TestValue(self.read_test_value(&path))),
+            Op::TestPreference { .. } | Op::TestViewport(..) => return Ok(self.configure_test(op)),
             Op::TestDeadline => {
-                let engine = self.require_test().and_then(|()| self.engine.read_engine());
+                let engine = self.require_test().map(|()| self.engine.read_engine());
                 return Ok(Answer::TestDeadline(engine.map(Deadlines::deadline)));
             }
             Op::TestClock(step) => Answer::TestClock(
@@ -493,8 +487,12 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             }
             Op::TestFailures => return Ok(Answer::TestFailures(self.test_failures())),
             Op::Screen => Answer::Screen(self.engine.screen()),
+            Op::ImageNodes => {
+                return Ok(Answer::ImageNodes(self.engine.read_engine().image_nodes()))
+            }
             Op::Layout(measures) => Answer::Layout(self.layout(&measures)),
             Op::Named(name) => Answer::Named(self.engine.named(&name)),
+            Op::TestName(target) => return Ok(Answer::TestName(self.test_name(&target))),
             Op::TestFocus(target) => return Ok(Answer::TestFocus(self.test_focus(&target))),
             Op::DragOffer(target) => return Ok(Answer::DragOffer(self.drag_formats(&target))),
             Op::Show(target) => return Ok(Answer::Shown(self.show(target))),
@@ -510,15 +508,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 Ok(secure) => Answer::Typed(secure),
                 Err(verdict) => Answer::Verdict(verdict),
             },
-            Op::Resize(viewport) => {
-                let (verdict, arrival) = self.engine.resize_recorded(viewport, None);
-                self.absorb(None);
-                if verdict == Verdict::Accepted {
-                    let record = Between::Resize(Resize(viewport), arrival);
-                    self.between.push((self.journal.len(), record));
-                }
-                return Ok(Answer::Verdict(verdict));
-            }
+            Op::Resize(_) => return Ok(self.resize(op)),
             Op::Refuse(shown) => Answer::Verdict(self.engine.refuse(shown)),
             Op::Acknowledge(shown) => Answer::Verdict(self.engine.acknowledge(shown)),
             Op::Run => Answer::Verdict(self.engine.run()),
@@ -572,7 +562,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             | Op::StartOpen { .. }
             | Op::WaitHandle { .. }
             | Op::Handles
-            | Op::StartVerify { .. }
+            | Op::StartVerify(_)
             | Op::Close
             | Op::Host { .. }
             | Op::ReopenHost { .. }
@@ -826,9 +816,9 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             })
             .collect()
     }
-    /// Whether a call is released and not answered or cancelled.
-    pub fn calling(&self) -> bool {
-        self.books.outstanding.iter().any(|t| self.books.is_call(t))
+    /// Only a test inspecting the initial screen may read through outstanding calls.
+    pub fn waiting_for_calls(&self) -> bool {
+        self.deferred.is_none() && self.books.outstanding.iter().any(|t| self.books.is_call(t))
     }
     /// Deliver only to the verified release the carrier was asked for.
     pub fn called(&mut self, epoch: u64, ticket: Ticket, reply: Reply) -> bool {
@@ -850,6 +840,10 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 // rewind of that release. A retired answer has no delivery journal entry.
                 self.saved_calls.entry(ticket).or_insert(reply);
             }
+            return false;
+        }
+        if let Some(pending) = &mut self.deferred {
+            pending.push((seen.capability.clone(), reply));
             return false;
         }
         self.land(ticket, capability.clone(), reply);
@@ -1238,11 +1232,19 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                             ));
                         }
                     }
-                    Op::Resize(v) => {
+                    Op::TestPreference { name, value } => {
+                        let verdict = engine.test_preference(name, value);
+                        if !matches!(verdict, Verdict::Accepted | Verdict::Idle) {
+                            return Err(format!(
+                                "preference {name} before turn {i} replays as {verdict:?}"
+                            ));
+                        }
+                    }
+                    Op::Resize(_) | Op::TestViewport(..) => {
                         let Between::Resize(_, arrival) = record else {
                             unreachable!("a viewport record")
                         };
-                        let (verdict, _) = engine.resize_recorded(*v, *arrival);
+                        let (verdict, _) = between::resize(&mut engine, op, *arrival);
                         if verdict != Verdict::Accepted {
                             return Err(format!("resize before turn {i} replays as {verdict:?}"));
                         }
@@ -1289,7 +1291,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                     }
                     // An edit candidate already includes the accepted source and design.
                     Op::Sync(_) | Op::SetStyle { .. } | Op::Studio { .. } => {}
-                    _ => unreachable!("only presentation operations and edits are recorded"),
+                    _ => unreachable!("only host operations and edits are recorded"),
                 }
                 books.take(&mut engine, None);
             }
@@ -1364,6 +1366,10 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     /// Whether a wait's condition holds: what satisfied it, or the last value seen.
     pub fn holds(&mut self, until: &Until) -> Result<String, String> {
         let seen = match until {
+            Until::TestData if self.waiting_for_calls() => {
+                return Err("app calls outstanding".into())
+            }
+            Until::TestData => return Ok("app calls settled".into()),
             Until::TestState { path, expected } => return self.test_state_holds(path, expected),
             Until::State { read, .. } => {
                 return crate::condition::evaluate(until, self.read_state(read));
@@ -1468,21 +1474,8 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         if property == "row_gap" {
             // A length is read from the scene laid out at the viewport the engine stands at,
             // which nothing else lays out until a client takes a revision.
-            let valid = |v: &Viewport| {
-                [v.width, v.height, v.font]
-                    .iter()
-                    .all(|n| n.is_finite() && *n > 0.)
-            };
-            let resized = self
-                .between
-                .iter()
-                .rev()
-                .find_map(|(_, record)| match record.call() {
-                    Some(Op::Resize(v)) if valid(v) => Some(*v),
-                    _ => None,
-                });
-            self.engine
-                .resize(resized.unwrap_or(exact_engine_api::DEFAULT_VIEWPORT));
+            let viewport = self.engine.read_engine().viewport_sample().viewport();
+            self.engine.resize(viewport);
         }
         let refused = |e: String| Refused::new(Code::Malformed, format!("the scene: {e}"));
         let scene = self.engine.resolved().map_err(refused)?;

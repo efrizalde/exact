@@ -1,11 +1,11 @@
 //! LLP 1054.000.000: a mutation's declared `refreshes`, and a re-ask that
 //! keeps the identical request already in flight. A send asks nothing; its
-//! write shows through the source's overlay (`overlay.rs`).
+//! write shows through the source's overlay.
 
+use crate::exact_runner::Kernel;
 use crate::exact_runner::{
     Answer, DataError, DataSource, Outcome, Overlaid, Request, Response, Runner, Value, Write,
 };
-use crate::exact_runner::Kernel;
 use exact_kernel_style::PropId;
 
 const SRC: &str = r#"
@@ -154,7 +154,11 @@ fn ok() -> Outcome {
 }
 
 fn boot() -> Runner<Chat> {
-    let baked = contract::bake(contract::compile(SRC).unwrap(), Chat::default()).unwrap();
+    boot_chat(SRC)
+}
+
+fn boot_chat(src: &str) -> Runner<Chat> {
+    let baked = contract::bake(contract::compile(src).unwrap(), Chat::default()).unwrap();
     let data = Chat {
         live: true,
         ..Chat::default()
@@ -365,4 +369,80 @@ component App:
         r.timer_due_ms().is_some(),
         "the gate turned true in this commit"
     );
+}
+
+#[test]
+fn cancelling_a_kept_load_discards_its_late_reply_before_parsing() {
+    let mut r = boot();
+    r.act("next", vec![]).unwrap();
+    let [first] = r.take_requests().try_into().unwrap();
+    assert!(!first.forced);
+    for _ in 0..2 {
+        r.act("next", vec![]).unwrap();
+        assert!(r.take_requests().is_empty());
+        assert!(r.holds(first.ticket));
+    }
+    r.act("relogin", vec![]).unwrap();
+    let [changed] = r.take_requests().try_into().unwrap();
+    assert!(!changed.forced);
+    assert!(!r.holds(first.ticket));
+    assert_eq!(r.fulfill(first.ticket, ok()).unwrap(), None);
+    assert!(r.data().feed_parsed_with.is_empty());
+    assert_eq!(r.fulfill(changed.ticket, ok()).unwrap(), Some(()));
+    assert_eq!(
+        r.data().feed_parsed_with,
+        vec![vec![Value::Number(3.0), Value::str("b")]]
+    );
+}
+
+#[test]
+fn replacing_a_send_removes_only_its_write_from_the_resource() {
+    let mut r = boot();
+    let mut send = |message| {
+        r.act("say", vec![Value::str(message)]).unwrap();
+        let [request] = r.take_requests().try_into().unwrap();
+        request.ticket
+    };
+    let cancelled = send("old");
+    let active = send("new");
+    assert_eq!(r.fulfill(cancelled, ok()).unwrap(), None);
+    assert_eq!(r.data().chat_asks, 0);
+    assert_eq!(
+        r.resource("chats"),
+        Some(&msgs(std::iter::once("new".into())))
+    );
+    assert_eq!(text(&r, "chats"), "1");
+    r.fulfill(active, ok()).unwrap();
+    assert_eq!(r.data().sent, ["new"]);
+    assert_eq!(r.data().chat_asks, 1);
+    assert_eq!(text(&r, "chats"), "1");
+}
+
+#[test]
+fn a_parallel_reply_never_exposes_the_answer_without_the_other_write() {
+    let src = SRC
+        .replace("Msg refreshes chats", "Msg parallel refreshes chats")
+        .replace(
+            "feed(page, token)",
+            "feed(page, token) when chats.length == 1",
+        );
+    let mut r = boot_chat(&src);
+
+    r.act("say", vec![Value::str("first")]).unwrap();
+    let [first, feed] = r.take_requests().try_into().unwrap();
+    assert_eq!(feed.target, "feed");
+    r.act("say", vec![Value::str("second")]).unwrap();
+    let [second] = r.take_requests().try_into().unwrap();
+    assert!(!r.holds(feed.ticket));
+    assert_eq!(text(&r, "chats"), "2");
+
+    // The server has one message. Showing it alone would reopen the feed gate.
+    r.fulfill(second.ticket, ok()).unwrap();
+    assert_eq!(r.data().sent, ["second"]);
+    assert!(r.take_requests().is_empty(), "the gate must stay closed");
+    assert_eq!(text(&r, "chats"), "2");
+    r.fulfill(first.ticket, ok()).unwrap();
+    assert_eq!(r.data().sent, ["second", "first"]);
+    assert_eq!(r.data().chat_asks, 2);
+    assert_eq!(text(&r, "chats"), "2");
 }

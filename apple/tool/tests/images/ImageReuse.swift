@@ -310,6 +310,9 @@ final class ReuseScene: UIResponder, UIWindowSceneDelegate {
   }
 
   func checkAppImages() async throws {
+    for source in ["data:image/svg+xml,%3Csvg/%3E", " DATA:IMAGE/SVG+XML;base64,PHN2Zy8+"] {
+      try await refused(source, domain: NSURLErrorDomain, code: NSURLErrorUnsupportedURL)
+    }
     let manager = FileManager.default
     let support = try manager.url(
       for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)

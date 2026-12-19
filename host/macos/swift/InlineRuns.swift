@@ -11,7 +11,7 @@ struct MacInlineRuns: Hashable {
     let font: NSFont
     let spacing: Float
     let decoration: UInt32
-    let light, dark: UInt32?
+    let light, dark, link: UInt32?
   }
 
   private var runs: [Run] = []
@@ -32,10 +32,10 @@ struct MacInlineRuns: Hashable {
     var separator: Int?
     var afterCR = false
     var atStart = true
-    var stack = children.reversed().map { ($0, false) }
+    var stack: [(UInt32, UInt32?)] = children.reversed().map { ($0, nil) }
     while let (child, parentLink) = stack.popLast() {
       guard let node = snapshot.node(child), node.kind == SceneKind.text.rawValue else { continue }
-      let link = parentLink || snapshot.role(child) == .link
+      let link = snapshot.role(child) == .link ? child : parentLink
       let nested = standalone ? [] : snapshot.children(child)
       if !nested.isEmpty {
         for key in nested.reversed() { stack.append((key, link)) }
@@ -65,8 +65,8 @@ struct MacInlineRuns: Hashable {
           runs.append(
             Run(
               font: font, spacing: spacing, decoration: span?.decoration ?? style?.decoration ?? 0,
-              light: ink?.light ?? (link ? 0x0066_CCFF : nil),
-              dark: ink?.dark ?? (link ? 0x409C_FFFF : nil)))
+              light: ink?.light ?? (link == nil ? nil : 0x0066_CCFF),
+              dark: ink?.dark ?? (link == nil ? nil : 0x409C_FFFF), link: link))
         }
         remaining -= scalar.utf16.count
         let byte = scalar.value
@@ -106,14 +106,14 @@ struct MacInlineRuns: Hashable {
       attrs[.paragraphStyle] = style
       attrs[.font] = run.font
       if run.spacing != 0 { attrs[.kern] = CGFloat(run.spacing) }
-      if let ink = dark ? run.dark : run.light {
-        attrs[.foregroundColor] = packedNSColor(ink)
-      } else {
-        attrs[.foregroundColor] = fallback
-      }
+      attrs[.foregroundColor] = (dark ? run.dark : run.light).map(packedNSColor) ?? fallback
+      if macosHasHrefs, let link = run.link { attrs[Self.linkKey] = link }
       result.setAttributes(attrs, range: NSRange(location: start, length: run.length))
       start += run.length
     }
     return result
   }
+
+  var hasLinks: Bool { runs.contains { $0.link != nil } }
+  static let linkKey = NSAttributedString.Key("MacInlineLink")
 }

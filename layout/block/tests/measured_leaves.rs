@@ -130,6 +130,48 @@ fn opposing_insets_stretch_only_a_non_replaced_leaf_by_default() {
 }
 
 #[test]
+fn a_positioned_table_fits_its_cell_except_on_an_explicitly_stretched_axis() {
+    let stretch = GridAlignment::Standard(AlignSelf::Stretch);
+    let normal = GridAlignment::Standard(AlignSelf::Normal);
+    for display in [Display::Block, Display::Flex, Display::Grid] {
+        for (justify_self, align_self, expected) in [
+            (normal, normal, [10, 20]),
+            (stretch, normal, [30, 20]),
+            (normal, stretch, [10, 30]),
+            (stretch, stretch, [30, 30]),
+        ] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(
+                None,
+                BoxStyle {
+                    display,
+                    position: Position::Relative,
+                    ..sized(40., 40.)
+                },
+            );
+            let mut table = BoxStyle {
+                display: Display::Table,
+                position: Position::Absolute,
+                inset: [LengthValue::Px(5.); 4],
+                ..Default::default()
+            };
+            table.grid.columns.push(GridTrackSize::Auto);
+            table.grid_item.justify_self = justify_self;
+            table.grid_item.align_self = align_self;
+            let table = tree.insert(Some(root), table);
+            let cell = tree.insert(Some(table), block());
+            let metrics = LeafMetrics::fixed([px(10), px(20)]);
+            tree.set_measured_leaf(cell, tree.epoch(cell), Some(Rc::new(metrics)))
+                .unwrap();
+            let (job, id) = layout(tree, root, 40);
+            let (at, size) = child_of(&job, id, table);
+            assert_eq!([at.x, at.y], [px(5); 2]);
+            assert_eq!([size.width, size.height], expected.map(px), "{display:?}");
+        }
+    }
+}
+
+#[test]
 fn explicit_stretch_precedes_a_positioned_leafs_natural_ratio() {
     let stretch = GridAlignment::Standard(AlignSelf::Stretch);
     let normal = GridAlignment::Standard(AlignSelf::Normal);

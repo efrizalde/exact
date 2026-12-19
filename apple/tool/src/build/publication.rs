@@ -2,6 +2,20 @@
 use super::*;
 use exact_session_host::{BuildInput, BuildRecord};
 
+pub(super) fn check_extensions(manifest: &serde_json::Value) -> Result<()> {
+    let (key, kind) = if manifest.pointer("/widgets/0").is_some() {
+        ("widgets", "WidgetKit")
+    } else if manifest.get("share_target").is_some() {
+        ("share_target", "share")
+    } else {
+        return Ok(());
+    };
+    Err(Failure::check(format!(
+        "The iOS builder cannot package a {kind} extension (.appex). \
+         Remove `{key}` from app.json to build the app alone."
+    )))
+}
+
 /// Apply the opt-in before linking because the Simulator reads its Keychain
 /// group from the executable even when the bundle has an ad hoc signature.
 pub(super) fn manifest_id(
@@ -75,15 +89,7 @@ pub fn build_app_with_launch_audit(
     source: &Path,
     audit: &Path,
 ) -> Result<Product> {
-    app_product_at(
-        options,
-        (app, source),
-        true,
-        false,
-        None,
-        BuildAction::LinkWithLaunchAudit(audit),
-        None,
-    )
+    options.link_standalone(app, source, BuildAction::LinkWithLaunchAudit(audit))
 }
 
 #[derive(Serialize)]

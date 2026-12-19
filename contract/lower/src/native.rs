@@ -300,10 +300,11 @@ impl Lowerer<'_> {
         let declared = crate::native_typed::declared(&self.cx, tag);
         let is_package_view = declared.is_some();
         let view = declared.unwrap_or_default();
+        let local = view.extension.starts_with("local/");
         let mut keyed: std::collections::BTreeMap<&str, &Attr> = Default::default();
         for a in leftovers {
             match view.events.get(&a.name) {
-                Some(args) => self.view_event(tag, args, a, handlers)?,
+                Some(args) => handlers.push(self.view_event(tag, args, local, a, scope, locals)?),
                 None if is_package_view
                     && a.name != "@exact:id"
                     && !view.props.contains_key(&a.name) =>

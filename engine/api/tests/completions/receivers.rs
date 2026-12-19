@@ -121,7 +121,7 @@ fn methods(source: &str, namespace: &str) -> BTreeSet<String> {
     found
 }
 
-fn scene_kinds(key: &str, ty: &str) -> BTreeSet<String> {
+fn scene_kinds(key: &str, ty: &str, native: bool) -> BTreeSet<String> {
     let table: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(root().join("scene/tables/scene.json")).unwrap(),
     )
@@ -130,10 +130,11 @@ fn scene_kinds(key: &str, ty: &str) -> BTreeSet<String> {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|v| v["feature"].is_null())
+        .filter(|v| v["feature"].is_null() || (native && v["feature"] == "native"))
         .map(|v| {
             let name: String = v
                 .as_str()
+                .or_else(|| v["name"].as_str())
                 .or_else(|| v[0].as_str())
                 .unwrap()
                 .split('-')
@@ -160,17 +161,17 @@ pub fn current() -> BTreeSet<String> {
     let observations = enum_names::names::<exact_scene::Observed>("exact_scene::Observed");
     assert_eq!(
         observations,
-        scene_kinds("observations", "Observed"),
-        "the compiled scene accepts every declared core observation"
+        scene_kinds("observations", "Observed", cfg!(exact_native)),
+        "the compiled scene accepts every selected observation"
     );
     found.extend(observations);
     #[cfg(exact_native)]
     {
         let kinds = enum_names::names::<exact_scene::NativeEvent>("exact_scene::NativeEvent");
-        let core = scene_kinds("native_events", "NativeEvent");
+        let core = scene_kinds("native_events", "NativeEvent", true);
         let mut selected = core.clone();
         if cfg!(exact_canvas_field_events) {
-            selected.extend(scene_kinds("native_field_events", "NativeEvent"));
+            selected.extend(scene_kinds("native_field_events", "NativeEvent", true));
         }
         assert_eq!(
             kinds, selected,
@@ -238,10 +239,12 @@ pub fn configured(
         let result = crate::borrowing::probe(&probe, &format!("census-{name}-{seed}"), cfgs, true);
         assert!(result.status.success(), "{name}: {}", String::from_utf8_lossy(&result.stderr));
         let mut found = current();
-        found.retain(|p| !p.starts_with("exact_engine_api::Event::") && !p.starts_with("exact_engine_api::Reply::") && !p.starts_with("exact_scene::NativeEvent::") && !p.starts_with("exact_engine_api::Draws::"));
+        found.retain(|p| !p.starts_with("exact_engine_api::Event::") && !p.starts_with("exact_engine_api::Reply::") && !p.starts_with("exact_scene::") && !p.starts_with("exact_engine_api::Draws::"));
         found.extend(String::from_utf8(result.stdout).unwrap().lines().map(String::from));
-        if found.contains("exact_engine_api::Event::Native") {
-            found.extend(scene_kinds("native_events", "NativeEvent"));
+        let native = found.contains("exact_engine_api::Event::Native");
+        found.extend(scene_kinds("observations", "Observed", native));
+        if native {
+            found.extend(scene_kinds("native_events", "NativeEvent", native));
         }
         if cfgs.iter().any(|cfg| cfg == "exact_canvas_draw") {
             found.extend(drawing_methods());

@@ -183,14 +183,22 @@ impl StylePropId {
             );
         self.font_relative_length() && n.is_finite() && (n >= 0. || signed)
     }
+    pub fn accepts_math_input(self) -> bool {
+        matches!(
+            self,
+            Self::WIDTH
+                | Self::HEIGHT
+                | Self::TOP
+                | Self::RIGHT
+                | Self::BOTTOM
+                | Self::LEFT
+                | Self::FONT_SIZE
+        )
+    }
     fn accepts(self, v: StyleValue) -> bool {
         use StyleValue::*;
         if let MathPx(id, bits) = v {
-            return matches!(
-                self,
-                Self::WIDTH | Self::HEIGHT | Self::TOP | Self::RIGHT | Self::BOTTOM | Self::LEFT
-            ) && id != 0
-                && f64::from_le_bytes(bits).is_finite();
+            return self.accepts_math_input() && id != 0 && f64::from_le_bytes(bits).is_finite();
         }
         if let LengthRamp(id) = v {
             return self.font_relative_length() && named::valid_length(id);
@@ -451,7 +459,7 @@ pub enum StyleValue {
     AutoRatio([u32; 2]),
     /// A host-interned CSS math or environment expression (`min()`, `max()`, `clamp()`, `env()`).
     Math(u32),
-    /// A linked size or position calculation with one finite px input (little-endian f64).
+    /// A linked calculation with one finite px input (little-endian f64).
     MathPx(u16, [u8; 8]),
     /// Root-font-relative length (`rem`), stored as `f32` bits.
     Rem(u32),
@@ -461,6 +469,14 @@ pub enum StyleValue {
     GridPlacement([u32; 2]),
 }
 impl StyleValue {
+    pub fn math_input(self) -> Option<(u32, f64)> {
+        match self {
+            Self::Math(id) => Some((id, 0.)),
+            Self::MathPx(id, bits) => Some((u32::from(id), f64::from_le_bytes(bits))),
+            _ => None,
+        }
+    }
+
     pub fn length(self, basis: i32) -> Result<Option<i32>, CoreFault> {
         match self {
             Self::Auto => Ok(None),

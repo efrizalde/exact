@@ -16,20 +16,33 @@ fn a_select_alone_needs_intrinsic_sizing_without_a_javascript_carrier() {
 }
 
 #[test]
+fn a_switch_alone_selects_native_measurement() {
+    let plan = contract::compile(
+        "component App:\n  view:\n    input type=\"checkbox\" switch aria-label=\"On\"\n",
+    )
+    .unwrap();
+    let archive = SessionArchive::for_plan(&plan, false).unwrap();
+    let (_, _, args) = archive.recipe("aarch64-apple-ios", "rust-native", "inputs");
+    assert!(args.iter().any(|arg| arg.contains("exact_switch_control")));
+}
+
+#[test]
 fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
     for simulator in [false, true] {
         for args in crate::build::archive_recipes(simulator) {
             assert!(!args.iter().any(|arg| arg.contains("exact_key_routes")));
             assert!(!args.iter().any(|arg| arg.contains("exact_select_control")));
+            assert!(!args.iter().any(|arg| arg.contains("exact_switch_control")));
             assert!(!args.iter().any(|arg| arg.contains("exact_wall_clock")));
         }
     }
     let mut directories = std::collections::BTreeSet::new();
-    for mask in 1..32 {
+    for mask in 1..64 {
         let selected = SessionArchive {
             gestures: mask & 1 != 0,
             ibex_carrier: mask & 2 != 0,
             select_control: mask & 4 != 0,
+            switch_control: mask & 32 != 0,
             key_routes: mask & 16 != 0,
             wall_clock: mask & 8 != 0,
         };
@@ -60,6 +73,10 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
         ] {
             assert!(flags.contains(flag), "{flags}");
         }
+        assert_eq!(
+            flags.contains("exact_switch_control"),
+            selected.switch_control
+        );
         assert_eq!(flags.contains("exact_key_routes"), selected.key_routes);
         assert_eq!(flags.contains("exact_wall_clock"), selected.wall_clock);
         assert_eq!(
@@ -114,7 +131,7 @@ fn ibex_features_reach_the_session_through_each_package() {
 }
 
 #[test]
-fn resident_select_sizing_tracks_the_uikit_host() {
+fn resident_control_sizing_tracks_the_uikit_host() {
     use crate::build::prebuilt::{Recipe, ResidentKind};
     for kind in [
         ResidentKind::Core,
@@ -130,6 +147,7 @@ fn resident_select_sizing_tracks_the_uikit_host() {
                 flags.contains("'exact_canvas_measure'"),
                 measure && kind.draws()
             );
+            assert_eq!(flags.contains("'exact_switch_control'"), !kind.draws());
             assert_eq!(
                 flags.contains("'exact_select_control'"),
                 !kind.draws(),

@@ -66,7 +66,7 @@ pub use hybrid_verify::{
 };
 pub use native_views::stage_android_native_views;
 pub use world_table::{
-    generate_world_table, parse_app_worlds, world_stem, GeneratedWorldTable, WorldSpec,
+    generate_world_table, parse_app_worlds, world_stem, Baker, GeneratedWorldTable, WorldSpec,
 };
 
 fn workspace() -> Result<std::path::PathBuf> {

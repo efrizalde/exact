@@ -11,6 +11,18 @@ fn seeded_dense_paragraph_keeps_an_edit_while_shaping() -> Result<()> {
     focus(hwnd)?;
     cross_worker_threshold(hwnd)?;
     dense_typing(hwnd, &"ߞߊ߲ ".repeat(128), 96)?;
+    for (phrase, count, dpi) in [
+        ("සිංහල ", 128, 96),
+        ("བོད་ཡིག་ ", 170, 120),
+        ("ᠮᠣᠩᠭᠣᠯ ", 256, 144),
+        ("ᨠᨡᨢᨣ ", 64, 192),
+        ("𑀅𑀆𑀇𑀈 ", 32, 96),
+        ("𖄀𖄁𖄂𖄃 ", 32, 144),
+        ("𖼀𖼁𖼂𖼃 ", 32, 192),
+        ("𞤀𞤁𞤂𞤃 ", 200, 192),
+    ] {
+        dense_typing(hwnd, &phrase.repeat(count), dpi)?;
+    }
     dense_typing(hwnd, &"City ࡌࡀࡍࡃࡀ ".repeat(370), 192)?;
     typing(hwnd, &"Αθήνα תל אביב ".repeat(1800), 96, true)?;
     typing(hwnd, &"Київ بيروت ".repeat(1800), 192, true)?;

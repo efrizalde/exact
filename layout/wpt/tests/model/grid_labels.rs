@@ -8,6 +8,41 @@ fn fixed(tracks: &[GridTrackSize]) -> bool {
             .all(|t| matches!(t, GridTrackSize::Length(LengthValue::Px(_))))
 }
 
+// With no items or variable tracks the min-content and max-content sizes
+// coincide. Moving the static position cannot change the fit between them.
+pub(super) fn fixed_empty_grid(doc: &Document<'_>, i: usize, computed: &parity::Computed) -> bool {
+    let s = &computed.style;
+    s.display == Display::Grid
+        && !s.hypothetical_inline
+        && s.leaf_sizing == LeafSizing::Intrinsic
+        && s.aspect_ratio.is_none()
+        && s.overflow == [Overflow::Visible; 2]
+        && s.inset == [LengthValue::Auto; 4]
+        && s.size == [LengthValue::Auto; 2]
+        && s.min_size == [LengthValue::Auto; 2]
+        && s.max_size == [LengthValue::Auto; 2]
+        && [0, 1].into_iter().all(|axis| {
+            matches!(
+                abspos_self_alignment(s, axis),
+                GridAlignment::Standard(AlignSelf::Auto | AlignSelf::Normal)
+            )
+        })
+        && s.padding
+            .into_iter()
+            .chain(s.margin)
+            .chain(s.gap)
+            .all(|v| matches!(v, LengthValue::Px(_)))
+        && s.grid_container.auto_repeat.iter().all(Option::is_none)
+        && [&s.grid.columns, &s.grid.rows]
+            .into_iter()
+            .all(|tracks| tracks.is_empty() || fixed(tracks))
+        && computed.text.white_space == WhiteSpace::Normal
+        && doc.elements[i]
+            .children
+            .iter()
+            .all(|c| matches!(c, Child::Text(t) if css_whitespace(t)))
+}
+
 fn stretches(align: GridAlignment) -> bool {
     matches!(
         align,

@@ -55,6 +55,15 @@ pub struct LeafMetrics {
 /// A read of immutable, already acquired host data. A changed source is installed
 /// through a tree write. A constrained answer must echo each known content size.
 pub trait MeasureLeaf {
+    /// The sole inline offer, natural block size and unclamped baseline if
+    /// these determine every retained answer. Recheck at the given width.
+    fn text_offer(&self, _: Option<U>) -> Result<Option<[U; 3]>, LeafFailure> {
+        Ok(None)
+    }
+    /// Unwrapped text width, height and baseline when no minimum is requested.
+    fn unwrapped_text(&self) -> Result<Option<[U; 3]>, LeafFailure> {
+        Ok(None)
+    }
     /// The last measured first line from the content top, before the box clamps its baseline.
     fn first_line(&self) -> i32 {
         0
@@ -156,6 +165,7 @@ pub(crate) trait LeafTable {
     fn get(&self, node: NodeKey) -> Option<Option<&Source>>;
     fn set(&mut self, node: NodeKey, entry: Option<Option<Source>>);
     fn save(&mut self, node: NodeKey) -> bool;
+    fn saved(&self, i: usize) -> &Source;
     fn restore(&mut self, node: NodeKey, was_present: bool);
     fn clear_saved(&mut self, keep: usize);
     fn retire_saved(&mut self) -> bool;
@@ -174,13 +184,12 @@ impl LeafTable for MeasuredLeaves {
     }
     fn set(&mut self, node: NodeKey, entry: Option<Option<Source>>) {
         match entry {
-            Some(entry) => {
-                self.entries.insert(node, entry);
-            }
-            None => {
-                self.entries.remove(&node);
-            }
-        }
+            Some(entry) => self.entries.insert(node, entry),
+            None => self.entries.remove(&node),
+        };
+    }
+    fn saved(&self, i: usize) -> &Source {
+        self.saved[i].as_ref().unwrap()
     }
     fn save(&mut self, node: NodeKey) -> bool {
         let Some(entry) = self.entries.get(&node) else {
@@ -407,58 +416,39 @@ fn lookup_memo(
     allow_definite_reuse: bool,
 ) -> Option<LeafMetrics> {
     use crate::fragment::NO_LEAF_UNIT;
-    match known[0] {
-        None => {
-            if memo.min_w != NO_LEAF_UNIT
-                && baseline_safe(memo.nat_baseline, memo.nat_block_cap, known[1])
-            {
-                let max_w = U::from_raw(memo.max_w);
-                let nat_h = U::from_raw(memo.nat_h);
-                let h = known[1].unwrap_or(nat_h);
-                let mut out = LeafMetrics::fixed([max_w, h]);
-                out.baseline = memo_baseline(memo.nat_baseline, h);
-                out.contributions[0] = MinMaxSizes {
-                    min_content: U::from_raw(memo.min_w),
-                    max_content: max_w,
-                };
-                out.contributions[1] = MinMaxSizes::fixed(nat_h);
-                return Some(out);
-            }
-        }
-        Some(w) => {
-            if memo.last_w == w.raw()
-                && baseline_safe(memo.last_baseline, memo.last_block_cap, known[1])
-            {
-                let nat_h = U::from_raw(memo.last_h);
-                let h = known[1].unwrap_or(nat_h);
-                let mut out = LeafMetrics::fixed([w, h]);
-                out.baseline = memo_baseline(memo.last_baseline, h);
-                out.contributions[1] = MinMaxSizes::fixed(nat_h);
-                return Some(out);
-            }
-            if memo.min_w != NO_LEAF_UNIT
-                && w.raw() >= memo.max_w
-                && baseline_safe(memo.nat_baseline, memo.nat_block_cap, known[1])
-            {
-                let nat_h = U::from_raw(memo.nat_h);
-                let h = known[1].unwrap_or(nat_h);
-                let mut out = LeafMetrics::fixed([w, h]);
-                out.baseline = memo_baseline(memo.nat_baseline, h);
-                out.contributions[1] = MinMaxSizes::fixed(nat_h);
-                return Some(out);
-            }
-            if allow_definite_reuse && memo.min_w != NO_LEAF_UNIT {
-                if let Some(h) = known[1] {
-                    if baseline_safe(memo.nat_baseline, memo.nat_block_cap, known[1]) {
-                        let mut out = LeafMetrics::fixed([w, h]);
-                        out.baseline = memo_baseline(memo.nat_baseline, h);
-                        return Some(out);
-                    }
-                }
-            }
+    let metrics = |w, nat_h, baseline| {
+        let h = known[1].unwrap_or(nat_h);
+        let mut out = LeafMetrics::fixed([w, h]);
+        out.baseline = memo_baseline(baseline, h);
+        out.contributions[1] = MinMaxSizes::fixed(nat_h);
+        out
+    };
+    if let Some(w) = known[0] {
+        if memo.last_w == w.raw()
+            && baseline_safe(memo.last_baseline, memo.last_block_cap, known[1])
+        {
+            return Some(metrics(w, U::from_raw(memo.last_h), memo.last_baseline));
         }
     }
-    None
+    if memo.max_w == NO_LEAF_UNIT || !baseline_safe(memo.nat_baseline, memo.nat_block_cap, known[1])
+    {
+        return None;
+    }
+    let nat_h = U::from_raw(memo.nat_h);
+    if let Some(w) = known[0] {
+        let h = if w.raw() >= memo.max_w {
+            nat_h
+        } else {
+            known[1].filter(|_| allow_definite_reuse)?
+        };
+        return Some(metrics(w, h, memo.nat_baseline));
+    }
+    if memo.min_w == NO_LEAF_UNIT {
+        return None;
+    }
+    let mut out = metrics(U::from_raw(memo.max_w), nat_h, memo.nat_baseline);
+    out.contributions[0].min_content = U::from_raw(memo.min_w);
+    Some(out)
 }
 
 #[inline]
@@ -478,6 +468,10 @@ fn record_memo(memo: &mut crate::fragment::LeafMemo, known: [Option<U>; 2], m: &
                 && (memo.min_w == NO_LEAF_UNIT || cap == NO_LEAF_UNIT)
             {
                 memo.min_w = m.contributions[0].min_content.raw();
+                // The later minimum need not discard an unclamped baseline.
+                if memo.max_w != NO_LEAF_UNIT && cap != NO_LEAF_UNIT {
+                    return;
+                }
                 memo.max_w = m.contributions[0].max_content.raw();
                 memo.nat_h = m.contributions[1].max_content.raw();
                 memo.nat_baseline = baseline;
@@ -493,6 +487,16 @@ fn record_memo(memo: &mut crate::fragment::LeafMemo, known: [Option<U>; 2], m: &
     }
 }
 
+impl Pages<LeafMemo> {
+    fn current(&mut self, node: NodeKey, epoch: Epoch, env: EnvRevision) -> &mut LeafMemo {
+        let entry = self.get_or_insert_with(node, || LeafMemo::empty(epoch, env));
+        if entry.epoch != epoch || entry.env != env {
+            *entry = LeafMemo::empty(epoch, env);
+        }
+        entry
+    }
+}
+
 #[inline(never)]
 fn read_memoized_miss(
     source: Option<&dyn MeasureLeaf>,
@@ -503,11 +507,7 @@ fn read_memoized_miss(
     memos: &mut crate::pages::Pages<crate::fragment::LeafMemo>,
 ) -> Result<LeafMetrics, LayoutRefusal> {
     let m = read(source, ctx, known)?;
-    let entry = memos.get_or_insert_with(ctx.node, || crate::fragment::LeafMemo::empty(epoch, env));
-    if entry.epoch != epoch || entry.env != env {
-        *entry = crate::fragment::LeafMemo::empty(epoch, env);
-    }
-    record_memo(entry, known, &m);
+    record_memo(memos.current(ctx.node, epoch, env), known, &m);
     Ok(m)
 }
 
@@ -543,12 +543,7 @@ pub fn measure_leaf_cached(
     {
         return None;
     }
-    let entry =
-        leaf_memos.get_or_insert_with(node, || crate::fragment::LeafMemo::empty(epoch, env));
-    if entry.epoch != epoch || entry.env != env {
-        *entry = crate::fragment::LeafMemo::empty(epoch, env);
-    }
-    record_memo(entry, known, &m);
+    record_memo(leaf_memos.current(node, epoch, env), known, &m);
     Some((
         known[0].unwrap_or(m.contributions[0].min_content),
         known[0].unwrap_or(m.contributions[0].max_content),
@@ -813,6 +808,48 @@ fn answer(
     } else {
         known
     };
+    let publish =
+        |size, baseline| leaf_fragment(ctx, space, style, padding, size, baseline, known[1]);
+    if !intrinsic_query
+        && space.available[0] == Available::MaxContent
+        && known == [None; 2]
+        && allow_definite_reuse
+        && !style.is_scroll_container()
+        && style.size[0] == LengthValue::Auto
+        && !intrinsic_bounds
+        && min == [ZERO; 2]
+        && max == [U::MAX; 2]
+        && !matches!(style.leaf_sizing, LeafSizing::Block { .. })
+    {
+        if let Some(src) = source.filter(|s| s.natural_block_is_final()) {
+            let saved = memos.as_deref().and_then(|m| m.get(&ctx.node));
+            if let Some(m) = saved.filter(|m| {
+                m.epoch == epoch
+                    && m.env == space.env
+                    && m.max_w != NO_LEAF_UNIT
+                    && baseline_safe(m.nat_baseline, m.nat_block_cap, None)
+            }) {
+                let [w, h] = [m.max_w, m.nat_h].map(U::from_raw);
+                return Ok(publish(
+                    [w + edges[0], h + edges[1]],
+                    memo_baseline(m.nat_baseline, h),
+                ));
+            }
+            if let Some([w, h, b]) = src.unwrapped_text().map_err(LayoutRefusal::Leaf)? {
+                if w < ZERO || b < ZERO || b > h {
+                    return Err(LayoutRefusal::Leaf(LeafFailure::InvalidReply));
+                }
+                if let Some(memos) = memos.as_deref_mut() {
+                    let memo = memos.current(ctx.node, epoch, space.env);
+                    memo.max_w = w.raw();
+                    memo.nat_h = h.raw();
+                    memo.nat_baseline = b.raw();
+                    memo.nat_block_cap = NO_LEAF_UNIT;
+                }
+                return Ok(publish([w + edges[0], h + edges[1]], Some(b)));
+            }
+        }
+    }
     let mut measure = |constraints| {
         read_memoized(
             source,
@@ -883,9 +920,7 @@ fn answer(
     } else {
         measure(final_known)?.baseline
     };
-    Ok(leaf_fragment(
-        ctx, space, style, padding, size, baseline, known[1],
-    ))
+    Ok(publish(size, baseline))
 }
 
 #[cold]

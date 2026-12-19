@@ -52,7 +52,7 @@ fn main() {
 
     indexed_plans::write(&output);
 
-    for (name, source) in [
+    let sources = [
         ("hello", "../../apps/hello/app.contract"),
         (
             "opacity-only",
@@ -63,6 +63,8 @@ fn main() {
             "../core-link/tests/fixtures/line-clamp.contract",
         ),
         ("colour", "../core-link/tests/fixtures/colour.contract"),
+        ("live-font", "fixtures/live-font.contract"),
+        ("grouped-button", "fixtures/grouped-button.contract"),
         ("list", "fixtures/list-product.contract"),
         (
             "display-fill",
@@ -73,20 +75,30 @@ fn main() {
             "../core-plan/tests/fixtures/display-length-nested.contract",
         ),
         ("route", "fixtures/route-product.contract"),
-    ] {
+    ];
+    let fixtures = sources.into_iter().map(|(name, source)| {
         println!("cargo:rerun-if-changed={source}");
         let plan = contract::compile(&fs::read_to_string(source).unwrap())
             .unwrap_or_else(|e| panic!("{name}: {e}"));
-        let links = if name == "line-clamp" {
-            exact_core_link::emit_uikit(&plan, false, false, true, false)
-        } else {
-            exact_core_link::emit(&plan)
+        (name, plan)
+    });
+    for (name, plan) in fixtures.chain(selection_cases::length_aliases(&output)) {
+        let links = match name {
+            "line-clamp" | "grouped-button" | "direct" | "alias" | "override" => {
+                exact_core_link::emit_uikit(&plan, false, false, true, false)
+            }
+            "live-font" => {
+                exact_core_link::emit_uikit_development(&plan, false, false, true, false)
+            }
+            _ => exact_core_link::emit(&plan),
         }
         .unwrap_or_else(|e| panic!("{name}: {e}"));
         fs::write(output.join(format!("{name}.plan")), plan.encode()).unwrap();
         fs::write(output.join(format!("{name}.links.rs")), links).unwrap();
     }
-    for &(name, source, fragment, replacement) in selection_cases::CASES {
+    let cases = selection_cases::CASES.iter().map(|case| (case, false));
+    let uikit = selection_cases::UIKIT.iter().map(|case| (case, true));
+    for (&(name, source, fragment, replacement), native) in cases.chain(uikit) {
         let without = source.replace(fragment, replacement);
         for (variant, source) in [("with", source), ("without", without.as_str())] {
             let mut plan = selection_cases::compile(&output, name, variant, source);
@@ -118,7 +130,12 @@ fn main() {
                 builder.theme_token("25%", "", "50%", 1, &[]);
                 plan = builder.finish().unwrap();
             }
-            let links = exact_core_link::emit(&plan).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let links = if native {
+                exact_core_link::emit_uikit(&plan, false, false, true, false)
+            } else {
+                exact_core_link::emit(&plan)
+            }
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
             fs::write(output.join(format!("{name}.{variant}.rs")), links).unwrap();
             if variant == "with" {
                 fs::write(output.join(format!("{name}.plan")), plan.encode()).unwrap();

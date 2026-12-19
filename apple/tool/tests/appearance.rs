@@ -292,7 +292,26 @@ func bindLinkDestination(_: SessionView, _: UIView) {}
     if CommandLine.arguments.contains("--omit-fade-shadow") { return [] }
     return view.shadows[id] ?? []
 }
-func syncBoxShadowTransformHook(_: SessionView, _: UInt32, _: CATransform3D) {}
+@MainActor func syncBoxShadowTransformHook(_ view: SessionView, _ id: UInt32, _ matrix: CATransform3D) {
+    if matrix.m43 != 0 && CommandLine.arguments.contains("--omit-translation-shadow") { return }
+    for shadow in view.shadows[id] ?? [] { shadow.transform = matrix }
+}
+final class TranslationLayer: CALayer {
+    var readsSinceWrite = 0
+    override var transform: CATransform3D {
+        get {
+            readsSinceWrite += 1
+            return super.transform
+        }
+        set {
+            super.transform = newValue
+            readsSinceWrite = 0
+        }
+    }
+}
+final class TranslationBox: UIView {
+    override class var layerClass: AnyClass { TranslationLayer.self }
+}
 func reapplyMotionTransformsHook(_: SessionView, _: SceneRevision) {}
 func presentsTransforms(_: SessionView) -> Bool { true }
 
@@ -327,6 +346,7 @@ final class HoverEvent: UIEvent {
 }
 
 final class Snapshot {
+    let entries: [ExactSceneEntry] = []
     let raw = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
     deinit { raw.deallocate() }
     var nodesMap: [UInt32: ExactSceneNode] = [:]
@@ -381,6 +401,13 @@ final class Snapshot {
     }
 }
 
+// The fixture presents the sheet directly, outside the route stack.
+struct ProbeSheets {
+    func group(of nav: UINavigationController) -> UInt32? { nil }
+    let dismissalOwners: [UInt32: (UInt64, UInt32, UInt32)] = [:]
+    let navigation: [UInt32: UINavigationController] = [:]
+}
+
 final class DialogStub {
     func coversAccessibility(of controller: UIViewController?) -> Bool { false }
     func hostController() -> UIViewController? { nil }
@@ -415,6 +442,10 @@ final class SessionView: UIView {
     }
     var navigation: [UInt32: UINavigationController] = [:]
     let dialogues = DialogStub()
+    let modals = ProbeSheets()
+    func finishSheetDismissal(_ group: UInt32, _ owner: (UInt64, UInt32, UInt32)) {
+        fatalError("unexpected sheet dismissal")
+    }
     var started = false
 
     func dispose() {}
@@ -664,6 +695,55 @@ final class SessionView: UIView {
         check(gradient.superlayer == nil, "none retained the gradient")
     }
 
+    private struct PoseDelta: SceneRevision {
+        let table: SceneArray
+        let row: UnsafeRawPointer
+        func rows(_ array: SceneArray, _ count: inout Int) -> UnsafeRawPointer? {
+            guard array == table else { return nil }
+            count = 1
+            return row
+        }
+    }
+
+    private func checkTranslation(_ check: (Bool, String) -> Void) {
+        let id: UInt32 = 89
+        let box = TranslationBox()
+        let surface = box.layer as! TranslationLayer
+        let shadow = CALayer()
+        views[id] = box
+        shadows[id] = [shadow]
+        defer {
+            retireTransform(id)
+            views.removeValue(forKey: id)
+            shadows.removeValue(forKey: id)
+            layers.removeValue(forKey: id)
+        }
+        let presenter = TransformHost.ensure(on: self)
+        func move(_ x: Float, _ y: Float, _ z: Float) {
+            var row = ExactSceneTransform()
+            row.node = id
+            row.scale = 1
+            row.tx = x
+            row.ty = y
+            row.tz = z
+            withUnsafePointer(to: &row) { p in
+                presenter.applyDelta(PoseDelta(table: .transforms, row: UnsafeRawPointer(p)), on: self)
+            }
+            check(surface.readsSinceWrite == 0, "translation read the layer transform back")
+            let target = CATransform3DMakeTranslation(CGFloat(x), CGFloat(y), CGFloat(z))
+            check(CATransform3DEqualToTransform(surface.transform, target), "translation missed the view")
+            check(CATransform3DEqualToTransform(shadow.transform, target), "translation missed the shadow")
+            if let paint = layers[id] {
+                check(CATransform3DEqualToTransform(paint.transform, target), "translation missed the paint")
+            }
+        }
+        move(-2, 3, 0)
+        layers[id] = CALayer()
+        move(0, 0, 0.5)
+        move(0, 0, 0)
+        check(!presenter.release(id), "identity kept the translation active")
+    }
+
     private func checkScalePivot(_ s: Snapshot, _ check: (Bool, String) -> Void) {
         let id: UInt32 = 88
         let box = UIView(frame: CGRect(x: 0, y: 0, width: 240, height: 80))
@@ -753,6 +833,7 @@ final class SessionView: UIView {
               "changing the paint owner restarted the background clock")
         check(backing.animation(forKey: name) == nil, "the pooled layer kept its clock")
         row.background_timing.duration = 0
+        row.background_timing.curve = .max
         present(1)
         check(box.layer.animation(forKey: name) == nil, "none left a background clock")
         box.layer.speed = 1
@@ -798,17 +879,9 @@ final class SessionView: UIView {
               "first gesture sample lost the opacity")
         check(shadow.affineTransform() == pose,
               "outer shadow missed the first gesture sample")
-        struct Removal: SceneRevision {
-            let row: UnsafeRawPointer
-            func rows(_ array: SceneArray, _ count: inout Int) -> UnsafeRawPointer? {
-                guard array == .removals else { return nil }
-                count = 1
-                return row
-            }
-        }
         var removal = ExactSceneRemoval(key: UInt64(id), table: SceneTable.transform.rawValue)
         withUnsafePointer(to: &removal) { pointer in
-            presenter.applyDelta(Removal(row: UnsafeRawPointer(pointer)), on: self)
+            presenter.applyDelta(PoseDelta(table: .removals, row: UnsafeRawPointer(pointer)), on: self)
         }
         CATransaction.flush()
         check(shadow.draws == 1, "gesture shadow did not draw with the frame")
@@ -925,8 +998,10 @@ final class SessionView: UIView {
             return
         }
 
+        checkTranslation(check)
         checkParagraph(s, check)
         checkGradient(s, check)
+        if CommandLine.arguments.count == 1 { checkVoice(s, check) }
         checkScalePivot(s, check)
         checkScrollHits(window, s, check)
 
@@ -1188,6 +1263,10 @@ final class SessionView: UIView {
                 .display()
                 .to_string(),
             root()
+                .join("apple/swift/ScrollButton.swift")
+                .display()
+                .to_string(),
+            root()
                 .join("apple/selection/SelectableParagraph.swift")
                 .display()
                 .to_string(),
@@ -1228,6 +1307,10 @@ final class SessionView: UIView {
                 .to_string(),
             root()
                 .join("apple/swift/GestureScroll.swift")
+                .display()
+                .to_string(),
+            root()
+                .join("apple/tool/tests/appearance/TransitionChoices.swift")
                 .display()
                 .to_string(),
             dir.join("Probe.swift").display().to_string(),
@@ -1271,6 +1354,10 @@ final class SessionView: UIView {
             (
                 &["--omit-fade-shadow"][..],
                 serde_json::json!(["the outer shadows did not follow the highlight opacity"]),
+            ),
+            (
+                &["--omit-translation-shadow"][..],
+                serde_json::json!(["translation missed the shadow"]),
             ),
             (
                 &["--omit-gesture-shadow"][..],

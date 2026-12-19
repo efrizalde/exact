@@ -159,17 +159,22 @@ fn a_preference_is_a_bool_and_the_boot_fact_is_the_first_answer() {
 /// expression; a lone percentage and a value ending in one both arrive.
 #[test]
 fn transform_origin_is_css_from_a_literal_or_an_expression() {
+    use crate::style_snapshot::{style, Live};
     use exact_kernel_style::svg::TransformOrigin;
     use exact_kernel_style::Dimension::{Percent, Points};
-    let mut r = boot(concat!(
+    let src = concat!(
         "component App\n  state low = false\n",
         "  action drop\n    low = !low\n",
         "  view\n    column testId=\"root\"\n",
         "      view rotate=3 transform-origin=\"top left\" testId=\"a\"\n",
         "      view scale=0.9 transform-origin=\"25%\" testId=\"b\"\n",
         "      button press=drop transform-origin=(low ? \"0 100%\" : \"right 4px\") testId=\"c\"\n        text \"c\"\n",
-    ));
-    let origin = |r: &Runner<NoData>, id: &str| style(r, id).transform_origin.clone();
+    );
+    let plan = contract::bake(contract::compile(src).unwrap(), NoData).unwrap();
+    let mut live = Live::new(plan, |id, _| id == StyleId::TransformOrigin);
+    let r = live.snapshot();
+    let origin =
+        |r: &exact_core_engine::DevStyleSnapshot, id: &str| style(r, id).transform_origin.clone();
     assert_eq!(origin(&r, "root"), TransformOrigin::default());
     assert!(!style(&r, "root").mask.has(StyleId::TransformOrigin));
     assert_eq!(
@@ -193,9 +198,12 @@ fn transform_origin_is_css_from_a_literal_or_an_expression() {
             y: Points(4.0)
         }
     );
-    let k = r.kernel();
+    let k = live.runner.kernel();
     let id = k.node_by_key(k.find_by_test_id("c")[0]).unwrap().id;
-    r.dispatch(id, crate::exact_runner::Event::Press).unwrap();
+    live.runner
+        .dispatch(id, crate::exact_runner::Event::Press)
+        .unwrap();
+    let r = live.snapshot();
     assert_eq!(
         origin(&r, "c"),
         TransformOrigin {

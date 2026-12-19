@@ -101,6 +101,15 @@ fn plain_text_root_matches_block_layout_and_refuses_a_container() {
         let plan = contract::compile(&source).unwrap();
         assert_eq!(frames(&plan, LINKS), frames(&plan, block));
     }
+    let mut replacement = exact_plan::Plan::decode(product::hello::BYTES).unwrap();
+    replacement.code_mut().resize(64 * 1024, 0);
+    let paged = exact_plan::Plan::decode_admitted::<{ LINKS.admitted_tables_mask() }>(
+        &replacement.encode(),
+    )
+    .unwrap();
+    assert!(paged.is_code_paged());
+    assert_eq!(frames(&paged, LINKS), frames(&replacement, LINKS));
+    assert!(!paged.is_code_materialized());
     let container =
         contract::compile("component App:\n  view:\n    view:\n      text \"x\"\n").unwrap();
     assert!(boot(&container, LINKS)

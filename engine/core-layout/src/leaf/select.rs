@@ -65,7 +65,7 @@ impl CoreLeaf {
             height: default[1].max(h),
             ..Measurement::default()
         };
-        self.intrinsic.set(Some((m, m)));
+        self.intrinsic.set(Some((m, None)));
         Ok([m.width, m.height])
     }
 }

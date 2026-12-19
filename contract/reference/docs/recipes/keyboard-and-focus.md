@@ -1,6 +1,11 @@
 # Recipe: the keyboard and focus
 
-Keep typing or dismiss the keyboard.
+On iOS, Return and the number pad's **Done** button run the field's `submit` action.
+The field keeps focus by default. To dismiss the keyboard, call `blur()` in that
+action, as in the [number field](number-field.md) recipe.
+
+Here Return adds a guest and leaves the field ready for another name. The **Done**
+button in the header dismisses the keyboard.
 
 ```contract
 routes nav
@@ -14,20 +19,19 @@ type Guest = {
 component Guests
   state draft = ""
   state adding = false
-  state guests = [Guest(id="1", name="One Lovelace"), Guest(id="2", name="Grace Hopper")]
+  state guests: Guest[] = []
   action began
     adding = true
   action ended
     adding = false
   action done
-    blur("draft")
+    blur()
   action edit(v: string)
     draft = v
   action add
     if draft.trim() != ""
       guests = guests.concat([Guest(id=(guests.length + 1).toString(), name=draft.trim())])
       draft = ""
-    focus("draft")
   action startAdding
     focus("draft")
   view
@@ -45,7 +49,7 @@ component Guests
           list id="guests" listStyle="inset-grouped" flex=1 min-height=0
             section
               row
-                input id="draft" value=draft input=edit submit=add focus=began blur=ended
+                input id="draft" value=draft input=edit submit=add enterkeyhint="enter" focus=began blur=ended
                   placeholder="Add a guest" aria-label="New guest" testId="draft" flex=1 min-width=0
             section
               for g in guests key=g.id
@@ -54,20 +58,22 @@ component Guests
 ```
 
 ```contract-test
-test "Return adds and keeps typing; Done puts the keyboard away"
-  tap "start-adding"
-  expect state adding == true
-  type "draft" "Alan Turing"
-  type "draft" key "Enter"
-  expect text "guest-3" == "Alan Turing"
-  tap "done"
-  expect state adding == false
+test "The header shows Done while the guest field has focus"
+  tap "draft"
+  expect focused "draft"
+  expect tree has "done"
+  type "draft" "Guest 1"
+  expect text "draft" == "Guest 1"
 ```
 
-- **Return** calls `submit`; `enterkeyhint` labels the key. iOS dismisses the keyboard;
-  `next` moves to the next field. Call `focus("draft")` in its submit action to keep typing.
-- **`blur()`** puts the keyboard away from an action, `blur("draft")` from that field only;
-  **`focus("id")`** moves it to a field by its `id` (a sheet's first field: `autofocus=true`).
+On iPhone, tap **Add Guest**, type a name and press Return. Check that the name
+appears once and you can type another name without tapping the field. Tap **Done**
+in the header and check that the keyboard closes and **Add Guest** returns.
+
+- Without `submit`, Return normally ends editing in a single-line iOS field.
+  The keyboard handles Next and confirmation of marked text.
+- `enterkeyhint` labels the key. To move to another field, call `focus("id")` in
+  the submit action with that field's `id`. Use `autofocus=true` for a sheet's first field.
 - **iOS Back:** The keyboard travels with its screen; `blur()` dismisses it. A returning editor can claim focus; custom animator setup may withdraw an early claim.
 - **`focus=` and `blur=`** say when a field is being edited: here the bar shows Done meanwhile.
 - **Search** lives in the bar: `contract vocab search`. Native iOS Back commits its edit and blur before removing the route.

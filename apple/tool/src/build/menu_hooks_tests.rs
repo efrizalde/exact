@@ -37,7 +37,11 @@ fn menu_interaction_predicate_only_scans_when_a_provider_is_selected() {
             tier2_text: tier2,
             ..Default::default()
         };
+        let mut no_menus = String::new();
+        hooks.select_menus(&mut no_menus, &mut sources, true, false, false, false);
+        assert!(sources.is_empty() && !no_menus.contains("settleBarSelection"));
         hooks.select_menus(&mut plain, &mut sources, false, true, false, false);
+        assert!(plain.contains("BarPop.settle(host, accepted)"));
         hooks.emit(&mut plain);
         assert!(plain.contains("func hasMenuInteraction(_ view: UIView) -> Bool { false }"));
         assert!(

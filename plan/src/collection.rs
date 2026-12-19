@@ -468,9 +468,10 @@ impl CollectionPlan {
             .into());
         }
         let mut body = plan.encode();
-        let at = Body::read(&body)?.check::<true, true>(first, RegionKind::Each as u8)?;
+        let wire = Body::read(&body)?;
+        let at = wire.check::<true, true>(first, RegionKind::Each as u8)?;
         plan.validate()?;
-        first.check_decoded::<true>(plan, sets)?;
+        first.check_decoded::<true>(plan, wire.code, sets)?;
         body[at] = COLLECTION_EACH;
 
         let mut block = Writer::default();
@@ -507,29 +508,36 @@ impl CollectionPlan {
     /// a product links that reader only through the collection links its build emitted.
     #[inline]
     pub fn decode(bytes: &[u8], admission: Admission) -> Result<Self, Error> {
-        Self::decode_with::<false, true>(bytes, admission, set_check())
+        Self::decode_product::<false, true, { crate::code_pool::PAGING_AVAILABLE }>(
+            bytes, admission,
+        )
     }
 
     /// [`CollectionPlan::decode`] of any envelope, a served form's included.
     pub fn decode_extended(bytes: &[u8], admission: Admission) -> Result<Self, Error> {
-        Self::decode_with::<true, true>(bytes, admission, set_check())
+        Self::decode_product::<true, true, { crate::code_pool::PAGING_AVAILABLE }>(bytes, admission)
     }
 
     /// Read an ascending-key origin or flat served envelope.
     pub fn decode_flat(bytes: &[u8], admission: Admission) -> Result<Self, Error> {
-        Self::decode_with::<false, false>(bytes, admission, set_check())
+        Self::decode_product::<false, false, { crate::code_pool::PAGING_AVAILABLE }>(
+            bytes, admission,
+        )
     }
 
     /// Read any served form without selecting projected origin order.
     pub fn decode_served_extended(bytes: &[u8], admission: Admission) -> Result<Self, Error> {
-        Self::decode_with::<true, false>(bytes, admission, set_check())
+        Self::decode_product::<true, false, { crate::code_pool::PAGING_AVAILABLE }>(
+            bytes, admission,
+        )
     }
 
-    fn decode_with<const EXTENDED: bool, const PROJECTED: bool>(
+    /// Decode a collection with the reader and owned code storage selected by its links.
+    pub fn decode_product<const EXTENDED: bool, const PROJECTED: bool, const PAGED: bool>(
         bytes: &[u8],
         admission: Admission,
-        sets: SetCheck,
     ) -> Result<Self, Error> {
+        let sets = set_check();
         let mut reader = Reader::new(bytes);
         if reader.bytes(4)? != MAGIC {
             return Err(PlanError::BadMagic.into());
@@ -558,12 +566,13 @@ impl CollectionPlan {
         if !reader.is_empty() {
             return Err(PlanError::TrailingBytes(reader.remaining()).into());
         }
-        let at = Body::read(body)?.check::<EXTENDED, PROJECTED>(&declaration, COLLECTION_EACH)?;
+        let wire = Body::read(body)?;
+        let at = wire.check::<EXTENDED, PROJECTED>(&declaration, COLLECTION_EACH)?;
         let mut ordinary = body.to_vec();
         ordinary[at] = RegionKind::Each as u8;
         // A collection body is lowered with components inline: admit BASE_MASK only (`LLP 1248` D4).
-        let plan = Plan::decode_admitted::<{ table_id::BASE_MASK }>(&ordinary)?;
-        declaration.check_decoded::<EXTENDED>(&plan, sets)?;
+        let plan = Plan::decode_product::<{ table_id::BASE_MASK }, PAGED>(&ordinary)?;
+        declaration.check_decoded::<EXTENDED>(&plan, wire.code, sets)?;
         let projected = if PROJECTED {
             declaration.projected_order()
         } else {
@@ -654,7 +663,7 @@ impl CollectionPlan {
     #[inline]
     fn argument_visits(&self) -> (u32, u32) {
         self.declaration
-            .check_arguments(&self.plan, set_check())
+            .check_arguments(&self.plan, &self.plan.code.contiguous(), set_check())
             .expect("an admitted plan admits its arguments again")
     }
 }
@@ -779,6 +788,7 @@ impl Declaration {
     fn check_decoded<const EXTENDED: bool>(
         &self,
         plan: &Plan,
+        wire_code: &[u8],
         sets: SetCheck,
     ) -> Result<(), Error> {
         let region = || named(&self.name, Refusal::Region);
@@ -790,13 +800,13 @@ impl Declaration {
             if binding.kind != BindingKind::Prop {
                 continue;
             }
-            let code = plan.code(binding.expr);
+            let code = plan.code_at(binding.expr);
             match binding.id {
                 VIRTUALIZED_PROP => {
                     virtualized = code == [Opcode::Bool as u8, 1, Opcode::Return as u8];
                 }
                 ESTIMATED_ITEM_HEIGHT_PROP => {
-                    matching_pitch = matches!(code, [op, bytes @ .., ret]
+                    matching_pitch = matches!(&*code, [op, bytes @ .., ret]
                         if *op == Opcode::Number as u8 && *ret == Opcode::Return as u8
                             && bytes == self.pitch.to_le_bytes());
                 }
@@ -838,7 +848,9 @@ impl Declaration {
         }
         let mut subject = crate::asm::Asm::new();
         subject.list(0);
-        if plan.code(repeat.subject) != subject.finish() || plan.code(repeat.key) != key.finish() {
+        if plan.code_at(repeat.subject) != subject.finish()
+            || plan.code_at(repeat.key) != key.finish()
+        {
             return Err(region());
         }
 
@@ -850,7 +862,8 @@ impl Declaration {
                 return Err(statement());
             }
             previous = Some(action.0);
-            let mut code = Reader::new(plan.code(plan.action(action).body));
+            let body = plan.code_at(plan.action(action).body);
+            let mut code = Reader::new(&body);
             // A marker inside an inline callback body would run with the callback in
             // progress; one at the body's end runs after it.
             let mut callback_end = 0;
@@ -881,7 +894,7 @@ impl Declaration {
             }
         }
 
-        self.check_arguments(plan, sets)?;
+        self.check_arguments(plan, wire_code, sets)?;
 
         if !is_bool_slot(plan, self.pending, true)
             || !is_bool_slot(plan, self.current, false)
@@ -947,7 +960,12 @@ impl Declaration {
     // visited and the instructions it read (the pool walk, the framing check
     // of each argument and each distinct set argument's check: three walks),
     // which the counted checks read; a caller that admits drops the counts.
-    fn check_arguments(&self, plan: &Plan, sets: SetCheck) -> Result<(u32, u32), Error> {
+    fn check_arguments(
+        &self,
+        plan: &Plan,
+        wire_code: &[u8],
+        sets: SetCheck,
+    ) -> Result<(u32, u32), Error> {
         let (mut visits, mut instructions) = (0, 0);
         let argument = || named(&self.name, Refusal::Argument);
         let mut args = HashMap::new();
@@ -965,7 +983,9 @@ impl Declaration {
         }
         // The arguments whose value is decided as a scalar.
         let mut scalars = HashMap::new();
-        let mut pool = Reader::new(&plan.code);
+        // The envelope still owns the validated bytes while we check unit boundaries.
+        let mut pool = Reader::new(wire_code);
+        let mut code_reader = crate::code_pool::CodeReader::Flat(wire_code);
         while !args.is_empty() && pool.position() <= last as usize {
             let expected = args.remove(&(pool.position() as u32));
             let before = instructions;
@@ -975,7 +995,8 @@ impl Declaration {
                 if code.len == 1 || len != code.len as usize {
                     return Err(argument());
                 }
-                plan.check_code(code).map_err(|_| argument())?;
+                plan.check_code_in(&mut code_reader, code)
+                    .map_err(|_| argument())?;
                 // The framing check walks the unit's instructions a second time.
                 instructions += instructions - before;
                 if scalar {
@@ -1031,12 +1052,8 @@ impl Declaration {
     ) -> Result<Vec<u32>, Error> {
         let bad = || named(&self.name, Refusal::SetFields);
         // A site from another plan can name code outside this one.
-        let Code { offset, len } = site.argument;
-        let end = (offset as usize)
-            .checked_add(len as usize)
-            .ok_or_else(bad)?;
-        let code = plan.code.get(offset as usize..end).ok_or_else(bad)?;
-        let ty = built_record(code, visits).ok_or_else(bad)?;
+        let code = plan.code.range(site.argument).ok_or_else(bad)?;
+        let ty = built_record(&code, visits).ok_or_else(bad)?;
         let draft = plan
             .types
             .get(ty.0 as usize)
@@ -1175,14 +1192,14 @@ fn is_bool_slot(plan: &Plan, id: SlotsId, initial: bool) -> bool {
     !slot.persist
         && !slot.late
         && plan.type_(slot.ty).kind == TypeKind::Bool
-        && plan.code(slot.init) == [Opcode::Bool as u8, u8::from(initial), Opcode::Return as u8]
+        && plan.code_at(slot.init) == [Opcode::Bool as u8, u8::from(initial), Opcode::Return as u8]
 }
 
 fn is_outcome_slot(plan: &Plan, id: SlotsId) -> bool {
     let slot = plan.slot(id);
     if slot.persist
         || slot.late
-        || plan.code(slot.init) != [Opcode::None as u8, Opcode::Return as u8]
+        || plan.code_at(slot.init) != [Opcode::None as u8, Opcode::Return as u8]
     {
         return false;
     }

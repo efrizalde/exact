@@ -1,6 +1,6 @@
 //! The tests as JSON for the driver (LLP 1012).
 
-use contract_syntax::{DuringOp, Expr, LayoutOperand, Step, TapForm, TestDecl};
+use contract_syntax::{DuringOp, Expr, FetchCheck, LayoutOperand, Step, TapForm, TestDecl};
 
 /// A JSON string.
 fn q(s: &str, out: &mut String) {
@@ -74,6 +74,14 @@ fn during_json(ops: &[DuringOp], s: &mut String) {
         }
     }
     s.push(']');
+}
+
+fn fetch_filter(prefix: &str, method: &Option<String>, s: &mut String) {
+    q(prefix, s);
+    if let Some(method) = method {
+        s.push_str(",\"method\":");
+        q(method, s);
+    }
 }
 
 fn step_json(step: &Step, s: &mut String) {
@@ -311,11 +319,7 @@ fn step_json(step: &Step, s: &mut String) {
             ..
         } => {
             s.push_str("{\"op\":\"answer-fetch\",\"prefix\":");
-            q(prefix, s);
-            if let Some(method) = method {
-                s.push_str(",\"method\":");
-                q(method, s);
-            }
+            fetch_filter(prefix, method, s);
             s.push_str(",\"response\":");
             s.push_str(
                 &serde_json::json!({ "status": status, "headers": headers, "body": body })
@@ -533,8 +537,12 @@ fn step_json(step: &Step, s: &mut String) {
                 }
             }
         }
-        Step::ExpectText { target, value, .. } => {
-            s.push_str("{\"op\":\"expect-text\",\"target\":");
+        Step::ExpectText { target, value, .. } | Step::ExpectName { target, value, .. } => {
+            s.push_str(if matches!(step, Step::ExpectName { .. }) {
+                r#"{"op":"expect-name","target":"#
+            } else {
+                r#"{"op":"expect-text","target":"#
+            });
             q(target, s);
             s.push_str(",\"value\":");
             q(value, s);
@@ -622,6 +630,17 @@ fn step_json(step: &Step, s: &mut String) {
                 ",\"compare\":\"{}\",\"value\":{value}",
                 if *at_most { "<=" } else { "==" }
             ));
+        }
+        Step::ExpectFetch { assertion, .. } => {
+            s.push_str("{\"op\":\"expect-fetch\",\"prefix\":");
+            fetch_filter(&assertion.prefix, &assertion.method, s);
+            match &assertion.check {
+                FetchCheck::Times(times) => s.push_str(&format!(",\"times\":{times}")),
+                FetchCheck::HasHeader(name) => {
+                    s.push_str(",\"hasHeader\":");
+                    q(name, s);
+                }
+            }
         }
         Step::ExpectRequest {
             method, url, body, ..

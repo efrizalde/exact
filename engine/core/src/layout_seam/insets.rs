@@ -9,7 +9,7 @@ pub struct FontCalculation {
     pub reads_viewport: bool,
 }
 
-pub type FontResolver = fn(u32, [f32; 2], f32, f32) -> Option<FontCalculation>;
+pub type FontResolver = fn(u32, f64, [f32; 2], f32, f32) -> Option<FontCalculation>;
 pub(crate) const FONT_VIEWPORT: u8 = 1 << 4;
 pub(crate) const FONT_ROOT: u8 = 1 << 5;
 
@@ -89,9 +89,14 @@ impl Readers for Subscribed {
 }
 
 impl Insets {
-    pub(crate) fn font(&self, id: u32, root: f32, parent: f32) -> Option<FontCalculation> {
+    pub(crate) fn font(
+        &self,
+        (id, px): (u32, f64),
+        root: f32,
+        parent: f32,
+    ) -> Option<FontCalculation> {
         let (resolve, viewport) = self.font?;
-        resolve(id, viewport, root, parent)
+        resolve(id, px, viewport, root, parent)
     }
 
     fn update_font_viewport(

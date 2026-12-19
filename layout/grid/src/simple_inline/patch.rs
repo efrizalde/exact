@@ -184,7 +184,6 @@ fn verify_columns(
     cols: &mut [Track],
     clean_col_sample: &[Option<usize>; MAX_SIMPLE_COLS],
     col_gap: LayoutUnit,
-    basis_x: LayoutUnit,
     geom: &BoxGeometry,
     old_width: LayoutUnit,
     any_auto_col: bool,
@@ -200,14 +199,7 @@ fn verify_columns(
 
     let ncols = cols.len();
     if !any_auto_col {
-        let inner_x = finalize_simple_tracks(
-            cols,
-            col_gap,
-            Some(basis_x),
-            geom.limits[0][0],
-            geom.limits[0][1],
-            geom.align[0],
-        );
+        let inner_x = finalize_simple_tracks(cols, col_gap, geom, 0);
         if old_width != inner_x + geom.edges[0] {
             return None;
         }
@@ -242,14 +234,7 @@ fn verify_columns(
             cols[c].limit = Some(w);
         }
     }
-    let inner_x = finalize_simple_tracks(
-        cols,
-        col_gap,
-        Some(basis_x),
-        geom.limits[0][0],
-        geom.limits[0][1],
-        geom.align[0],
-    );
+    let inner_x = finalize_simple_tracks(cols, col_gap, geom, 0);
     for c in 0..ncols {
         if (was_auto_mask & (1u32 << c)) != 0 {
             cols[c].min = Breadth::Auto;
@@ -526,7 +511,6 @@ fn try_patch_prev_grid_inner(
         cols,
         &clean_col_sample,
         col_gap,
-        basis_x,
         &geom,
         old_size.width,
         any_auto_col,

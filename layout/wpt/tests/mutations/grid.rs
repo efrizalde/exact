@@ -1,11 +1,11 @@
-//! Grid checks written as a table of literal calls. Bind arguments directly to
-//! CSS and expectation values so no argument can introduce a script statement.
+//! Grid checks over literal arguments or pairs of track limits. Bind values
+//! directly to CSS and expectations so none can introduce a script statement.
 
 use super::{
     is_ident, parse_string_lit, skip_comments, ElementRef, ParsedScript, ScriptAction, MAX_ACTIONS,
 };
-use crate::css::Selectors;
-use std::collections::BTreeMap;
+use crate::{css::Selectors, document::Document};
+use std::collections::{BTreeMap, BTreeSet};
 
 struct Input<'a>(&'a str);
 
@@ -395,6 +395,248 @@ pub(super) fn parse(source: &str, entry: Option<&str>) -> Option<ParsedScript> {
         })
     {
         return None;
+    }
+    Some(ParsedScript {
+        actions,
+        has_done_call: true,
+        guard: None,
+    })
+}
+
+// Each phase consumes every binding exactly once, in the authored order.
+type Targets<'a> = BTreeMap<&'a str, (&'a str, usize)>;
+
+impl<'a> Input<'a> {
+    fn fresh_name(&mut self, names: &mut BTreeSet<&'a str>) -> Option<&'a str> {
+        let name = self.name()?;
+        names.insert(name).then_some(name)
+    }
+
+    fn list_name(&mut self, names: &mut BTreeSet<&'a str>) -> Option<&'a str> {
+        if !matches!(self.word()?, "let" | "const") {
+            return None;
+        }
+        let name = self.fresh_name(names)?;
+        self.expect("=")?;
+        Some(name)
+    }
+
+    fn track_list(&mut self) -> Option<Vec<&'a str>> {
+        self.expect("[")?;
+        let mut list = Vec::new();
+        loop {
+            let value = self.literal()?;
+            let pixels = value
+                .strip_suffix("px")
+                .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<u16>().is_ok());
+            if list.len() == MAX_ACTIONS
+                || !(pixels || matches!(value, "auto" | "min-content" | "max-content"))
+            {
+                return None;
+            }
+            list.push(value);
+            if self.eat("]") {
+                return Some(list);
+            }
+            self.expect(",")?;
+        }
+    }
+
+    fn exact_word(&mut self, word: &str) -> Option<()> {
+        (self.word()? == word).then_some(())
+    }
+
+    fn exact_literal(&mut self, text: &str) -> Option<()> {
+        (self.literal()? == text).then_some(())
+    }
+
+    fn each(&mut self, list: &str, names: &mut BTreeSet<&'a str>) -> Option<&'a str> {
+        self.exact_word(list)?;
+        self.expect(".forEach(")?;
+        self.expect("function")?;
+        self.expect("(")?;
+        let value = self.fresh_name(names)?;
+        self.expect(")")?;
+        self.expect("{")?;
+        Some(value)
+    }
+
+    fn join_pair(&mut self, low: &str, separator: &str, high: &str) -> Option<()> {
+        self.expect("+")?;
+        self.exact_word(low)?;
+        self.expect("+")?;
+        self.exact_literal(separator)?;
+        self.expect("+")?;
+        self.exact_word(high)
+    }
+
+    fn end_assignment(&mut self) -> Option<()> {
+        if self.eat(";") {
+            return Some(());
+        }
+        let tail = self.0.trim_start_matches(crate::document::js_space);
+        self.0[..self.0.len() - tail.len()]
+            .contains(super::LINE_END)
+            .then_some(())
+    }
+
+    fn targets(
+        &mut self,
+        names: &mut BTreeSet<&'a str>,
+        ids: &BTreeMap<String, usize>,
+    ) -> Option<Targets<'a>> {
+        let mut targets = Targets::new();
+        while matches!(Input(self.0).word()?, "var" | "let" | "const") {
+            self.word()?;
+            let name = self.fresh_name(names)?;
+            self.expect("=")?;
+            self.expect("document.getElementById(")?;
+            let id = self.literal()?;
+            self.expect(");")?;
+            if !id.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                || targets.len() == MAX_ACTIONS
+            {
+                return None;
+            }
+            targets.insert(name, (id, *ids.get(id)?));
+        }
+        (!targets.is_empty()).then_some(targets)
+    }
+
+    fn renames(&mut self, mut targets: Targets, low: &str, high: &str) -> Option<()> {
+        while !targets.is_empty() {
+            let (id, _) = targets.remove(self.word()?)?;
+            self.expect(".id")?;
+            self.expect("=")?;
+            self.exact_literal(&format!("{id}-"))?;
+            self.join_pair(low, "-", high)?;
+            self.end_assignment()?;
+        }
+        Some(())
+    }
+
+    fn tracks(
+        &mut self,
+        mut targets: Targets,
+        low: &str,
+        high: &str,
+    ) -> Option<Vec<(usize, &'static str)>> {
+        let mut edits = Vec::new();
+        while !targets.is_empty() {
+            let (_, index) = targets.remove(self.word()?)?;
+            self.expect(".style.")?;
+            let prop = match self.word()? {
+                "gridTemplateColumns" => "grid-template-columns",
+                "gridTemplateRows" => "grid-template-rows",
+                _ => return None,
+            };
+            self.expect("=")?;
+            self.exact_literal("minmax(")?;
+            self.join_pair(low, ", ", high)?;
+            self.expect("+")?;
+            self.exact_literal(")")?;
+            self.expect(";")?;
+            edits.push((index, prop));
+        }
+        Some(edits)
+    }
+
+    fn checks(&mut self, mut targets: Targets<'a>) -> Option<Vec<(&'a str, usize)>> {
+        let mut checks = Vec::new();
+        while !targets.is_empty() {
+            self.expect("checkLayout(")?;
+            self.exact_literal("#")?;
+            self.expect("+")?;
+            checks.push(targets.remove(self.word()?)?);
+            self.expect(".id,")?;
+            self.expect("false")?;
+            self.expect(");")?;
+        }
+        Some(checks)
+    }
+}
+
+/// A nested pair of literal lists supplies the arguments to minmax().
+/// Each iteration renames the elements, writes their tracks, then checks
+/// each new ID. A unique ID with no effect on the cascade lets the reader
+/// keep the element index throughout the incremental layout.
+pub(super) fn track_pairs(source: &str, entry: &str, doc: &Document<'_>) -> Option<ParsedScript> {
+    let mut input = Input(source);
+    if !input.eat(r#""use strict";"#) {
+        input.eat("'use strict';");
+    }
+    if !super::global_function_name(entry) {
+        return None;
+    }
+    input.exact_word("function")?;
+    input.exact_word(entry)?;
+    input.expect("()")?;
+    input.expect("{")?;
+    let mut names = BTreeSet::new();
+    let upper = input.list_name(&mut names)?;
+    let maxima = input.track_list()?;
+    input.expect(";")?;
+    let lower = input.list_name(&mut names)?;
+    input.exact_word(upper)?;
+    input.expect(".concat(")?;
+    let mut minima = maxima.clone();
+    minima.extend(input.track_list()?);
+    input.expect(");")?;
+    if !doc.stable_when_logging()
+        || doc
+            .rules
+            .iter()
+            .any(|r| r.reads_attributes() || r.reads_id())
+    {
+        return None;
+    }
+    let mut ids = BTreeMap::new();
+    for (index, element) in doc.elements.iter().enumerate() {
+        if let Some(id) = element.attrs.get("id") {
+            if ids.insert(id.clone(), index).is_some() {
+                return None;
+            }
+        }
+    }
+    let targets = input.targets(&mut names, &ids)?;
+    // Count all three operations, including each ID assignment.
+    if minima.len() * maxima.len() * targets.len() * 3 > MAX_ACTIONS {
+        return None;
+    }
+    let low = input.each(lower, &mut names)?;
+    let high = input.each(upper, &mut names)?;
+    input.renames(targets.clone(), low, high)?;
+    let edits = input.tracks(targets.clone(), low, high)?;
+    let checks = input.checks(targets)?;
+    input.expect("});")?;
+    input.expect("});")?;
+    input.expect("done();")?;
+    input.expect("}")?;
+    if !skip_comments(input.0).ok()?.is_empty() {
+        return None;
+    }
+    let mut actions = Vec::new();
+    for min in minima {
+        for max in &maxima {
+            for &(index, prop) in &edits {
+                actions.push(ScriptAction::SetStyle {
+                    target: ElementRef::Index(index),
+                    prop: prop.to_owned(),
+                    value: format!("minmax({min}, {max})"),
+                });
+            }
+            for &(id, index) in &checks {
+                if ids.insert(format!("{id}-{min}-{max}"), index).is_some() {
+                    return None;
+                }
+                actions.push(ScriptAction::CheckTargets {
+                    targets: vec![ElementRef::Index(index)],
+                });
+            }
+        }
     }
     Some(ParsedScript {
         actions,

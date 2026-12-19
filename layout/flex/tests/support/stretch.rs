@@ -138,3 +138,72 @@ fn nested_flex_keeps_its_stretch_minimum_when_a_baseline_requires_measurement() 
         assert_eq!(children(&tree)[0].1.height, px(120.), "budget {budget}");
     }
 }
+
+#[test]
+fn a_vertical_baseline_row_gives_a_nested_column_its_used_content_height() {
+    let solve = |wrap, budget| {
+        let mut tree = SimpleTree::default();
+        let writing = Writing {
+            mode: WritingMode::VerticalRl,
+            ..Default::default()
+        };
+        let root = tree.insert(
+            None,
+            BoxStyle {
+                writing,
+                size: [LengthValue::Px(100.), LengthValue::Px(200.)],
+                flex_wrap: wrap,
+                align_items: AlignItems::Baseline,
+                ..container()
+            },
+        );
+        let column = tree.insert(
+            Some(root),
+            BoxStyle {
+                size: [LengthValue::Px(160.), LengthValue::Px(40.)],
+                min_size: [LengthValue::Auto, LengthValue::Px(0.)],
+                flex_direction: FlexDirection::Column,
+                padding: [LengthValue::Percent(0.3); 4],
+                margin: [LengthValue::Percent(0.1); 4],
+                ..container()
+            },
+        );
+        tree.insert(
+            Some(column),
+            BoxStyle {
+                size: [
+                    LengthValue::Px(10.),
+                    LengthValue::Keyword(SizeKeyword::Stretch),
+                ],
+                flex_shrink: 0.,
+                ..container()
+            },
+        );
+        tree.insert(
+            Some(root),
+            BoxStyle {
+                writing,
+                size: [LengthValue::Px(20.); 2],
+                ..container()
+            },
+        );
+        let space = ConstraintSpace {
+            writing,
+            ..Default::default()
+        };
+        run(tree, root, space, flex_factory, budget).0
+    };
+    for wrap in [FlexWrap::Nowrap, FlexWrap::Wrap] {
+        let sliced = solve(wrap, 1);
+        let child =
+            |index: usize| sliced.fragments[index].children.get(0).unwrap().fragment.0 as usize;
+        let column = child(sliced.root.0 as usize);
+        let inner = &sliced.fragments[child(column)];
+        assert!(inner.size.height > LayoutUnit::ZERO);
+        assert_eq!(
+            inner.size.height,
+            sliced.fragments[column].size.height - px(60.)
+        );
+        assert_eq!(solve(wrap, u32::MAX), sliced);
+    }
+}

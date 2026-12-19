@@ -47,7 +47,7 @@ fn device(
     handle.join().unwrap().unwrap();
 }
 
-pub(super) fn channels(
+pub(in crate::desktop) fn channels(
     entry: LaunchUrl,
     #[cfg(feature = "commands")] commands: bool,
 ) -> (worker::Channels, Pages) {
@@ -84,12 +84,22 @@ fn launch(
     let path = root.join("app.contract");
     std::fs::write(&path, source).unwrap();
     let compiled = contract::compile_path_collection_mapped(&path).unwrap();
-    let (app, plan) = api::origin::describe(root, compiled.envelope, false).unwrap();
+    let (app, plan) = match std::fs::read_to_string(root.join("app.ts")) {
+        #[cfg(feature = "script")]
+        Ok(source) => {
+            let module = exact_js_ibex_compile::compile_module("app.ts", &source)
+                .unwrap()
+                .bytes;
+            api::origin::describe_script(root, compiled.envelope, false, module)
+        }
+        _ => api::origin::describe(root, compiled.envelope, false),
+    }
+    .unwrap();
     let bytes = api::encode(&app, &plan).unwrap();
-    let (app, envelope) = api::origin::decode(&bytes).unwrap();
+    let (app, envelope) = decode(&bytes, app.provider(&plan)).unwrap();
     entry.check(envelope.plan()).unwrap();
     #[cfg(feature = "commands")]
-    let commands = app.provider(&plan) == api::Provider::OriginCommands;
+    let commands = app.provider(&plan) != api::Provider::Origin;
     let (channels, pages) = channels(
         entry,
         #[cfg(feature = "commands")]
@@ -822,6 +832,8 @@ component Notebook:
       if top(nav).name == "note":
         text `Detail ${top(nav).params.id}`
       else:
+        if !pending(notes):
+          text "Ready"
         input value=draft input=edit aria-label="Number"
         link href=path("note", draft) aria-label="Read note":
           text "Read note"
@@ -843,7 +855,8 @@ component Notebook:
         LaunchUrl::default(),
         |input, pages| {
             let send = |a| input.send(a).unwrap();
-            let list = wait_for(input, pages, |f| target(f, "Read note").is_some());
+            // Opening the list changes the revision and retires the link's handler.
+            let list = wait_for(input, pages, |f| target(f, "Ready").is_some());
             send(Action::Presented(list.receipt.id));
             let row = list
                 .controls
@@ -960,4 +973,98 @@ component Notebook:
     assert_eq!(list.url, "/");
     send(Action::End);
     other.join().unwrap().unwrap();
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_text_commands_reach_an_unchanged_device_frame() {
+    let project = tempfile::tempdir().unwrap();
+    let source = include_str!("../../../../apps/notes/fixtures/local/app.contract")
+        .replace(
+            "  action add:",
+            "  action choose:\n    selectText(\"note\")\n  action add:",
+        )
+        .replace("input value=draft", "input id=\"note\" value=draft")
+        .replace(
+            r#"button "Add note" press=add"#,
+            r#"button "Choose" press=choose"#,
+        );
+    device(
+        project.path(),
+        &source,
+        LaunchUrl::default(),
+        |input, pages| {
+            let first = wait_for(input, pages, |f| target(f, "Choose").is_some());
+            let button = target(&first, "Choose").unwrap();
+            let field = target(&first, "New note").unwrap();
+            input.send(Action::Presented(first.receipt.id)).unwrap();
+            input.send(Action::Press(button)).unwrap();
+            let command = page(pages);
+            assert_eq!(
+                command.aim,
+                [(
+                    field.node,
+                    crate::host::Aimed::Edit(exact_core_engine::EditorCommand::Select)
+                )]
+            );
+            input.send(Action::Presented(command.receipt.id)).unwrap();
+            input.send(Action::Size(522, 462)).unwrap();
+            let resized = wait_for(input, pages, |f| f.size == (522, 462));
+            assert!(resized.aim.is_empty());
+        },
+    );
+}
+
+#[cfg(feature = "script")]
+#[test]
+fn seeded_notebook_script_recovers_and_closing_still_saves_the_note() {
+    let root = tempfile::tempdir().unwrap();
+    let source = include_str!("../../../../apps/notes/fixtures/local/app.contract")
+        .replace("  resource wall", "  resource summary = heading(draft) as shape string else empty()\n  resource wall")
+        .replace("    column gap=8:", "    column gap=8:\n      text summary\n      if failed(summary):\n        text \"Preview failed\"");
+    std::fs::write(
+        root.path().join("app.ts"),
+        r#"
+        export function heading(s: string): string {
+            if (s === "fail") throw new Error("No preview");
+            return "Title " + (s || "empty");
+        }"#,
+    )
+    .unwrap();
+    device(
+        root.path(),
+        &source,
+        LaunchUrl::default(),
+        |input, pages| {
+            let first = wait_for(input, pages, |f| {
+                target(f, "New note").is_some() && target(f, "Title empty").is_some()
+            });
+            let field = target(&first, "New note").unwrap();
+            let send = |action| input.send(action).unwrap();
+            send(Action::Presented(first.receipt.id));
+            send(Action::Editor(field, 1, true));
+            send(Action::Edit(field, 1, "fail".into()));
+            let failed = wait_for(input, pages, |f| target(f, "Preview failed").is_some());
+            send(Action::Presented(failed.receipt.id));
+            send(Action::Edit(field, 2, "Elm".into()));
+            send(Action::Edit(field, 3, "Oak".into()));
+            let ready = wait_for(input, pages, |f| target(f, "Title Oak").is_some());
+            assert!(target(&ready, "Preview failed").is_none());
+            send(Action::Presented(ready.receipt.id));
+            send(Action::Edit(field, 4, "Pine".into()));
+            send(Action::Press(target(&ready, "Add note").unwrap()));
+        },
+    );
+    device(
+        root.path(),
+        &source,
+        LaunchUrl::default(),
+        |input, pages| {
+            wait_for(input, pages, |f| {
+                f.controls
+                    .iter()
+                    .any(|c| c.meta.test_id.as_deref() == Some("open-Pine"))
+            });
+        },
+    );
 }

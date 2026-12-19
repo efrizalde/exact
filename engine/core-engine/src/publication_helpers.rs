@@ -39,7 +39,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         };
         // Only declaration facts are shared. A control's live role and value
         // still select its kind each time the row is projected.
-        #[cfg(exact_host_appkit)]
+        #[cfg(any(exact_host_appkit, all(target_os = "linux", not(exact_core_no_std))))]
         if const { SELECT & exact_core_plan::WINDOWS != 0 } {
             return *self
                 .repeated
@@ -65,6 +65,12 @@ pub(super) fn header_flags<const SELECT: u32>(
     } else {
         0
     }
+}
+
+pub(super) fn custom_radio_group<const SELECT: u32>(role: u32, row: &TextNode) -> bool {
+    SELECT & exact_core_plan::PROPERTY_WORDS != 0
+        && role == exact_scene::Role::Radiogroup as u32
+        && row.layout.is_some_and(|layout| layout.appearance & 3 == 2)
 }
 
 pub(super) fn editor_flags(kind: Kind, row: &TextNode) -> u32 {

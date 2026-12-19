@@ -1,0 +1,13 @@
+component App:
+  state email = "  "
+  state shown = true
+  action toggle:
+    email = email == "  " ? "filled" : "  "
+  view:
+    main width="100%" height="100%":
+      if shown:
+        list listStyle="inset-grouped" flex=1:
+          section:
+            button "Continue" press=toggle disabled=(email.trim() == "") testId="send"
+          section:
+            button "Toggle" press=toggle testId="toggle"

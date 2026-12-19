@@ -10,7 +10,7 @@ test('an offline file draws the native simulation and reopens with one input own
   let browser;
   try {
     const html = join(dir, 'game.html');
-    const build = Bun.spawnSync(['bun', join(import.meta.dir, 'build.mjs'), html]);
+    const build = Bun.spawnSync([process.execPath, join(import.meta.dir, 'build.mjs'), html]);
     expect(build.exitCode, build.stderr.toString()).toBe(0);
     const native = Bun.spawnSync(['cargo', 'run', '--quiet', '--manifest-path',
       join(import.meta.dir, '../../Cargo.toml'), '--example', 'canvas2d_schema', '--', '--replay']);

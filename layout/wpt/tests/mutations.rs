@@ -40,8 +40,8 @@ pub enum ScriptAction {
     ForceLayout,
     /// `checkLayout(selector, done)` call.
     Check { selectors: Selectors, done: bool },
-    /// `evaluateStyleChange` / `evaluateStyleChangeMultiple` check: records the
-    /// expectations on the named elements and checks those elements directly.
+    /// A selector whose matches are known by element identity after a rename
+    /// or a phase change in the style-change helper.
     CheckTargets { targets: Vec<ElementRef> },
 }
 
@@ -340,10 +340,13 @@ pub fn parse_script(
     if let Some(name) = entry {
         if let Some(body) = extract_named_function(source, name)? {
             return parse_mutation_body(body, allow_style_change, doc).or_else(|error| {
-                if !load_recheck
-                    || allow_style_change
-                    || !source.trim_start().starts_with("function")
-                {
+                if allow_style_change {
+                    return Err(error);
+                }
+                if !load_recheck {
+                    return grid::track_pairs(source, name, doc).ok_or(error);
+                }
+                if !source.trim_start().starts_with("function") {
                     return Err(error);
                 }
                 box_sizing_recheck(body, doc).ok_or(error)

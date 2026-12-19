@@ -19,7 +19,7 @@ use alloc::collections::BTreeMap as HashMap;
 pub(super) struct Body<'a> {
     tables: [&'a [u8]; ROW_WIDTHS.len()],
     header_slots: [u32; HEADER_SLOT_BITS.len()],
-    code_len: usize,
+    pub(super) code: &'a [u8],
     regions_at: usize,
 }
 
@@ -124,12 +124,11 @@ impl<'a> Body<'a> {
                 reader.bytes(len)?;
             }
         }
-        let code_len = if (pool_mask & 2) != 0 {
+        let code = if (pool_mask & 2) != 0 {
             let n = reader.count()?;
-            reader.bytes(n)?;
-            n
+            reader.bytes(n)?
         } else {
-            0
+            &[]
         };
         if (pool_mask & 4) != 0 {
             let data_len = reader.count()?;
@@ -192,7 +191,7 @@ impl<'a> Body<'a> {
         Ok(Self {
             tables,
             header_slots,
-            code_len,
+            code,
             regions_at,
         })
     }
@@ -296,7 +295,7 @@ impl<'a> Body<'a> {
             }
             if site.argument.len == 0
                 || u64::from(site.argument.offset) + u64::from(site.argument.len)
-                    > self.code_len as u64
+                    > self.code.len() as u64
             {
                 return Err(bad(Refusal::Argument));
             }

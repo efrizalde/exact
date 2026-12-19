@@ -284,8 +284,8 @@ export const sections = [{ title: 'Learn', tab: 'learn', pages: [
     write('web/src/mod.rs', 'fn a() {}\nfn b() {}\n');
     write('apps/demo/README.md', '# Demo\n\n## See [the *guide*](other.md)\n');
     write('docs/missing.md', '# Exists under docs but not above repo root\n');
-    write('docs/site/pages/start.md', '# Start\n\nOpen [the repo](../../@main/) or [the guide](../../@main/web/GUIDE.md).\n');
-    write('web/GUIDE.md', '# Guide\n\nSee [code](src/mod.rs#L1-L2), [demo](../apps/demo/), and [section](../apps/demo/README.md#see-the-guide).\n');
+    write('docs/site/pages/start.md', '# Start\n\nOpen [the repo](../../@main/) or [the guide](../../@main/web/GUIDE.md).\n\n## Setup\n\nSteps.\n');
+    write('web/GUIDE.md', '# Guide\n\nSee [code](src/mod.rs#L1-L2), [demo](../apps/demo/), [section](../apps/demo/README.md#see-the-guide), and [start](../docs/site/pages/start.md#setup).\n');
 
     const okRun = Bun.spawnSync([process.execPath, 'tools/gen.ts'], { cwd: dir });
     expect(okRun.stderr.toString()).toBe('');
@@ -293,6 +293,9 @@ export const sections = [{ title: 'Learn', tab: 'learn', pages: [
     const guideData = readFileSync(join(dir, 'content/guide.ts'), 'utf8');
     expect(guideData).toContain('/tree/');
     expect(guideData).toContain('/apps/demo"');
+    const markdown = readFileSync(join(dir, 'assets/markdown/guide.md'), 'utf8');
+    expect(markdown).toContain('/docs/start.md#setup)');
+    expect(guideData).toContain('"/docs/start#setup"');
     const startData = readFileSync(join(dir, 'content/start.ts'), 'utf8');
     expect(startData).toContain('/tree/');
 

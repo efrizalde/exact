@@ -19,7 +19,7 @@ from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED
 
 BUNDLETOOL = "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29"
 LIB = "lib/arm64-v8a/libexact_android.so"
-SYMBOL = "symbols/arm64-v8a/libexact_android.so"
+SURFACE = "lib/arm64-v8a/libexact_surface.so"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 
 
@@ -83,14 +83,32 @@ def source_id(app):
     return digest(encode(files))
 
 
-def identity(app):
-    config = json.loads((app / "app.json").read_bytes())
+def identity(app, platform):
+    return manifest_identity(json.loads((app / "app.json").read_bytes()), platform)
+
+
+def manifest_identity(config, platform):
     info = config.get("app", config)
     identifier, label = info["id"], info["name"]
     check(re.fullmatch(r"[A-Za-z][\w-]*(\.[A-Za-z][\w-]*)+", identifier, re.ASCII)
           and label.strip(), "invalid app identity")
     check(config.get("id", identifier) == identifier, "app identifiers disagree")
+    if platform == "android":
+        identifier = identifier.replace("-", "_")
     return identifier, label
+
+
+def android_world(app):
+    # Derive the expected payload from the app, independently of the worker archive.
+    worlds = json.loads((app / "app.json").read_bytes()).get("worlds")
+    if worlds is None or worlds == {}:
+        return None
+    check(isinstance(worlds, dict) and set(worlds) == {"world"} and isinstance(worlds["world"], str),
+          "declare a single Android world in worlds.world")
+    package = worlds["world"].strip()
+    stem = package.removeprefix("exact-game-")
+    check(re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_-]*", package) and stem, "invalid Android world package")
+    return stem
 
 
 def version_check(version, build):
@@ -175,43 +193,81 @@ def elf(data, symbols):
     return note[16:].hex(), digest(content[b".text"])
 
 
-def android_input(root):
+def android_libraries(world):
+    return {"native": LIB, "surface": SURFACE} if world else {"native": LIB}
+
+
+def symbol_path(lib):
+    return "symbols/" + lib.removeprefix("lib/")
+
+
+def android_input(root, world):
     base = root / "base.zip"
     names = members(base)
-    required = {"manifest/AndroidManifest.xml", "resources.pb", LIB, "assets/app.plan", "dex/classes.dex"}
+    libraries = android_libraries(world)
+    required = {"manifest/AndroidManifest.xml", "resources.pb", "assets/app.plan", "dex/classes.dex",
+                *libraries.values()}
+    if world:
+        required.update({"assets/world.name", f"assets/{world}.shaders"})
+        if world == "plant-life":
+            required.add(f"assets/{world}.assets")
     # The compiler omits the launch manifest for plans without launch requests.
     if "assets/launch.exls" in names:
         required.add("assets/launch.exls")
-    check(required <= names and all(n in required or n.startswith(("assets/", "res/"))
-          or re.fullmatch(r"dex/classes[0-9]+\.dex", n) for n in names), "invalid base module")
+    missing = required - names
+    check(not missing, f"base module lacks {', '.join(sorted(missing))}")
+    for name in names - required:
+        if name.startswith("assets/"):
+            check(name != "assets/world.name" and not name.endswith((".shaders", ".assets")),
+                  f"unexpected world file {name}")
+        else:
+            check(name.startswith("res/") or re.fullmatch(r"dex/classes[0-9]+\.dex", name),
+                  f"unexpected base module entry {name}")
     check("assets/exact-origin.txt" not in names, "origin override in bundle")
     with ZipFile(base) as z:
         check(all(z.getinfo(n).file_size for n in required), "empty base module entry")
-        identity = elf(z.read(LIB), False)
-        check(elf((root / SYMBOL).read_bytes(), True) == identity, "native symbol mismatch")
-        return identity[0], digest(z.read("assets/app.plan"))
+        if world:
+            check(z.read("assets/world.name") == world.encode(), "wrong Android world name")
+        result = {"plan": digest(z.read("assets/app.plan"))}
+        for key, lib in libraries.items():
+            identity = elf(z.read(lib), False)
+            check(elf((root / symbol_path(lib)).read_bytes(), True) == identity,
+                  f"native symbol mismatch for {lib}")
+            result[key] = identity[0]
+        return result
 
 
 def android_manifest(xml, meta):
     manifest = XML.fromstring(xml)
     app = manifest.find("application")
+    sdk = manifest.find("uses-sdk")
     check(manifest.get("package") == meta["id"] and
           manifest.get(ANDROID + "versionCode") == meta["build"] and
           manifest.get(ANDROID + "versionName") == meta["version"] and
           app is not None and app.get(ANDROID + "label") == meta["name"] and
           all(app.get(ANDROID + k, "false") == "false"
               for k in ("debuggable", "testOnly", "usesCleartextTraffic")) and
-          int(manifest.find("uses-sdk").get(ANDROID + "targetSdkVersion")) >= 36 and
+          int(sdk.get(ANDROID + "targetSdkVersion")) >= 36 and
           (meta["rehearsal"] or app.get(ANDROID + "icon")),
           "unexpected release manifest")
+    if meta.get("world"):
+        check(sdk.get(ANDROID + "minSdkVersion") == "33" and any(
+            feature.get(ANDROID + "name") == "android.hardware.vulkan.version"
+            and feature.get(ANDROID + "required") == "true"
+            and int(feature.get(ANDROID + "version", "0"), 0) == 0x401000
+            for feature in manifest.findall("uses-feature")),
+            "expected Android API 33 and Vulkan 1.1 for the world renderer")
 
 
 def android_product(root, meta):
     files = set(meta["files"])
-    check({"base.zip", SYMBOL} <= files, "expected base.zip and arm64 symbols")
-    check(files <= {"base.zip", SYMBOL, "symbols/mapping.txt"}, "extra worker files")
+    world = meta.get("world")
+    required = {"base.zip", *(symbol_path(lib) for lib in android_libraries(world).values())}
+    check(required <= files, "expected base.zip and arm64 symbols")
+    check(files <= required | {"symbols/mapping.txt"}, "extra worker files")
     check("-" not in meta["id"], "invalid Android application ID")
-    check(android_input(root) == (meta["native"], meta["plan"]), "worker plan or native mismatch")
+    measured = android_input(root, world)
+    check(all(meta[key] == value for key, value in measured.items()), "worker plan or native mismatch")
 
 
 # A certificate listing cannot establish that the effective key password works.
@@ -289,7 +345,8 @@ def sign_android(root, meta, work, out):
             if name.startswith(("assets/", "lib/", "dex/")):
                 check(before.read(name) == after.read("base/" + name), "bundle payload changed")
     with ZipFile(out / "symbols.zip", "x", ZIP_DEFLATED) as archive:
-        archive.write(root / SYMBOL, SYMBOL.removeprefix("symbols/"))
+        for lib in android_libraries(meta.get("world")).values():
+            archive.write(root / symbol_path(lib), lib.removeprefix("lib/"))
     mapping = root / "symbols/mapping.txt"
     if mapping.exists():
         shutil.copyfile(mapping, out / "mapping.txt")
@@ -430,7 +487,9 @@ def require_simple_app(info, signed, entries):
           "use an externally signed archive for additional capabilities")
     check(not any(n.startswith(("PlugIns/", "Watch/", "Frameworks/", "AppClips/"))
                   or n.endswith(".dylib") or any(p.endswith((".framework", ".appex", ".app"))
-                  for p in Path(n).parts) for n in entries), "nested code requires an external archive")
+                  for p in Path(n).parts) for n in entries),
+          "The simple iOS archive cannot contain nested code. Use ios-archive to import an "
+          "externally signed App Store archive or ios-payload to build an unsigned IPA for AppDrop signing.")
     check(info.get("DTPlatformName") == "iphoneos" and info.get("DTPlatformBuild")
           and info.get("DTXcode") and info.get("DTSDKName", "").startswith("iphoneos")
           and info.get("CFBundleIcons", {}).get("CFBundlePrimaryIcon", {}).get("CFBundleIconName"),
@@ -510,9 +569,32 @@ def apple_archive(archive, meta, signed=True):
     return native, plan
 
 
+def apple_purposes(bundle):
+    info = plistlib.loads((bundle / "Info.plist").read_bytes())
+    return {key: value for key, value in info.items() if key.endswith("UsageDescription")}
+
+
+def check_apple_purposes(archive, config):
+    declared = config.get("apple", {}).get("permissions", {})
+    check(isinstance(declared, dict), "Use an object for app.json apple.permissions.")
+    if not declared:
+        return
+    purposes = apple_purposes(only(archive / "Products/Applications", "*.app"))
+    for key, text in declared.items():
+        field = f"app.json apple.permissions.{key}"
+        check(isinstance(text, str) and text.strip(), f"Supply a nonblank purpose in {field}.")
+        actual = purposes.get(key)
+        if not isinstance(actual, str) or actual.strip() != text.strip():
+            reason = "differs from" if key in purposes else "is missing the purpose from"
+            raise ValueError(f"The archived app's Info.plist {reason} {field}. "
+                             "Rebuild with that purpose. For a dependency without a provider, "
+                             "use ios-archive to import a signed archive that includes it.")
+
+
 def apple_resources(app):
     launch = app / "launch.exls"
-    return sha(app / "PrivacyInfo.xcprivacy"), sha(launch) if launch.exists() else None
+    return (sha(app / "PrivacyInfo.xcprivacy"), sha(launch) if launch.exists() else None,
+            apple_purposes(app))
 
 
 def sign_apple(root, meta, work, out):
@@ -551,7 +633,7 @@ def sign_apple(root, meta, work, out):
     (app / binary).chmod(0o755)
     check(apple_product(app, meta, True) == expected, "export changed native identity or plan")
     check(apple_resources(app) == approved,
-          "export changed approved launch or privacy resources")
+          "export changed approved launch data, privacy manifest or usage descriptions")
     if unsigned:
         shutil.make_archive(str(out / "signed.xcarchive"), "zip", root, archive.name)
     shutil.make_archive(str(out / "symbols"), "zip", archive, "dSYMs")
@@ -564,13 +646,19 @@ def approve(app, root, approval, platform, version, build):
     products = ("android",) if platform == "android" else ("ios-archive", "ios")
     check(meta["platform"] == platform and meta["product"] in products,
           "worker product or platform mismatch")
-    check(meta["source"] == source_id(app) and identity(app) == (meta["id"], meta["name"]),
-          "source or app identity mismatch")
+    check(meta["source"] == source_id(app), "source mismatch")
+    config = json.loads((app / "app.json").read_bytes())
+    check(manifest_identity(config, platform) == (meta["id"], meta["name"]), "app identity mismatch")
     version_check(meta["version"], meta["build"])
     check((not version or version == meta["version"]) and (not build or build == meta["build"]),
           "version or build number differs from worker")
     fields = {"schema", "files", "id", "name", "version", "build", "source", "platform",
               "product", "rehearsal", "compiler", "native", "plan"}
+    if platform == "android":
+        world = android_world(app)
+        check(world == meta.get("world"), "worker world differs from app.json")
+        if world:
+            fields.update({"world", "surface"})
     check(set(meta) == fields and re.fullmatch(r"[0-9a-f]{40}", meta["compiler"])
           and re.fullmatch(r"[0-9a-f]{64}", meta["plan"]), "invalid worker metadata")
     check(meta["rehearsal"] or not meta["id"].startswith("com.example."),
@@ -579,6 +667,7 @@ def approve(app, root, approval, platform, version, build):
         check(all(name.startswith("App.xcarchive/") for name in meta["files"]), "extra worker files")
         check(re.fullmatch(r"[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", meta["native"]),
               "invalid archive UUID")
+        check_apple_purposes(root / "App.xcarchive", config)
     origin = "local-unattested"
     if os.getenv("EXACT_WORKER_PUBLIC_KEY") or os.getenv("EXACT_WORKER_SIGNATURE"):
         run("openssl", "dgst", "-sha256", "-verify", require("EXACT_WORKER_PUBLIC_KEY"),

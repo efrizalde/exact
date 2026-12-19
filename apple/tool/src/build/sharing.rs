@@ -10,8 +10,7 @@ pub(super) fn uses_open_url(plan: &exact_plan::Plan) -> bool {
     any_command(plan, |name, n| name == "openURL" && n == 1)
 }
 
-/// The admission key and reason when UIKit cannot run the host commands `plan`
-/// issues. The build, `exact check ios` and the resident preflight refuse alike.
+/// The build, iOS check and resident preflight share the limits of each session.
 pub(crate) fn command_refusal(
     plan: &exact_plan::Plan,
     canvas: bool,
@@ -25,6 +24,12 @@ pub(crate) fn command_refusal(
     }
     if !canvas && !origin {
         return None;
+    }
+    if crate::selection::scroll_drag_start(plan) {
+        return Some((
+            "handlers.event.scrolldragstart",
+            "scrolldragstart requires the captured UIKit session",
+        ));
     }
     let editors = editor_commands(plan, false);
     if editors.select_text {

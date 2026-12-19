@@ -604,6 +604,7 @@ component App:
   action openEditor:
     editing = true
   state body = "(🐱)"
+  state edits = 0
   state offset = 0
   state range = ""
   state ready = false
@@ -611,6 +612,7 @@ component App:
   state selected = ""
   action edit(value: string, e: InputEvent):
     body = value
+    edits = edits + 1
     offset = e.selectionEnd
   action move(e: InputEvent):
     range = (ready ? "" : "loading ") + e.selectionStart.toString() + "/" + e.selectionEnd.toString()
@@ -641,6 +643,7 @@ component App:
         column navigationKey=entry.id.toString():
           LinkTool()
       text body markup="markdown" testId="caption" data-markdown-preview="true" data-markdown-links="true" data-markdown-tables="true"
+      text edits.toString() testId="edits"
       text offset.toString() testId="offset"
       text range testId="range"
       text facts testId="facts"
@@ -703,12 +706,80 @@ component LinkTool:
     await field.press('ControlOrMeta+z');
     await field.press('ControlOrMeta+Shift+z');
     expect(await value()).toBe('(**🐱**)');
+    const edits=async()=>Number(await page.getByTestId('edits').textContent());
+    const rows=Array(32).fill('🐱 &lt; <em>café</em>');
+    const source='('+rows.join('\n')+')',bold='('+rows.map(s=>'**'+s+'**').join('\n')+')';
+    await field.fill(source);
+    await field.evaluate(n=>n.setSelectionRange(1,n.value.length-1));
+    const before=await edits();
+    // Count native inputs before the editor can coalesce them. Slicing
+    // the draft and the insertion should visit each string at most once.
+    const finish=await field.evaluateHandle(n=>{
+      let native=0,units=0;
+      const slice=String.prototype.slice;
+      const count=e=>{
+        if(e.target!==n)return;
+        String.prototype.slice=slice;
+        if(e.isTrusted)native++;
+      };
+      window.addEventListener('input',count,true);
+      String.prototype.slice=function(...args){
+        const part=slice.apply(this,args);
+        units+=part.length;
+        return part;
+      };
+      return ()=>{
+        String.prototype.slice=slice;
+        window.removeEventListener('input',count,true);
+        return {native,units};
+      };
+    });
+    await page.keyboard.press('ControlOrMeta+b');
+    const work=await finish.evaluate(read=>read());
+    expect(await value()).toBe(bold);
+    expect(await edits()).toBe(before+1);
+    expect(work.native).toBe(styled?0:1);
+    expect(work.units).toBeLessThanOrEqual(source.length+bold.length);
+    await show('offset',String(bold.length-3));
+    expect(await field.evaluate(n=>[n.selectionStart,n.selectionEnd])).toEqual([3,bold.length-3]);
+    await field.press('ControlOrMeta+z');
+    expect(await value()).toBe(source);
+    await field.press('ControlOrMeta+Shift+z');
+    expect(await value()).toBe(bold);
+    expect(await edits()).toBe(before+3);
+    if(!styled&&!dev){
+      // Assigning the final value can hide a lost undo step on either fallback.
+      for(const [line,refuse] of [['a\0b',false],['ab',true]]){
+        await field.fill(line+'\nc');
+        await field.press('ControlOrMeta+a');
+        const count=await edits();
+        if(refuse)await page.evaluate(()=>{
+          const exec=document.execCommand.bind(document);
+          document.execCommand=(name,...args)=>name!=='insertHTML'&&exec(name,...args);
+        });
+        try{await field.press('ControlOrMeta+b')}
+        finally{if(refuse)await page.evaluate(()=>delete document.execCommand)}
+        expect(await value()).toBe('**'+line+'**\n**c**');
+        expect(await edits()).toBe(count+1);
+        await field.press('ControlOrMeta+z');
+        expect(await value()).toBe(line+'\nc');
+      }
+    }
+    await field.fill('1. one\n2. two\n3. three');
+    await field.evaluate(n=>n.setSelectionRange(6,6));
+    const listed=await edits();
+    await field.press('Enter');
+    expect(await value()).toBe('1. one\n2. \n3. two\n4. three');
+    expect(await edits()).toBe(listed+1);
+    await show('offset','10');
     await field.fill('- task');
     await field.press('Enter');
     expect(await value()).toBe('- task\n- ');
     await field.fill('🐱');
+    const paragraph=await edits();
     await field.press('Enter');
     expect(await value()).toBe('🐱\n\n');
+    expect(await edits()).toBe(paragraph+1);
     await show('offset','4');
     await field.press('ControlOrMeta+z');
     expect(await value()).toBe('🐱');
@@ -813,6 +884,21 @@ component LinkTool:
     await reader.locator('td').last().evaluate(node=>getSelection().selectAllChildren(node));
     const start=table.indexOf('10');
     await show('selected',start+'/'+(start+2));
+
+    const mixed=readFileSync(join(fixture,'table-and-image.md'),'utf8').trimEnd();
+    await field.fill(mixed);
+    expect(await reader.locator('table').count()).toBe(1);
+    expect(await reader.locator('th,td').allTextContents()).toEqual(['Area','Cost','East','10']);
+    expect(await reader.locator('img').count()).toBe(0);
+    expect(await reader.locator('a').allTextContents()).toEqual(['link']);
+    expect(await reader.innerText()).toEndWith('A code block\n\nx');
+    await reader.getByText('x',{exact:true}).evaluate(node=>getSelection().selectAllChildren(node));
+    const alt=mixed.indexOf('![x]')+2;
+    await show('selected',alt+'/'+(alt+1));
+    await show('caption','Title');
+    await field.fill(table+'\n\n![x](image.png)');
+    expect(await reader.locator('td').allTextContents()).toEqual(['😀','10']);
+    await show('caption','Area · Cost');
     expect(errors).toEqual([]);
   }finally{
     await browser?.close();

@@ -1393,8 +1393,12 @@ fn check_with_sites(
     // Each component's calls of its own actions, expanded in its own scope
     // before any body is checked (LLP 1089 D7): a child's body holds them.
     let (called, refused) = contract_syntax::inline::calls::expand_file(file);
-    for e in refused {
-        sink.push(TypeError::new(e.id, e.message, e.span));
+    if !refused.is_empty() {
+        for e in refused {
+            sink.push(TypeError::new(e.id, e.message, e.span));
+        }
+        // Unexpanded action calls still look like unknown host commands.
+        return (Err(sink.errors), sink.holes);
     }
     vnext::check_children(&called, &mut types, &mut sink);
     // The root is checked against its inlined view, so a handler's real call

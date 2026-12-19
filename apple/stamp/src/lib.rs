@@ -11,6 +11,8 @@ pub mod gesture;
 pub mod host_manifest;
 pub mod manifest_impact;
 pub mod plist;
+#[path = "../../popovers.rs"]
+pub mod popovers;
 mod publication;
 pub mod stamp;
 pub mod vectors;

@@ -656,6 +656,54 @@ mod tests {
     use crate::SlotId;
 
     #[test]
+    fn a_rebalance_keeps_the_locators_of_rows_that_stay_in_their_leaf() {
+        fn locator(order: &CountedOrderTree, id: SlotId) -> (u64, usize) {
+            let super::super::Repr::Tree(tree) = &order.repr else {
+                panic!("expected an order with multiple leaves");
+            };
+            let storage = &tree[0].storage;
+            let key = super::LOCATION | u64::from(id.slot);
+            let index = storage.arena.get().leaf(storage.root, key);
+            (storage.location(id.slot).unwrap(), index)
+        }
+
+        // Borrow from the right, borrow from the left, then merge two of three leaves.
+        for (n, prepend, remove) in [(48, 0, 0), (33, 15, 32), (49, 0, 0)] {
+            let mut order = CountedOrderTree::default();
+            for i in 0..n + prepend {
+                let at = if i < n { i } else { 0 };
+                order.insert_in_turn(at, SlotId::initial(i), i % 3).unwrap();
+            }
+            if prepend != 0 {
+                order.remove_in_turn(SlotId::initial(31)).unwrap();
+            }
+            let before = order.clone();
+            let removed = SlotId::initial(remove);
+            order.remove_in_turn(removed).unwrap();
+            let mut moved = 0;
+            let mut width = 0;
+            for (rank, id) in before.iter().filter(|&id| id != removed).enumerate() {
+                assert_eq!(order.select_logical(rank as u32), Ok(id));
+                assert_eq!(order.rank_rendered(id), Ok(width));
+                width += id.slot % 3;
+                let (leaf, index) = locator(&before, id);
+                let (now, current) = locator(&order, id);
+                if leaf == now {
+                    assert_eq!(index, current, "rewrote the locator for {id:?}");
+                } else {
+                    moved += 1;
+                }
+            }
+            assert!(moved > 0);
+            assert!(before.rank_logical(removed).is_ok());
+            assert_eq!(
+                order.rank_logical(removed),
+                Err(super::CoreFault::StaleBase)
+            );
+        }
+    }
+
+    #[test]
     fn dropping_a_prepared_order_returns_its_pages() {
         for n in [1, 128] {
             let mut kept = CountedOrderTree::default();

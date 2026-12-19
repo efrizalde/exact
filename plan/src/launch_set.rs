@@ -378,7 +378,7 @@ fn body<'p, L: Lookup<'p>>(
     mut locals: Vec<(Abs, bool)>,
     (reads, lookup): (&mut Reads<'p>, &mut L),
 ) -> Result<Abs, &'static str> {
-    let (plan, bytes) = (reads.plan, reads.plan.code(code));
+    let (plan, bytes) = (reads.plan, reads.plan.code_at(code));
     loop {
         reads.spend([1, 0, 0])?;
         let mut r = Reader::new(&bytes[pc..]);

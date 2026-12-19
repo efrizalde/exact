@@ -236,6 +236,123 @@ fn txn_run(job: &mut LayoutJob, root: NodeKey, w: i32, solver: Solver) -> (Fragm
     (id, spent)
 }
 
+#[test]
+fn an_edited_table_cell_changes_the_intrinsic_width_of_its_parent() {
+    let leaf = |width| Rc::new(LeafMetrics::fixed([u(width), u(10)]));
+    for (display, solver) in [
+        (Display::Block, Solver::Block),
+        (Display::Flex, Solver::Flex),
+        (Display::Grid, Solver::Grid),
+    ] {
+        let build = |width| {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(
+                None,
+                BoxStyle {
+                    display,
+                    size: [
+                        LengthValue::Keyword(SizeKeyword::MaxContent),
+                        LengthValue::Auto,
+                    ],
+                    ..block()
+                },
+            );
+            let mut table = BoxStyle {
+                display: Display::Table,
+                size: [lpx(40.), LengthValue::Auto],
+                ..block()
+            };
+            table.grid.columns.push(GridTrackSize::Auto);
+            let table = tree.insert(Some(root), table);
+            let cell = tree.insert(Some(table), block());
+            tree.set_measured_leaf(cell, tree.epoch(cell), Some(leaf(width)))
+                .unwrap();
+            (new_session(tree), root, cell)
+        };
+        let (mut job, root, cell) = build(10);
+        let (initial, _) = run_solver(&mut job, root, 200, solver);
+        assert_eq!(job.arena().get(initial).size.width, u(40));
+        for (width, expected) in [(110, 110), (15, 40)] {
+            job.begin_txn();
+            job.txn_set_leaf(cell, Some(leaf(width)));
+            let (id, _) = txn_run(&mut job, root, 200, solver);
+            while !job.commit_txn(&mut Budget::new(1)) {}
+            assert_eq!(job.arena().get(id).size.width, u(expected), "{display:?}");
+            let (mut fresh, root, _) = build(width);
+            fresh.start(root, space(200), solver).unwrap();
+            let other = finish(&mut fresh, 1).root;
+            assert_same_geometry(job.arena(), id, fresh.arena(), other);
+        }
+    }
+}
+
+#[test]
+fn the_fieldset_repositions_its_legend_when_only_text_alignment_changes() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, block());
+    let legend = tree.insert(
+        Some(root),
+        BoxStyle {
+            rendered_legend: true,
+            ..common::sized(30., 10.)
+        },
+    );
+    let mut job = new_session(tree);
+    for (text_align, x) in [
+        (TextAlign::Start, 0),
+        (TextAlign::Center, 35),
+        (TextAlign::Right, 70),
+    ] {
+        job.begin_txn();
+        job.txn_set_text_style(
+            legend,
+            TextStyle {
+                text_align,
+                ..TextStyle::default()
+            },
+        );
+        let (id, _) = txn_run(&mut job, root, 100, Solver::Block);
+        assert_eq!(job.arena().get(id).children.get(0).unwrap().offset.x, u(x));
+        while !job.commit_txn(&mut Budget::new(1)) {}
+    }
+}
+
+#[test]
+fn a_fieldset_patch_never_exports_baselines_from_an_unchanged_legend() {
+    let build = |height| {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, block());
+        let legend = tree.insert(
+            Some(root),
+            BoxStyle {
+                rendered_legend: true,
+                padding: [lpx(2.); 4],
+                ..common::sized(40., 30.)
+            },
+        );
+        tree.set_text(legend, "a".into());
+        // Sixteen siblings allow a patch to reuse the unchanged prefix.
+        let children: [_; 16] = std::array::from_fn(|i| {
+            let h = if i == 4 { height } else { 10. };
+            tree.insert(Some(root), common::sized(40., h))
+        });
+        (new_session(tree), root, children[4])
+    };
+    for budget in [1, u32::MAX] {
+        let (mut job, root, target) = build(10.);
+        let first = run(&mut job, root, 100, budget).root;
+        assert_eq!(job.arena().get(first).baselines, Baselines::default());
+        assert_eq!(
+            job.write(move |tree| tree.set_style(target, common::sized(40., 20.))),
+            WriteDisposition::Applied
+        );
+        let edited = run(&mut job, root, 100, budget).root;
+        let (mut fresh, root, _) = build(20.);
+        let cold = run(&mut fresh, root, 100, budget).root;
+        assert_same_geometry(job.arena(), edited, fresh.arena(), cold);
+    }
+}
+
 /// Wave 8A: Fixed-width resize firewall preserves the exact `FragmentId` of a
 /// `width: 240px` sidebar containing percentage children across viewport resizes.
 #[test]
@@ -1009,6 +1126,48 @@ fn check_scroll_rows(port_height: LengthValue) {
             } else {
                 while !job.commit_txn(&mut Budget::new(1)) {}
             }
+        }
+    }
+
+    // A sidebar can trade space with the opposite edge as the title moves.
+    // Reuse only the rows whose available width is unchanged.
+    let (mut job, root, _) = build(false, 20);
+    let port = job.tree().children(root)[0];
+    let (_, full) = at(&mut job, root, 440, 256);
+    for (left, right, top, reuse, rollback) in [
+        (0., 84., 106., false, false),
+        (84., 0., 106., true, false),
+        (42., 42., 98., true, false),
+        (0., 84., 98., true, false),
+        (42.25, 41.75, 47., true, false),
+        (84., 0., 106., true, true),
+        // The discarded epoch cannot supply the next layout.
+        (42., 42., 98., false, false),
+        (84., 84., 47., false, false),
+        (168., 0., 47., true, false),
+        (0., 168.015625, 47., false, false),
+        (168., 0.015625, 47., true, false),
+    ] {
+        let mut style = job.tree().style(port).clone();
+        style.padding = [lpx(top), lpx(right), lpx(34.), lpx(left)];
+        job.begin_txn();
+        job.txn_set_style(port, style.clone());
+        let (got, cost) = at(&mut job, root, 440, 7);
+        let (mut fresh, other, _) = build(false, 20);
+        fresh.begin_txn();
+        fresh.txn_set_style(port, style);
+        let (expected, _) = at(&mut fresh, other, 440, u32::MAX);
+        assert_same_geometry(job.arena(), got, fresh.arena(), expected);
+        if reuse {
+            assert!(
+                cost * 4 < full,
+                "left {left} right {right} cost {cost}, initial {full}"
+            );
+        }
+        if rollback {
+            while job.rollback_txn(&mut Budget::new(1)).is_none() {}
+        } else {
+            while !job.commit_txn(&mut Budget::new(1)) {}
         }
     }
 

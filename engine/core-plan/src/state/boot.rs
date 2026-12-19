@@ -58,6 +58,9 @@ pub struct Admitted<const DATA: bool, const SELECT: u32> {
     pub(super) plan: crate::PlanRef,
     pub(super) links: crate::Links,
     pub(super) used: crate::Counts,
+    /// A development reload supplies its visits before guards and initial tasks run.
+    #[cfg(not(exact_core_product))]
+    pub reload_router: Option<Box<exact_core_eval::routes::Router>>,
     #[cfg(not(exact_core_no_std))]
     pub(super) settings: Option<alloc::sync::Arc<dyn hooks::RootSettings>>,
 }
@@ -72,6 +75,8 @@ impl<const DATA: bool, const SELECT: u32> Admitted<DATA, SELECT> {
             plan: crate::IntoPlan::into_plan(input),
             links,
             used: admission.used,
+            #[cfg(not(exact_core_product))]
+            reload_router: None,
             #[cfg(not(exact_core_no_std))]
             settings: None,
         })

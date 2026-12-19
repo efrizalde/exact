@@ -248,7 +248,7 @@ fn corpus_in_tree_schema_library_tracks_origin_and_rewrites_lazy_trap() {
 }
 
 #[test]
-fn corpus_intl_usage_sets_manifest_flag() {
+fn corpus_intl_usage_sets_manifest_flag_and_refuses_native_bytecode() {
     let Some(tools) = resolve_tools_or_skip("corpus_intl_usage") else {
         return;
     };
@@ -268,6 +268,13 @@ fn corpus_intl_usage_sets_manifest_flag() {
     )
     .expect("intl-usage must build");
     assert!(built.manifest.uses_intl);
+    let err = exact_js_ts_build::compile_to_ibc(&built).unwrap_err();
+    assert_eq!(err.code(), "contract-ts-admission");
+    let loc = err.location.unwrap();
+    assert_eq!(loc.file, Path::new("app.ts"));
+    assert_eq!(loc.line, 2);
+    assert!(err.message.contains("Intl.NumberFormat"));
+    assert!(err.message.contains("formatNumber"));
 }
 
 #[test]

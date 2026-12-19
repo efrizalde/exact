@@ -1,0 +1,8 @@
+check = "cargo test --release -p exact-windows-editor -p exact-windows-form --test document --test form -- --ignored --nocapture --test-threads=1"
+
+gate = false
+daily = true
+platform = "linux"
+paths = ["host/windows", "host/linux/src", "text/engine"]
+
+reason = "Measure character replacement, paragraph navigation and form edits in an optimized build without a desktop."

@@ -8,6 +8,45 @@ use exact_core_plan::host_facts::NATIVE_SHARE;
 use exact_plan::Value;
 use HostCommand::*;
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum EditorCommand {
+    Select,
+    Range { offsets: [u32; 2], backward: bool },
+    Replace(Box<TextReplacement>),
+}
+
+impl EditorCommand {
+    pub fn read(name: &str, args: &[Value]) -> Option<(String, Self)> {
+        use exact_core_plan::TextMethod;
+        let method = exact_core_plan::text_method(name)?;
+        let (id, args) = args.split_first()?;
+        let id = id.as_str().filter(|s| !s.is_empty())?;
+        let edit = match (method, args) {
+            (TextMethod::Select, []) => Self::Select,
+            (TextMethod::SelectionRange, [Value::Number(a), Value::Number(b), tail @ ..])
+                if a.is_finite() && b.is_finite() && *a >= 0. && *b >= 0. =>
+            {
+                let backward = match tail {
+                    [] => false,
+                    [value] => match value.as_str()? {
+                        "forward" | "none" => false,
+                        "backward" => true,
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                Self::Range {
+                    offsets: [a.min(*b) as u32, *b as u32],
+                    backward,
+                }
+            }
+            (TextMethod::RangeText, args) => Self::Replace(replacement(args)?),
+            _ => return None,
+        };
+        Some((id.to_owned(), edit))
+    }
+}
+
 fn element_command(name: &str, args: &[Value]) -> Option<PendingHostCommand> {
     let (id, args) = args.split_first()?;
     let id = id.as_str().filter(|s| !s.is_empty())?.to_owned();

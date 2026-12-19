@@ -259,6 +259,14 @@ fn declarations(input: &mut Parser<'_>) -> Result<Vec<RawDeclaration>, String> {
 pub struct Rule(Selectors, Result<Vec<RawDeclaration>, String>);
 
 impl Rule {
+    pub fn reads_id(&self) -> bool {
+        self.0
+            .normal
+            .iter()
+            .chain(&self.0.before)
+            .any(|(_, (ids, _, _))| *ids != 0)
+    }
+
     pub fn reads_attributes(&self) -> bool {
         self.0.reads_attributes()
     }

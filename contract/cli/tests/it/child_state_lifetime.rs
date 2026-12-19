@@ -8,31 +8,18 @@ use crate::exact_runner::{
     Answer, DataError, DataSource, Event, Outcome, Request, Response, Runner, Store, Value,
 };
 use exact_kernel_style::PropId;
-use std::cell::Cell;
-use std::rc::Rc;
 
-/// `items()` answers two records now; `wait()` answers later; `tick(n)`
-/// refuses once `n` reaches `refuse_from`.
-#[derive(Default)]
-struct Items {
-    refuse_from: Rc<Cell<f64>>,
-}
+/// `items()` answers on the first delivery. `wait()` defers its reply.
+struct Items;
 
 impl DataSource for Items {
-    fn query(&mut self, source: &str, args: &[Value]) -> Result<Value, DataError> {
+    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
         match source {
             "items" => Ok(Value::list(
                 [2.0, 3.0]
                     .map(|n| Value::record(vec![Value::Number(n)]))
                     .to_vec(),
             )),
-            "tick" => {
-                let n = args[0].as_number().unwrap_or(0.0);
-                if n >= self.refuse_from.get() {
-                    return Err(DataError::Unavailable("tick".into()));
-                }
-                Ok(Value::Number(n))
-            }
             other => Err(DataError::UnknownSource(other.into())),
         }
     }
@@ -58,14 +45,10 @@ impl DataSource for Items {
 }
 
 fn boot(src: &str) -> Runner<Items> {
-    boot_with(src, Items::default())
-}
-
-fn boot_with(src: &str, data: Items) -> Runner<Items> {
     let plan = contract::compile(src).unwrap_or_else(|e| panic!("{e:?}"));
     Runner::boot(
         plan,
-        data,
+        Items,
         Kernel::with_monospace(),
         Default::default(),
         "/",
@@ -121,6 +104,10 @@ type P = {{
 }}
 component App
   state picked = some(P(n=40))
+  action clear
+    picked = none
+  action pick
+    picked = some(P(n=40))
   resource items = items() as shape P[]
   derive total = items.length * 10
   view
@@ -140,14 +127,20 @@ component App
         Counter(start=p.n + total, id="each")
 {COUNTER}"#
     );
-    let r = boot(&src);
-    assert_eq!(text(&r, "top-resource"), "2");
-    assert_eq!(text(&r, "top-derive"), "20");
+    let mut r = boot(&src);
+    // The root and match arm mount before the app call answers (LLP 1172.005 E20).
+    // Only the conditional arm and rows first mount with the two returned items.
+    assert_eq!(text(&r, "top-resource"), "0");
+    assert_eq!(text(&r, "top-derive"), "0");
     assert_eq!(text(&r, "when-derive"), "21");
     assert_eq!(text(&r, "when-resource"), "3");
     assert_eq!(text(&r, "match-binding"), "40");
-    assert_eq!(text(&r, "match-both"), "60");
+    assert_eq!(text(&r, "match-both"), "40");
     assert_eq!(texts(&r, "each"), ["22", "23"]);
+    r.act("clear", vec![]).unwrap();
+    r.act("pick", vec![]).unwrap();
+    assert_eq!(text(&r, "match-both"), "60");
+    assert_eq!(text(&r, "top-derive"), "0");
 }
 
 #[test]
@@ -238,44 +231,35 @@ fn a_refused_commit_rolls_back_a_write_to_an_arms_child_state() {
     let src = r#"
 component App
   state shown = true
-  resource t = tick(floor(performanceNow() / 1000)) as shape number
+  state count = 0
+  action set(n: number)
+    count = n
   view
     column
-      text `${t}` testId="t"
       if shown
-        Counter(start=1, id="c")
+        Counter(count=count)
 
 component Counter
   props
-    start: number
-    id: string
-  state c = start
+    count: number
+  state c = 1
+  state checked = 0
   action bump
     c = c + 1
+    checked = range(count).length
   view
-    text `${c}` press=bump testId=id role="button"
+    text `${c}` press=bump testId="c" role="button"
 "#;
-    let refuse_from = Rc::new(Cell::new(f64::INFINITY));
-    let mut r = boot_with(
-        src,
-        Items {
-            refuse_from: refuse_from.clone(),
-        },
-    );
+    let mut r = boot(src);
     press(&mut r, "c").unwrap();
     assert_eq!(text(&r, "c"), "2");
-    // The next commit asks `tick` again, at a later second, and it refuses:
-    // the child's write is undone with the rest of the commit.
-    refuse_from.set(1.0);
-    r.advance(5_000.0).unwrap();
+    // Trap after the first write in the same turn. A source reply has its own turn.
+    r.act("set", vec![Value::Number(-1.0)]).unwrap();
     let before = r.kernel().export(None).unwrap();
     let refused = press(&mut r, "c").unwrap_err();
-    assert!(
-        refused.contains("t") || refused.contains("Refused") || !refused.is_empty(),
-        "{refused:?}"
-    );
+    assert!(refused.contains("RangeCount"), "{refused:?}");
     assert_eq!(r.kernel().export(None).unwrap(), before);
-    refuse_from.set(f64::INFINITY);
+    r.act("set", vec![Value::Number(0.0)]).unwrap();
     press(&mut r, "c").unwrap();
     assert_eq!(text(&r, "c"), "3", "the refused bump left no trace");
 }
@@ -395,6 +379,39 @@ component App
     assert_eq!(texts(&r, "twice"), ["2", "0"]);
     press(&mut r, "row").unwrap();
     assert_eq!(texts(&r, "row"), ["11", "10"]);
+}
+
+#[test]
+fn a_nested_fill_keeps_its_counter_with_the_row_key() {
+    let mut r = boot(&format!(
+        r#"
+component App
+  state names = ["a", "b"]
+  action swap
+    names = ["b", "a"]
+  view
+    column
+      Rows(names=names)
+        Badge()
+      Rows(names=names)
+        text "other"
+
+component Rows(names: string[])
+  slot
+  view
+    column
+      for name in names key=name
+        children
+
+component Badge
+  view
+    Counter(start=0, id="badge")
+{COUNTER}"#
+    ));
+    press(&mut r, "badge").unwrap();
+    assert_eq!(texts(&r, "badge"), ["1", "0"]);
+    r.act("swap", vec![]).unwrap();
+    assert_eq!(texts(&r, "badge"), ["0", "1"]);
 }
 
 #[test]

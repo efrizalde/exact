@@ -26,7 +26,7 @@ pub(crate) fn capture<const STAMPED: bool>(
     slot_values: &[Value],
     args: &BTreeMap<(u32, u32), Vec<Step>>,
 ) -> Result<Vec<(SlotsId, Value)>, Trap> {
-    let code = plan.code(plan.action(action).body);
+    let code = plan.code_at(plan.action(action).body);
     let eval_body = |offsets: &[u32],
                      at: &mut dyn FnMut(
         usize,
@@ -34,7 +34,7 @@ pub(crate) fn capture<const STAMPED: bool>(
         bool,
         &mut dyn FnMut(exact_plan::Code, &[(SlotsId, Value)], &[Value]) -> Result<Value, Trap>,
     ) -> Result<Option<Value>, Trap>| {
-        exact_core_eval::run_marked(steps, code, plan, scope, offsets, |i, s, l, b| {
+        exact_core_eval::run_marked(steps, &code, plan, scope, offsets, |i, s, l, b| {
             let mut eval_arg =
                 |arg_code: exact_plan::Code, overrides: &[(SlotsId, Value)], locals: &[Value]| {
                     let arg_steps =
@@ -78,7 +78,7 @@ impl OriginHook {
         for site in &state.declaration().sites {
             let key = (site.argument.offset, site.argument.len);
             if !args.contains_key(&key) {
-                let lowered = exact_core_eval::lower(plan.code(site.argument))?;
+                let lowered = exact_core_eval::lower(&plan.code_at(site.argument))?;
                 args.insert(key, lowered);
             }
         }

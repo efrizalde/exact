@@ -23,8 +23,8 @@ use exact_collection_door::{
 };
 #[cfg(not(target_os = "android"))]
 pub use exact_core_engine::RowPairConfig;
-use exact_core_engine::{Capability as CoreCapability, CoreEngine, HostInputs};
-use exact_core_plan::{Links, StyleColumn};
+use exact_core_engine::{Capability as CoreCapability, CoreEngine};
+use exact_core_plan::Links;
 use exact_data_seam::{FailureKind as RunnerFailure, Outcome, Response};
 use exact_engine_api::reply_authority::{ReplyEpoch, ReplyStamp};
 use exact_engine_api::*;
@@ -265,22 +265,10 @@ impl Collecting {
         collection: CollectionLinks,
         origin: Origin,
     ) -> Result<Self, String> {
-        Self::opened_with(
-            envelope,
-            session,
-            viewport,
-            origin,
-            |bytes, admission| collection.decode(bytes, admission),
-            |_| collection,
-            |plan, opened| {
-                let inputs = HostInputs {
-                    viewport,
-                    platform: Box::new(PlainPlatform(host)),
-                    column: StyleColumn::Web,
-                };
-                CoreEngine::new_origin(plan, session, inputs, opened.needs_account_classification())
-            },
-        )
+        let plan = collection
+            .decode(envelope, Admission::Open)
+            .map_err(|e| e.to_string())?;
+        Self::from_selected(collection.select(plan)?, session, host, viewport, origin)
     }
 
     /// Open with explicit Core links and collection entries.
@@ -293,24 +281,14 @@ impl Collecting {
         collection: CollectionLinks,
         origin: Origin,
     ) -> Result<Self, String> {
-        Self::opened_with(
+        Self::from_styled_selected(
             envelope,
             session,
+            Box::new(PlainPlatform(host)),
             viewport,
+            links,
+            collection,
             origin,
-            |bytes, admission| collection.decode(bytes, admission),
-            |_| collection,
-            |plan, opened| {
-                for site in &opened.declaration().sites {
-                    links.check_code(&plan, site.argument)?;
-                }
-                let inputs = HostInputs {
-                    viewport,
-                    platform: Box::new(PlainPlatform(host)),
-                    column: links.style_column.unwrap_or(StyleColumn::Web),
-                };
-                CoreEngine::selected(plan, session, inputs, links)
-            },
         )
     }
 
@@ -324,10 +302,10 @@ impl Collecting {
         origin: Origin,
     ) -> Result<Self, String> {
         Self::opened_selected(selection, session, viewport, origin, |plan, _| {
-            let inputs = HostInputs {
+            let inputs = exact_core_engine::HostInputs {
                 viewport,
                 platform: Box::new(PlainPlatform(host)),
-                column: StyleColumn::Web,
+                column: exact_core_plan::StyleColumn::Web,
             };
             CoreEngine::new_with_accounts(plan, session, inputs)
         })
@@ -342,14 +320,13 @@ impl Collecting {
         viewport: Viewport,
         origin: Origin,
     ) -> Result<Self, String> {
-        Self::opened_selected(selection, session, viewport, origin, |plan, opened| {
-            let inputs = HostInputs {
-                viewport,
-                platform: Box::new(PlainPlatform(host)),
-                column: StyleColumn::Web,
-            };
-            CoreEngine::new_origin(plan, session, inputs, opened.needs_account_classification())
-        })
+        Self::from_styled_dynamic(
+            selection,
+            session,
+            Box::new(PlainPlatform(host)),
+            viewport,
+            origin,
+        )
     }
 
     /// [`Collecting::new`] for a development host, which loads any admitted plan: the inner
@@ -362,31 +339,8 @@ impl Collecting {
         origin: Origin,
         inner: impl FnOnce(Plan, &CollectionPlan) -> Result<CoreEngine, String>,
     ) -> Result<Self, String> {
-        Self::opened_with(
-            envelope,
-            session,
-            viewport,
-            origin,
-            development_plan,
-            CollectionLinks::for_admitted_plan,
-            inner,
-        )
-    }
-
-    fn opened_with(
-        envelope: &[u8],
-        session: u64,
-        viewport: Viewport,
-        origin: Origin,
-        read_plan: impl FnOnce(
-            &[u8],
-            Admission,
-        ) -> Result<CollectionPlan, exact_plan::collection::Error>,
-        select: impl FnOnce(&CollectionPlan) -> CollectionLinks,
-        inner: impl FnOnce(Plan, &CollectionPlan) -> Result<CoreEngine, String>,
-    ) -> Result<Self, String> {
-        let opened = read_plan(envelope, Admission::Open).map_err(|e| e.to_string())?;
-        let links = select(&opened);
+        let opened = development_plan(envelope, Admission::Open).map_err(|e| e.to_string())?;
+        let links = CollectionLinks::for_admitted_plan(&opened);
         links.check(&opened)?;
         Self::open_checked(&opened, links, session, viewport, origin, inner)
     }
@@ -477,6 +431,37 @@ impl Collecting {
             }),
             viewport,
         })
+    }
+
+    /// Keep the collection window in sync with an authored viewport change.
+    #[cfg(feature = "development")]
+    pub fn resize_with_insets(&mut self, viewport: Viewport, insets: SafeAreaInsets) -> Verdict {
+        self.resize_using(viewport, |engine, size| {
+            engine.resize_with_insets(size, insets)
+        })
+    }
+
+    fn resize_using(
+        &mut self,
+        viewport: Viewport,
+        apply: impl FnOnce(&mut CoreEngine, Viewport) -> Verdict,
+    ) -> Verdict {
+        while self.engine.posted_len() > 0 {
+            let _ = self.run();
+        }
+        let before = self.engine.next_turn_index();
+        let verdict = apply(&mut self.engine, viewport);
+        self.after_turns(before);
+        if verdict == Verdict::Accepted {
+            self.viewport = viewport;
+            if let Some(hook_rc) = self.hook.as_ref() {
+                let mut hook = hook_rc.borrow_mut();
+                let due = hook.state.set_viewport(viewport.height as f64);
+                hook.due |= due;
+            }
+        }
+        self.publish_owed();
+        verdict
     }
 
     fn state(&self) -> Option<Ref<'_, OriginState>> {
@@ -610,11 +595,22 @@ impl Collecting {
     /// Settle every timer due by `cutoff_ms` on the live clock independently of its current
     /// reading, preserving the first refusal, then publish what its turns left owed.
     pub fn clock_to(&mut self, cutoff_ms: f64) -> Verdict {
+        self.turn(|engine| engine.clock_to(cutoff_ms))
+    }
+
+    fn dispatch<T>(&mut self, input: impl FnOnce(&mut CoreEngine) -> T) -> T {
+        while self.engine.posted_len() > 0 {
+            let _ = self.run();
+        }
+        self.turn(input)
+    }
+
+    fn turn<T>(&mut self, input: impl FnOnce(&mut CoreEngine) -> T) -> T {
         let before = self.engine.next_turn_index();
-        let verdict = self.engine.clock_to(cutoff_ms);
+        let answer = input(&mut self.engine);
         self.after_turns(before);
         self.publish_owed();
-        verdict
+        answer
     }
 
     /// Whether `reply` to `capability`'s work fits what is outstanding, as the door checks
@@ -1159,7 +1155,7 @@ fn feed_window(plan: &mut Plan, declaration: &Declaration) -> Result<SlotsId, St
         late: false,
         persist: false,
     });
-    let code = plan.code.to_mut();
+    let code = plan.code_mut();
     let offset = code.len() as u32;
     code.push(Opcode::LoadSlot as u8);
     code.extend(slot.0.to_le_bytes());
@@ -1190,22 +1186,11 @@ impl Engine for Collecting {
     }
 
     fn run(&mut self) -> Verdict {
-        let before = self.engine.next_turn_index();
-        let verdict = self.engine.run();
-        self.after_turns(before);
-        self.publish_owed();
-        verdict
+        self.turn(Engine::run)
     }
 
     fn sync(&mut self, question: Question) -> Result<Answered, Verdict> {
-        while self.engine.posted_len() > 0 {
-            let _ = self.run();
-        }
-        let before = self.engine.next_turn_index();
-        let answered = self.engine.sync(question);
-        self.after_turns(before);
-        self.publish_owed();
-        answered
+        self.dispatch(|engine| engine.sync(question))
     }
 
     fn deliver(&mut self, capability: &Capability, reply: Reply) -> Verdict {
@@ -1259,22 +1244,7 @@ impl Engine for Collecting {
     }
 
     fn resize(&mut self, viewport: Viewport) -> Verdict {
-        while self.engine.posted_len() > 0 {
-            let _ = self.run();
-        }
-        let before = self.engine.next_turn_index();
-        let verdict = self.engine.resize(viewport);
-        self.after_turns(before);
-        if verdict == Verdict::Accepted {
-            self.viewport = viewport;
-            if let Some(hook_rc) = self.hook.as_ref() {
-                let mut hook = hook_rc.borrow_mut();
-                let due = hook.state.set_viewport(viewport.height as f64);
-                hook.due |= due;
-            }
-        }
-        self.publish_owed();
-        verdict
+        self.resize_using(viewport, Engine::resize)
     }
 
     fn acknowledge(&mut self, shown: Acknowledgement) -> Verdict {

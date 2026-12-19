@@ -486,7 +486,8 @@ impl Edit {
 pub(super) fn indexed_family(plan: &Plan, region: u32) -> Option<usize> {
     use exact_plan::{bytes::Reader, Opcode};
     let read = |code, op| {
-        let mut wire = Reader::new(plan.code(code));
+        let bytes = plan.code_at(code);
+        let mut wire = Reader::new(&bytes);
         let (first, operands) = exact_core_eval::instruction(&mut wire).ok()?;
         let (last, _) = exact_core_eval::instruction(&mut wire).ok()?;
         (first == op && last == Opcode::Return && wire.is_empty()).then_some(operands[0] as usize)

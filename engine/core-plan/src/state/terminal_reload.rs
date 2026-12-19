@@ -9,7 +9,7 @@ use super::*;
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
 use alloc::collections::BTreeSet;
-use exact_core_data::{cell, terminal_reload as data_reload, terminal_surface};
+use exact_core_data::{terminal_reload as data_reload, terminal_surface};
 use exact_core_eval::{equivalent, ResourcePart};
 use exact_plan::{BindingKind, Plan, SlotsId, TypeKind, TypesId, Value};
 use exact_schema::PropId;
@@ -254,26 +254,13 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             if DATA {
                 if let Some(book) = state.data.as_deref() {
                     for settled in data_reload::extract_settled_resources(book) {
-                        let p_idx = cell(&self.plan, settled.index, ResourcePart::Pending);
-                        let f_idx = cell(&self.plan, settled.index, ResourcePart::Failed);
-                        let v_idx = cell(&self.plan, settled.index, ResourcePart::Value);
-                        let pending = state
-                            .graph
-                            .slots
-                            .get(p_idx)
-                            .is_none_or(|s| matches!(s.value, Value::Bool(true)));
-                        let failed = state
-                            .graph
-                            .slots
-                            .get(f_idx)
-                            .is_none_or(|s| matches!(s.value, Value::Bool(true)));
-                        if !pending && !failed {
-                            if let (Some(row), Some(val)) = (
-                                self.plan.resources.get(settled.index),
-                                state.graph.slots.get(v_idx).map(|s| s.value.clone()),
-                            ) {
-                                settled_resources.push((settled.source, settled.args, row.ty, val));
-                            }
+                        let i = settled.index;
+                        let flag =
+                            |part| state.graph.slots[book.cell(i, part)].value == Value::Bool(true);
+                        if !flag(ResourcePart::Pending) && !flag(ResourcePart::Failed) {
+                            let ty = self.plan.resources[i].ty;
+                            let value = state.resource_cell(i).clone();
+                            settled_resources.push((settled.source, settled.args, ty, value));
                         }
                     }
                 }

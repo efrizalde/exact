@@ -254,7 +254,7 @@ pub(crate) fn arguments(
         Carried::ImageError => &["'error'"],
         Carried::MediaError => &["e.message??e.mediaError??mediaErrorCode(e.target)"],
         Carried::MediaFullscreen => &["document.fullscreenElement===e.target"],
-        Carried::Mouse => &["[!!e.shiftKey,!!e.ctrlKey,!!e.altKey,!!e.metaKey,e.clientX??0,e.clientY??0]"],
+        Carried::Mouse => &["[!!e.shiftKey,!!e.ctrlKey,!!e.altKey,!!e.metaKey,e.clientX??0,e.clientY??0,e.detail??0]"],
         Carried::Focus => &["[e.target.id??'',e.relatedTarget?.id||null]"],
         Carried::Toggle => &["[e.oldState,e.newState]"],
         Carried::Message => &["e.data==null?'':String(e.data)"],
@@ -368,6 +368,16 @@ pub(crate) fn keyboard(kind: EventKind) -> bool {
         kind,
         EventKind::Key | EventKind::Keyup | EventKind::Keycapture
     )
+}
+
+/// A held press needs the original click's count, point and modifiers.
+/// Keep the native click shortcut for plans without a press record.
+pub(crate) fn replay_click(mouse: bool) -> &'static str {
+    if mouse {
+        "dispatchEvent(new MouseEvent('click',e))"
+    } else {
+        "click()"
+    }
 }
 
 pub(crate) fn menu_record(plan: &Plan, handler: &exact_plan::HandlersRow) -> bool {
