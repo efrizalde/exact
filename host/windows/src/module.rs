@@ -334,8 +334,10 @@ mod tests {
     }
 
     fn plan_bytes() -> Vec<u8> {
-        // Bind decodes the plan; an empty plan is a valid fixture.
-        exact_plan::Plan::default().encode()
+        // Bind decodes the plan, so the fixture binds a real one.
+        contract::compile(include_str!("../tests/tally.contract"))
+            .unwrap()
+            .encode()
     }
 
     #[test]
