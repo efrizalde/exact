@@ -249,8 +249,6 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
   fileprivate let standard = MacStandardMenus()
   var allowsBack: Bool { standard.allowsBack }
   weak var host: SessionView?
-  private var trackingCount = 0
-  private var deferredVisibility: [(NSMenuItem, Bool)] = []
   struct Command: Equatable {
     let nodeId: UInt32
     let item: MacProjectedMenuItem?
@@ -278,8 +276,6 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
   var locatingOwner = false
   private var menuRequest: UInt64 = 0
   private var context: (owner: UInt32, generation: UInt32, menu: UInt32, point: NSPoint)?
-
-  var isTracking: Bool { trackingCount > 0 }
 
   @MainActor
   func setProjectedMenuItems(_ items: [MacProjectedMenuItem]) {
@@ -462,30 +458,9 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
     installedTopLevelItems.removeAll(keepingCapacity: true)
   }
 
-  func menuWillOpen(_ menu: NSMenu) {
-    trackingCount += 1
-  }
-
   func menuDidClose(_ menu: NSMenu) {
-    trackingCount = max(0, trackingCount - 1)
-    if trackingCount == 0 && !deferredVisibility.isEmpty {
-      let pending = deferredVisibility
-      deferredVisibility.removeAll(keepingCapacity: true)
-      for (item, hidden) in pending {
-        item.isHidden = hidden
-      }
-    }
     if activeContextMenu === menu {
       activeContextMenu = nil
-    }
-  }
-
-  /// Safely toggle `NSMenuItem.isHidden`, deferring while an `NSMenu` is tracking (`Trap 26`).
-  func setMenuItemHidden(_ item: NSMenuItem, _ hidden: Bool) {
-    if isTracking {
-      deferredVisibility.append((item, hidden))
-    } else if item.isHidden != hidden {
-      item.isHidden = hidden
     }
   }
 

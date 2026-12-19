@@ -152,7 +152,7 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
     let key_start = links
         .find("typealias MacKeyListeners = MacProjectionIndex<UInt32>")
         .unwrap();
-    let key_end = links[key_start..].find("\n\"#,").unwrap();
+    let key_end = links[key_start..].find("\n\"#").unwrap();
     let key_sync = &links[key_start..key_start + key_end];
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("main.swift");

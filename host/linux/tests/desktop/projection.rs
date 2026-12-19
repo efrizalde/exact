@@ -1438,3 +1438,44 @@ fn seeded_interactive_motion_preserves_a_range_until_release() {
         .iter()
         .any(|c| c.title == "Size 10, edits 1"));
 }
+
+#[test]
+fn seeded_virtual_list_reserves_the_mounted_control_pairs() {
+    for (mounted, slots) in [(6, 16), (45, 128), (64, 128), (65, 128), (usize::MAX, 128)] {
+        let mut controls = Vec::new();
+        reserve_list(&mut controls, mounted);
+        assert_eq!(controls.capacity(), slots);
+    }
+    let plan = contract::compile(
+        r#"component Books:
+  state selected = 0
+  action pick(n: number):
+    selected = n
+  view:
+    list virtualized=true estimated-item-height=44 width=340 height=3220 testId="list":
+      for item in range(500) key=item:
+        button `Volume ${item}` press=pick(item) height=44
+"#,
+    )
+    .unwrap();
+    let mut host: Host = Host::boot(plan, "/", (), (), (540, 3220)).unwrap();
+    host.frame().unwrap();
+    let (_, mut controls, _) = project::<false>(
+        &mut Vec::new(),
+        &host.surface(),
+        None,
+        Visits::default(),
+        false,
+        &HashMap::new(),
+        Pictures::default(),
+        #[cfg(feature = "world-trial")]
+        &mut Receipt::default(),
+    )
+    .unwrap();
+    assert!(controls.len() > 129);
+    assert_eq!(controls.capacity(), controls.len().next_power_of_two());
+    assert!(controls.iter().any(|c| c.title == "Volume 0"));
+    let before = controls.capacity();
+    reserve_list(&mut controls, usize::MAX);
+    assert_eq!(controls.capacity(), before);
+}

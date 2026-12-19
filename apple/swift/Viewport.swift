@@ -73,7 +73,13 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         let inset = adjustedContentInset
         let limit = max(0, contentSize.width + inset.left + inset.right - bounds.width)
         saved.expected = min(saved.expected, limit)
-        guard saved.size == contentSize, abs(contentOffset.x + inset.left - saved.expected) <= 0.5
+        // When every card fits, the measured span can omit trailing padding.
+        // Require the original extent again as soon as there is travel.
+        let fits =
+          limit == 0 && saved.size.width <= bounds.width
+          && contentSize.width < saved.size.width && contentSize.height == saved.size.height
+        guard saved.size == contentSize || fits,
+          abs(contentOffset.x + inset.left - saved.expected) <= 0.5
         else {
           stripReader = nil
           return
@@ -102,11 +108,15 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
 
     func stripFrame(_ rect: CGRect) -> CGRect {
       if stripInsets == .zero, stripReader == nil {
-        // A newly mounted gallery can fit before it ever gains side bands.
-        guard rect.width < bounds.width, contentSize.width == bounds.width,
-          contentSize.height <= bounds.height, let owner = insetOwner, usesScrollPadding(owner),
+        // A compact gallery can lose all travel on rotation without ever
+        // gaining side insets. Sample it before UIKit clamps the origin.
+        guard rect.width != bounds.width, contentSize.height <= bounds.height else { return rect }
+        let fitting =
+          rect.width < bounds.width && contentSize.width == bounds.width && contentOffset.x == 0
+        let scrolled = contentSize.width > bounds.width && contentOffset.x > 0
+        guard fitting || scrolled, let owner = insetOwner, usesScrollPadding(owner),
           owner.scrollInsets.routes.count > 1,
-          contentOffset.x == 0, adjustedContentInset.left == 0, adjustedContentInset.right == 0
+          adjustedContentInset.left == 0, adjustedContentInset.right == 0
         else { return rect }
       }
       let next = extendedFrame(rect)

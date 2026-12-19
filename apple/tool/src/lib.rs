@@ -16,10 +16,11 @@ use exact_diag::ids;
 use exact_op::{Artifact, Envelope, Outcome, Receipt, Request};
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Borrow,
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Output},
     time::Instant,
 };
 
@@ -93,6 +94,10 @@ pub fn run_in(directory: &Path, program: &str, args: &[String]) -> Result<String
         let hint = "install the pinned toolchain and the Xcode SDK";
         Failure::environment(format!("cannot start {program}: {e}; {hint}"))
     })?;
+    checked_output(program, args, output)
+}
+
+fn checked_output<T: Borrow<str>>(program: &str, args: &[T], output: Output) -> Result<String> {
     let stdout = String::from_utf8_lossy(&output.stdout);
     if output.status.success() {
         return Ok(stdout.trim().into());

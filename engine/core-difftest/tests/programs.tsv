@@ -2,7 +2,7 @@ family	equal	unit	differs	unverified	refused
 arithmetic	2	0	0	0	0
 controls	4	0	0	0	0
 corpus/actions	32	0	0	0	13
-corpus/components	37	0	2	8	1
+corpus/components	38	0	1	8	1
 corpus/counter.contract	1	0	0	0	0
 corpus/derives	5	0	0	0	0
 corpus/edge	31	0	12	12	0
@@ -94,7 +94,7 @@ case	corpus/components	"corpus/components/derive-view-shadow.contract: a child d
 case	corpus/components	"corpus/components/device-facts.contract: child device facts share declarations and preserve function calls"	refused	resources.placeholder
 case	corpus/components	"corpus/components/fill-per-row.contract: each row's fill counts alone"	equal
 case	corpus/components	"corpus/components/fill-state-when.contract: hiding the slot's arm resets the fill's child"	equal
-case	corpus/components	"corpus/components/fill-twice.contract: each children is its own instance"	differs	line 4: core Some("view \"inc\" -"), reference Some("slot n#2 n0000000000000000")
+case	corpus/components	"corpus/components/fill-twice.contract: each children is its own instance"	equal
 case	corpus/components	"corpus/components/fn-binders.contract: binders preserve function calls and handlers still call the action"	equal
 case	corpus/components	"corpus/components/hidden-resets-state.contract: hide and show resets the count"	equal
 case	corpus/components	"corpus/components/init-order.contract: init"	equal

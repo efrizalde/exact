@@ -960,10 +960,17 @@ impl Turn<'_> {
         edits: &mut Vec<KeyedEdit>,
         mut inserted: Option<&mut Vec<SlotId>>,
     ) -> Result<(), CoreFault> {
-        let detached = self.session.detach_leading_rows(p, edits)?;
+        let positioned = self
+            .session
+            .keyed
+            .get(p)
+            .unwrap()
+            .binding
+            .render_with_position
+            .is_some();
+        let detached = self.session.detach_leading_rows(p, edits, positioned)?;
         for (i, edit) in edits.drain(..).enumerate() {
             let c = self.session.keyed.get(p).unwrap();
-            let positioned = c.binding.render_with_position.is_some();
             let n = c.order.len();
             let mut positions = 0..0;
             match edit {
@@ -1028,9 +1035,10 @@ impl Turn<'_> {
                         )
                     };
                     let c = self.session.keyed.edit(p);
-                    // Each collection entry contributes one row. Only the parent's
-                    // mixed child order can include zero-width markers.
-                    let (at, _) = c.order.remove_in_turn(id)?;
+                    if positioned || i >= detached {
+                        let (at, _) = c.order.remove_in_turn(id)?;
+                        positions = at..n - 1;
+                    }
                     if let Some(key) = &key {
                         c.drop_key(key);
                     }
@@ -1040,7 +1048,6 @@ impl Turn<'_> {
                         c.visits += 1;
                     }
                     self.retire_row(id, (i < detached).then_some(p))?;
-                    positions = at..n - 1;
                 }
                 KeyedEdit::Move { id, .. } | KeyedEdit::MoveBefore { id, .. } => {
                     let old = c.order.rank_logical(id)?;

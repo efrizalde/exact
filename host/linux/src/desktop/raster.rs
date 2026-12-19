@@ -565,14 +565,33 @@ impl Decoded {
     }
 }
 
-// One worker feeds one window. The weak reference keeps the address
-// unique while GTK owns the pattern, without keeping the image live.
+// GTK owns these resources in one window. Weak image references keep
+// pattern keys unique without keeping the decoded pixels live.
 #[derive(Default)]
-pub(super) struct Sources(HashMap<*const Decoded, (Weak<Decoded>, Rc<Pattern>)>);
+pub(super) struct Sources {
+    images: HashMap<*const Decoded, (Weak<Decoded>, Rc<Pattern>)>,
+    caption: Option<(text::Run, pango::AttrList)>,
+}
 
 impl Sources {
+    // Buttons take read-only references so replacing this entry leaves
+    // earlier captions intact.
+    pub(super) fn caption(&mut self, c: &Control, run: Option<text::Run>) -> pango::AttrList {
+        let Some(run) = run else {
+            return text::attrs(c);
+        };
+        if let Some((previous, attrs)) = &self.caption {
+            if *previous == run {
+                return attrs.clone();
+            }
+        }
+        let attrs = text::attrs(c);
+        self.caption = Some((run, attrs.clone()));
+        attrs
+    }
+
     fn for_image(&mut self, image: &Arc<Decoded>) -> Rc<Pattern> {
-        self.0
+        self.images
             .entry(Arc::as_ptr(image))
             .or_insert_with(|| (Arc::downgrade(image), image.pattern()))
             .1
@@ -580,7 +599,8 @@ impl Sources {
     }
 
     pub(super) fn retire(&mut self) {
-        self.0.retain(|_, (image, _)| image.strong_count() != 0);
+        self.images
+            .retain(|_, (image, _)| image.strong_count() != 0);
     }
 }
 
