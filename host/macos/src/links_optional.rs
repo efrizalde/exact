@@ -471,9 +471,12 @@ struct MacSectionHeaders {
         swift.push_str(
             r#"@MainActor func macScrollIsLive(_ view: NSView) -> Bool { (view as? SceneScrollView)?.isLiveScrolling == true }
 func isMacScrollView(_ view: NSView) -> Bool { view is SceneScrollView }
-@MainActor func revealMacKeyView(_ host: SessionView?, from origin: NSView) {
+@MainActor func revealMacKeyView(
+  _ host: SessionView?, from origin: NSView? = nil, expecting field: NSView? = nil
+) {
   guard let host, let id = host.activeFocusedMacNodeId(), let target = host.views[id],
-    !origin.isDescendant(of: target), !target.isHiddenOrHasHiddenAncestor,
+    field == nil || field === target, origin?.isDescendant(of: target) != true,
+    !target.isHiddenOrHasHiddenAncestor,
     let window = target.window, window === macInputWindow(host)
   else { return }
   var parent = target.enclosingScrollView
@@ -617,7 +620,9 @@ func adoptAppRecycledViews(_ host: SessionView, _ detached: MacRecycledViews) {
     } else {
         swift.push_str(
             r#"@inline(__always) func macScrollIsLive(_ view: NSView) -> Bool { false }
-@inline(__always) func revealMacKeyView(_ host: SessionView?, from origin: NSView) {}
+@inline(__always) func revealMacKeyView(
+  _ host: SessionView?, from origin: NSView? = nil, expecting field: NSView? = nil
+) {}
 @inline(__always) func isMacScrollView(_ view: NSView) -> Bool { false }
 @inline(__always) func appDefersRestingPointer(_ hit: NSView?) -> Bool { false }
 @inline(__always) func makeMacScrollView(_ id: UInt32, host: SessionView) -> NSView { SceneBoxView(nodeId: id, frame: .zero) }
