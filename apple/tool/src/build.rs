@@ -86,7 +86,8 @@ mod list_placement;
 mod origin_product;
 pub use origin_product::{
     build as build_origin_product, build_probe as build_origin_probe, build_target_origin_archive,
-    build_target_origin_archive_with_options,
+    build_target_origin_archive_with_options, identifiers as origin_identifiers,
+    origin_session_links,
 };
 mod app_bytecode;
 mod products;

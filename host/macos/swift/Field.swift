@@ -182,7 +182,7 @@ extension MacInsetCell {
       width: max(0, rect.width - edges.left - edges.right),
       height: max(0, rect.height - edges.top - edges.bottom))
     if isBezeled || isBordered { return box }
-    let scale = controlView?.window?.backingScaleFactor ?? 2.0
+    let scale = controlView.map { macRasterScale($0, $0.window?.backingScaleFactor ?? 2.0) } ?? 2.0
     let height = cellSize(forBounds: NSRect(x: 0, y: 0, width: max(1, box.width), height: 1000))
       .height
     let y = ((box.midY - height / 2) * scale).rounded() / scale

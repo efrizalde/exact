@@ -372,20 +372,22 @@ Plans without a repeated handler retain their existing script bytes.
 
 ## Account sign-in
 
-An app whose `app.json` gives `auth.web` (`kind: "cookie-session"` with
-same-origin `session`, `signIn` and `signOut` paths, beside a valid
-`auth.issuer`) publishes `exactAccount()`, `exactSignIn()` and `exactSignOut()`
-for a page without routes. A backend on the page's origin
-holds the tokens and sets an `HttpOnly` session cookie; the page asks `session`
-for the public account record with `cache: 'no-store'`, posts to `signIn` and
-`signOut` with an `X-Exact-Account` header, and sends every request with
-`credentials: 'same-origin'`. A sign-in that answers `ok` may name a `location`
-the browser opens, only on the page's origin or the issuer's. Any page that
-declares web sign-in carries the account runtime, one that only reads the
-account or only signs out included. A change of login, in this tab or another,
-fences at once: readers show signed out, account-scoped answers and sends are
-put back, requests in flight are dropped and the partition closes; those
-sources are asked again only once the session confirms the login. Each
+Configure `auth.web` in `app.json` with `kind: "cookie-session"`, same-origin
+`session`, `signIn` and `signOut` paths and a valid `auth.issuer`. Declare
+`exactAccount()`, `exactSignIn()` or `exactSignOut()` in Contract to enable
+the account runtime. The manifest alone leaves requests anonymous.
+
+One live document shares its account across all visits. The router cancels
+requests when their visit ends. On direct entry, even a read whose arguments
+come entirely from the URL waits for session confirmation. A backend on the
+page's origin holds the tokens and sets an `HttpOnly` session cookie. The
+page asks `session` for the public account record and posts to `signIn` and
+`signOut` with an `X-Exact-Account` header. Requests use
+`credentials: 'same-origin'` and GETs use `cache: 'no-store'`. A successful
+sign-in may name a `location` on the page's or issuer's origin. When the login
+changes in this tab or another, readers show signed out, account-scoped
+answers and sends reset, requests in flight stop and the partition closes.
+Those sources wait for the session to confirm the login. Each
 signed-in account opens its own origin private file system directory,
 `account-` and a SHA-256 prefix of the app, the configured issuer and the
 subject, reached through the root's `exactAccount` handle (`partition`, `list`,
@@ -395,10 +397,21 @@ once in place, and a directory that cannot open reports storage unavailable. A
 tab whose sign-out is in flight hears no other tab, asks no session and sends
 no account-scoped request until it settles. Tabs tell each other on a channel
 named for the app and the configured issuer. A sign-in continues only at an
-HTTPS or loopback HTTP URL on the page's or the issuer's origin. A snapshot
-publication of an account page is refused like a routed one. An endpoint off the
-page's origin, a `{secret:…}` header, routes, split regions and `keep` are
-refused at build. Every other page carries none of this runtime.
+HTTPS or loopback HTTP URL on the page's or the issuer's origin. The publisher
+refuses account endpoints off the page's origin, `{secret:…}` headers,
+snapshots, split regions, fragments, embedding, `keep`, `event_streams` and a
+source that declares `Exact-Login`. Pages without account operations carry
+none of this runtime.
+
+All cookie sessions use Web Locks and BroadcastChannel to coordinate the
+account POSTs. The session GET establishes an in-memory `Exact-Login` value.
+Every same-origin source and both account POSTs must confirm it in both
+directions. See the [backend contract](../contract/reference/APP-JSON.md#web-cookie-sessions)
+and [reference middleware](tests/auth-cookie/login.mjs). A mismatch clears
+drafts and answers, fails queued writes and triggers a session check. A tab
+that hears a new document confirm the same subject reads the session again
+and clears nothing unless the generation changed.
+Routed pages omit visit values from history and refuse root `persist` state.
 
 ## Route histories
 

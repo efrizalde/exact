@@ -8,9 +8,10 @@
 # static-web release CSS/single-session specialization, release request retirement out of `book` (LLP 1247.002),
 # Format-7 development site metadata (LLP 1248), development console.error logging for unobserved resource failures,
 # bounded release resource.js history, and auth.js peer-leave TTL + CommitRefused backoff (LLP 1184).
+# Cookie sessions confirm Exact-Login before accepting a same-origin answer (LLP 1172.009 E5 and E15).
 6f0e5e3ddb2762ca44637ed335a203aca637325bbdb51f674353f7a465dc9d56  root-false
 c7475ae9a405e45256cd469083f5835b7d94e746d6fae4ac8aec130e13c6dc75  root-true
 0c93d176b81414425b580024907a5f83be62de64864e727e08fc1ac0b7ae933e  keyed-false
 37d1df075ce2639636cf9962dba447fe9e595e38343c60fdc7ae8faebad43b3f  keyed-true
-3ab340cbe7e4440f469500c43262032e131900acbab4f83e6bb6088321cb13f3  auth-false
-590226fbd178d4dc9e644aaedd26b2654b05cdb8923df4c68c437c47a5730fba  auth-true
+692b35252eb8245957493bfcfbf558cbc417cbf20e7b338d621e848d00fb5e68  auth-false
+cd641763dc4b27f599b3fc0ff7d35000d55b47bab4bbf74bdfb4020316aec64a  auth-true

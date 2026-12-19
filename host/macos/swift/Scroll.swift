@@ -160,8 +160,8 @@ final class RangeClipView: NSClipView {
       super.scroll(to: newOrigin)
       return
     }
-    let scale = window?.backingScaleFactor ?? 2.0
-    let eps = 1.0 / max(1.0, scale)
+    let scale = macRasterScale(self, window?.backingScaleFactor ?? 2.0)
+    let eps = 1.0 / scale
     let range = scrollRange
     var p = newOrigin
     if p.x < range.minX && p.x > range.minX - eps { p.x = range.minX }
@@ -1187,8 +1187,9 @@ final class SceneScrollView: NSScrollView {
   private func fitRoundedClip(styleChanged: Bool = false) {
     guard let (mask, radius, border) = roundedClip else { return }
     if let layer, layer.mask !== mask { layer.mask = mask }
-    if let scale = window?.backingScaleFactor, mask.contentsScale != scale {
-      mask.contentsScale = scale
+    if let window {
+      let scale = macRasterScale(self, window.backingScaleFactor)
+      if mask.contentsScale != scale { mask.contentsScale = scale }
     }
     guard styleChanged || mask.frame != bounds else { return }
     let inset = CGRect(

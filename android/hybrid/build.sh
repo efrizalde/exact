@@ -332,10 +332,10 @@ fi
 echo "[2/6] Building libexact_android.so (aarch64-linux-android, profile=$profile)..."
 # Decode the plan once. The answers follow the query order.
 host_tool exact-core-link \
-    --has-images --has-clock --has-wall-clock --has-app-sources --has-video --has-transforms --has-scroll-snap --has-layout-motion --has-list-reveals "--has-clipboard-writer=$app_dir/app.json" --has-hrefs --has-vectors --has-fonts \
+    --has-images --has-clock --has-wall-clock --has-app-sources --has-video --has-transforms --has-gradients --has-scroll-snap --has-layout-motion --has-list-reveals "--has-clipboard-writer=$app_dir/app.json" --has-hrefs --has-vectors --has-fonts \
     --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-routes --tier2-text --has-paragraphs --has-wakelock --has-root-settings --has-field-sizing --has-image-events \
     "$stage/assets/app.plan" > "$stage/plan-flags"
-read -r has_images has_clock has_wall_clock has_ibc has_video has_transforms has_scroll_snap has_layout_motion has_list_reveals has_clipboard has_hrefs has_vectors has_fonts \
+read -r has_images has_clock has_wall_clock has_ibc has_video has_transforms has_gradients has_scroll_snap has_layout_motion has_list_reveals has_clipboard has_hrefs has_vectors has_fonts \
     has_font_typography material_sp has_color_scheme has_accent_color has_colour_roles has_dialogs has_date_picker has_routes has_tier2 has_paragraphs has_wakelock has_root_settings has_field_sizing has_image_events < "$stage/plan-flags"
 if [ "$material_sp" != 0 ]; then
     has_font_typography=1
@@ -431,6 +431,9 @@ if [ "$has_wakelock" = "1" ]; then
 fi
 if [ "$has_transforms" = "1" ]; then
     rustflags="--cfg exact_transforms $rustflags"
+fi
+if [ "$has_gradients" = "1" ]; then
+    rustflags="--cfg exact_gradients $rustflags"
 fi
 if [ "$has_hrefs" = "1" ]; then
     rustflags="--cfg exact_hrefs $rustflags"
@@ -803,6 +806,9 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     if [ "$has_transforms" = "1" ] && [ "$base" = "ExactTransformsStub.kt" ]; then
         continue
     fi
+    if [ "$has_gradients" = "1" ] && [ "$base" = "ExactGradientsStub.kt" ]; then
+        continue
+    fi
     if [ "$has_hrefs" = "1" ] && [ "$base" = "ExactExternalLinkStub.kt" ]; then
         continue
     fi
@@ -852,6 +858,9 @@ if [ "$has_layout_motion" = "1" ]; then
 fi
 if [ "$has_transforms" = "1" ]; then
     set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/transforms/ExactTransforms.kt"
+fi
+if [ "$has_gradients" = "1" ]; then
+    set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/gradients/ExactGradients.kt"
 fi
 if [ "$has_clipboard" = "1" ]; then
     set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/clipboard/ExactClipboardWriter.kt" \

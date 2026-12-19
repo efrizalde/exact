@@ -128,6 +128,8 @@ impl Session {
         self.live_vectors.clear();
         #[cfg(all(exact_native, exact_transforms))]
         self.live_transforms.clear();
+        #[cfg(all(exact_native, exact_gradients))]
+        self.gradient_schemes.clear();
         #[cfg(all(exact_native, exact_dialogs))]
         self.dialogs.clear_cache();
         #[cfg(all(exact_native, exact_scene_admission))]

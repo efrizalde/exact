@@ -27,6 +27,8 @@ pub mod entries_delta;
 pub mod fields;
 pub mod flight;
 pub mod gestures;
+#[cfg(all(exact_native, exact_gradients))]
+mod gradients;
 pub mod http;
 #[cfg(any(target_os = "android", exact_android_open_url))]
 mod jni;
@@ -199,6 +201,8 @@ pub struct Session {
     local_calls: local_calls::LocalCalls,
     #[cfg(all(exact_native, exact_transforms))]
     pub(crate) live_transforms: BTreeSet<u32>,
+    #[cfg(all(exact_native, exact_gradients))]
+    pub(crate) gradient_schemes: BTreeMap<u32, bool>,
     #[cfg(all(exact_native, exact_hrefs))]
     pub(crate) snapshot_auth_epoch: u64,
     #[cfg(all(exact_native, exact_dialogs))]
@@ -451,6 +455,8 @@ impl Session {
             local_calls: Default::default(),
             #[cfg(all(exact_native, exact_transforms))]
             live_transforms: BTreeSet::new(),
+            #[cfg(all(exact_native, exact_gradients))]
+            gradient_schemes: BTreeMap::new(),
             #[cfg(all(exact_native, exact_hrefs))]
             snapshot_auth_epoch,
             #[cfg(exact_list_reveals)]

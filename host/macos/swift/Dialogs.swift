@@ -54,19 +54,15 @@ final class MacSheetTransitions {
 }
 
 struct MacDialogActionSpec: Equatable {
-  let node: UInt32
-  let generation: UInt32
+  let node, generation: UInt32
   let title: String
-  let enabled: Bool
-  let destructive: Bool
+  let enabled, destructive: Bool
 }
 
 struct MacDialogSpec {
   let kind: UInt32  // 0=alert, 1=sheet, 2=actionSheet, 3=popover
   let closedBy: UInt32
-  let title: String
-  let detents: String
-  let message: String
+  let title, detents, message: String
   let size: NSSize
   let actions: [MacDialogActionSpec]
 }
@@ -132,9 +128,7 @@ enum MacSheetHeight {
 }
 
 final class MacDialogOpening {
-  let node: UInt32
-  let generation: UInt32
-  let kind: UInt32
+  let node, generation, kind: UInt32
   weak var surface: NSView?
   var height: MacSheetHeight = .automatic
 
@@ -165,12 +159,10 @@ final class MacDialogHost {
   private var openBackgroundOverlays: [UInt32: NSView] = [:]
   private(set) var openAlerts: [UInt32: MacAlertPresentation] = [:]
   private struct Popover: Equatable {
-    let dialog: UInt32
-    let generation: UInt32
-    let invoker: UInt32?
-    let invokerGeneration: UInt32?
+    let dialog, generation: UInt32
+    let invoker, invokerGeneration: UInt32?
   }
-  private let nativePopovers = MacPopoverHost()
+  let nativePopovers = MacPopoverHost()
   private var toggles: [(opening: MacDialogOpening, old: String, new: String)] = []
   private var openPopovers: [UInt32: Popover] = [:]
   private var lastDismissal: (popover: Popover, time: TimeInterval)?
@@ -178,6 +170,8 @@ final class MacDialogHost {
   private var requestSeq: UInt64 = 0
   private var pendingClose: [UInt32: UInt64] = [:]
   private(set) var presentedCount = 0
+
+  var openDialogCount: Int { openSheets.count + openAlerts.count + openPopovers.count }
 
   var openDialogIds: Set<UInt32> {
     Set(openSheets.keys).union(openAlerts.keys).union(openPopovers.keys)
@@ -204,8 +198,7 @@ final class MacDialogHost {
     return false
   }
 
-  /// Whether `dialogId` is currently hosted in an external modal sheet or popover container
-  /// so `Applier.apply()` must preserve its superview instead of reparenting it into `SessionView`.
+  /// The applier leaves a presented sheet or popover in its own container.
   func isExternallyHostedDialog(_ dialogId: UInt32) -> Bool {
     openSheets[dialogId] != nil || openPopovers[dialogId] != nil
   }
@@ -265,7 +258,7 @@ final class MacDialogHost {
   // A covering content view extends under the title bar. Native sheets start below it.
   private func availableHeight(in surface: NSView) -> CGFloat {
     guard !background, let window = surface.window else { return surface.bounds.height }
-    return min(surface.bounds.height, window.contentLayoutRect.height)
+    return min(surface.frame.height, window.contentLayoutRect.height)
   }
 
   /// Release the old container before the applier configures or reuses its view.
@@ -395,7 +388,6 @@ final class MacDialogHost {
     let presenter = sheet ?? host.routeSheets.front ?? host.window
     let opening = MacDialogOpening(node: dialogId, generation: dTarget.generation, kind: spec.kind)
     if spec.kind == 0 || spec.kind == 2 {
-      // Alert / action sheet -> native `NSAlert` sheet (or immediate non-blocking record in headless probe).
       let presentation = MacAlertPresentation(target: dTarget, actions: spec.actions)
       openAlerts[dialogId] = presentation
       present(opening)
@@ -456,8 +448,8 @@ final class MacDialogHost {
           anchor = (view, view.bounds)
         } else {
           guard let node = snapshot.node(id), snapshot.tier(node) == .nothing else { return }
-          let (parent, frame, _) = host.placement(id, in: snapshot)
-          anchor = (parent, frame)
+          let placement = host.placement(id, in: snapshot)
+          anchor = (placement.parent, placement.frame)
         }
         let visible = anchor.view.window != nil && !anchor.view.isHiddenOrHasHiddenAncestor
         guard !explicit || (visible && !anchor.rect.isEmpty && !snapshot.inert(id)) else { return }
@@ -481,7 +473,8 @@ final class MacDialogHost {
         openBackgroundOverlays[dialogId] = overlay
       } else {
         content.setFrameSize(spec.size)
-        let shown = nativePopovers.show(dialogId, content: content, anchor: anchor) {
+        let page = macPopoverContent(host, content, anchor.view)
+        let shown = nativePopovers.show(dialogId, content: page, anchor: anchor) {
           [weak self] id in
           self?.popoverClosedByPlatform(id)
         }
@@ -490,13 +483,13 @@ final class MacDialogHost {
           return
         }
       }
+      host.resnapDescendants(dialogId, in: snapshot)
       present(opening)
       notifyToggle(opening, open: true)
       focusInitialField()
       return
     }
 
-    // General modal `<dialog>` sheet (`kind == 1`).
     guard let parentWin = presenter, let content = host.views[dialogId] else { return }
     let w = max(240, spec.size.width > 0 ? spec.size.width : 360)
     guard let height = MacSheetHeight(spec.detents) else {
@@ -527,9 +520,7 @@ final class MacDialogHost {
     host.prepareDialogGlass(dialogId)
     present(opening)
     if background && !(sheetWin is NSPanel) {
-      // Present the modal `<dialog>` centered over a dimmed backdrop scrim inside `SessionView`
-      // with an outer shadow container and inner clipped card so rounded corners AND elevation
-      // shadow both render cleanly in headless PNG captures (`Wave 4b B4`, `Wave 5c P1`).
+      // In a capture, draw the shadow outside the clipped card.
       let scrim = NSView(frame: surface.bounds)
       scrim.wantsLayer = true
       scrim.autoresizingMask = [.width, .height]
@@ -541,9 +532,7 @@ final class MacDialogHost {
       focusInitialField()
       return
     }
-    // Host `content` inside a flipped container view rather than assigning the `SceneBoxView`
-    // directly as `sheetWin.contentView` so AppKit's sheet chrome never overrides its layer
-    // backing, `isFlipped`, or appearance, and force a display refresh once attached (`LLP 1252`).
+    // Keep the scene's flipped coordinates and layer backing when AppKit installs the sheet.
     let container = MacSheetContainerView(frame: frame)
     container.wantsLayer = true
     container.autoresizingMask = [.width, .height]
@@ -553,6 +542,7 @@ final class MacDialogHost {
     content.autoresizingMask = [.width, .height]
     container.addSubview(content)
     sheetWin.contentView = container
+    host.resnapDescendants(dialogId, in: snapshot)
     refreshSheetSubtreeDisplay(content)
     focusInitialField()
     if background { return }
@@ -628,8 +618,9 @@ final class MacDialogHost {
     } else if alert == nil, let host, let content = host.views[dialogId] {
       content.removeFromSuperview()
       content.isHidden = true
-      let parent = host.snapshot.map { host.placement(dialogId, in: $0).0 } ?? host
+      let parent = host.snapshot.map { host.placement(dialogId, in: $0).parent } ?? host
       parent.addSubview(content)
+      if let scene = host.snapshot { host.resnapDescendants(dialogId, in: scene) }
     }
     openBackgroundOverlays.removeValue(forKey: dialogId)?.removeFromSuperview()
     reportPresentedStack()
@@ -671,8 +662,6 @@ final class MacDialogHost {
   }
 }
 
-/// Flipped root container for modal sheet `NSWindow`s so hosted `SceneBoxView` subtrees keep
-/// flipped geometry and never collide with AppKit's sheet content-view layer management.
 private final class MacSheetContainerView: NSView {
   override var isFlipped: Bool { true }
 }

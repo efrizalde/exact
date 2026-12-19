@@ -891,8 +891,10 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
   }
 
   private func updateDisplayScale() {
-    guard let window, !source.isEmpty, displayScale != window.backingScaleFactor else { return }
-    displayScale = window.backingScaleFactor
+    guard let window, !source.isEmpty else { return }
+    let scale = macRasterScale(self, window.backingScaleFactor)
+    guard displayScale != scale else { return }
+    displayScale = scale
     needsLayout = true
   }
 
@@ -1015,6 +1017,7 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
   override func layout() {
     if backdrop != nil && edgeBinding?.isActive != true { remountEdges() }
     super.layout()
+    updateDisplayScale()
     edgeLayers?.layout(self)
     if kind == 2 && !source.isEmpty && bounds.width > 1 && bounds.height > 1
       && (bounds.size != lastSymbolBounds || displayScale != symbolDrawing?.scale)

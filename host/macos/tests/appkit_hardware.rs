@@ -1191,6 +1191,7 @@ fn appkit_reports_the_system_scheme_under_window_overrides() {
 
 fn check_viewport(parts: &[&str]) {
     let shared = concat!(
+        include_str!("../swift/PageZoom.swift"),
         include_str!("../swift/Viewport.swift"),
         include_str!("ViewportSession.swift")
     );

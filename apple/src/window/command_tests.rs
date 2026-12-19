@@ -1,7 +1,7 @@
 use super::{host_command_wire, HostCommand};
 
 #[test]
-fn relative_scroll_wire_keeps_the_node_and_both_fractional_deltas_together() {
+fn fixed_width_commands_keep_each_argument_with_its_command() {
     let [x, y] = [23.5, -0.25].map(f32::to_bits);
     let commands = [
         HostCommand::Focus(9),
@@ -12,7 +12,9 @@ fn relative_scroll_wire_keeps_the_node_and_both_fractional_deltas_together() {
             url: None,
             pictures: Vec::new(),
         }))),
+        HostCommand::RevealInsets(7, [1, 2, 3, 4]),
         HostCommand::ScrollBy(u32::MAX, [x, y]),
+        HostCommand::SetPageZoom(1.1_f64.to_bits()),
         HostCommand::Blur,
     ];
     assert!(commands.into_iter().flat_map(host_command_wire).eq([
@@ -20,9 +22,16 @@ fn relative_scroll_wire_keeps_the_node_and_both_fractional_deltas_together() {
         (53, 0),
         (12, b'X' as u32),
         (15, 1),
+        (48, 7),
+        (49, 1),
+        (50, 2),
+        (51, 3),
+        (52, 4),
         (54, u32::MAX),
         (55, x),
         (56, y),
+        (74, 0x9999_999a),
+        (75, 0x3ff1_9999),
         (3, 0),
     ]));
 }

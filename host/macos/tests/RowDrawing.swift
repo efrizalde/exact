@@ -153,6 +153,15 @@ private func checkDrawing() {
   let held = image(a)
   configure(a, 0x9988_77ff)
   precondition(image(a) === held)
+  window.scale = 1
+  configure(a, 0x9988_77ff)
+  precondition(image(a).width == 24)
+  host.setBoundsSize(NSSize(width: 16, height: 16))
+  a.needsDisplay = false
+  a.layout()
+  precondition(a.needsDisplay, "a zoomed vector needs a new raster at the same logical size")
+  a.updateLayer()
+  precondition(a.bounds.size == frame.size && image(a).width == 36)
   a.resetForRecycle(newId: 4)
   precondition(a.layer!.contents == nil)
 }

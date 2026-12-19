@@ -3481,6 +3481,7 @@ grow = [
   [211, "Seed and refresh standalone Android exactTime wall clock, UTC offset, time zone, and locale behind P9 exact_wall_clock (LLP 1027.000.000)."],
   [15, "Carry the sizing bit in Android field hints and reject growing textareas when the editor is absent (LLP 1245.001 D3)."],
   [37, "Release URL commands after a successful frame acknowledgement or a command-only turn (LLP 1247.000 D2)."],
+  [92, "Send the active gradient ramp to Android when the gradient or its colour scheme changes (LLP 1066)."],
 ]
 
 [[piece]]

@@ -628,15 +628,13 @@ component App:
         }
         if !apple {
             assert!(matches!(lookup("style.transition"), Some(Lower::Metadata)));
-            let key = "style.background_image";
-            assert!(expected.remove(key), "{key}");
-            assert!(lookup(key).is_none(), "{key}");
         } else {
             expected.extend(pan.map(String::from));
             assert!(matches!(lookup("style.transition"), Some(Lower::Paint(_))));
         }
         if matches!(host, AdmissionHost::Portable | AdmissionHost::Gtk) {
             for key in [
+                "style.background_image",
                 "style.field_sizing",
                 "style.layout_transition",
                 "style.rotate",
@@ -650,7 +648,11 @@ component App:
                 lookup("style.field_sizing"),
                 Some(Lower::Style(StylePropId::FIELD_SIZING))
             ));
-            for key in ["style.layout_transition", "style.rotate"] {
+            for key in [
+                "style.background_image",
+                "style.layout_transition",
+                "style.rotate",
+            ] {
                 assert!(matches!(lookup(key), Some(Lower::Paint(_))), "{key}");
             }
             assert!(matches!(lookup("style.rotate_axis"), Some(Lower::Metadata)));

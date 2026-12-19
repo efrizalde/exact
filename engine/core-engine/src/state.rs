@@ -73,6 +73,7 @@ pub enum HostCommand<Id = u32, Target = u32> {
     FocusWindow,
     HideWindow,
     SetWindowOpacity(u32),
+    SetPageZoom(u64),
     ExitFullscreen,
     /// Top, right, bottom and left in layout units for the following aligned reveal.
     RevealInsets(Target, [i32; 4]),

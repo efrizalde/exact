@@ -19,6 +19,8 @@ const GLYPH_TAIL_MAGIC: u32 = 0x4C47_5845;
 const VIDEO_TAIL_MAGIC: u32 = 0x4558_5644;
 const VECTOR_TAIL_MAGIC: u32 = 0x4558_5643;
 const TRANSFORM_TAIL_MAGIC: u32 = 0x4558_5446;
+#[cfg(all(exact_native, exact_gradients))]
+pub mod gradients;
 const DIALOG_TAIL_MAGIC: u32 = 0x4558_4447;
 const NATIVE_VIEW_TAIL_MAGIC: u32 = 0x4558_4E56;
 
@@ -95,6 +97,8 @@ pub struct Mirror {
     pub entries: Vec<Entry>,
     pub reveals: Vec<[u32; 6]>,
     pub glyph_lines: HashMap<u32, String>,
+    #[cfg(all(exact_native, exact_gradients))]
+    pub gradients: Option<gradients::GradientTail>,
     #[cfg(all(exact_native, exact_dialogs))]
     pub dialogs: Option<exact_android::dialogs::DialogTail>,
     #[cfg(all(exact_native, exact_native_views))]
@@ -446,6 +450,19 @@ impl Mirror {
                 if angles {
                     r.f32();
                 }
+            }
+        }
+        #[cfg(all(exact_native, exact_gradients))]
+        {
+            self.gradients = None;
+            if r.at + 4 <= bytes.len()
+                && u32::from_le_bytes(bytes[r.at..r.at + 4].try_into().unwrap())
+                    == gradients::GRADIENT_TAIL_MAGIC
+            {
+                let (tail, consumed) = gradients::decode_gradient_tail_prefix(&bytes[r.at..])
+                    .expect("valid EXGR gradient tail");
+                self.gradients = Some(tail);
+                r.at += consumed;
             }
         }
         #[cfg(all(exact_native, exact_dialogs))]

@@ -442,11 +442,14 @@ pub(super) fn require_presenters(p: &Plan, target: Option<NativeTarget>) -> Resu
     if scene.is_none() && exact_core_plan::uses_text_selection(p) {
         return Err("selectable paragraphs require a native Apple text presenter".into());
     }
-    if scene.is_none() && super::plan_uses_gradient(p) {
-        return Err("linear backgrounds require a native LinearGradient presenter".into());
-    }
     let host = target.map(|t| t.host);
     let android = host == Some(AdmissionHost::AndroidCanvas);
+    let apple = matches!(host, Some(AdmissionHost::UIKit | AdmissionHost::AppKit));
+    // The Apple metric column alone does not select a scene presenter.
+    let presents_gradients_and_rotation = android || (apple && scene.is_some());
+    if !presents_gradients_and_rotation && super::plan_uses_gradient(p) {
+        return Err("linear backgrounds require a native LinearGradient presenter".into());
+    }
     if android {
         if let Some(issue) = android_style_refusals(p).next() {
             return Err(format!("{} {}", issue.message, issue.repair));
@@ -455,9 +458,7 @@ pub(super) fn require_presenters(p: &Plan, target: Option<NativeTarget>) -> Resu
             return Err("Android supports only keyed scrollIntoView on a virtualized list".into());
         }
     }
-    // The metric column alone cannot supply a transform presenter.
-    let apple = matches!(host, Some(AdmissionHost::UIKit | AdmissionHost::AppKit));
-    if !(android || (apple && scene.is_some())) && p.bindings.iter().any(|b| rotates(&b)) {
+    if !presents_gradients_and_rotation && p.bindings.iter().any(|b| rotates(&b)) {
         return Err("Select the native UIKit transform presenter, use a literal z rotation on AppKit or an Android canvas leaf, or remove `rotate`.".into());
     }
     if scene.is_none() && host != Some(AdmissionHost::UIKit) {

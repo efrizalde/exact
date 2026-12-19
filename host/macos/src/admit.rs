@@ -116,6 +116,14 @@ fn presentation_refusals(plan: &Plan, is_origin: bool) -> (Vec<MacosAdmissionRef
             });
         }
     }
+    if is_origin && crate::select::uses_page_zoom(plan) {
+        out.push(MacosAdmissionRefusal {
+            key: Some(format!("command.{}", exact_core_plan::PAGE_ZOOM_COMMAND)),
+            sites: BTreeSet::new(),
+            message: "Page zoom requires a standalone AppKit session with window commands".into(),
+            guidance: None,
+        });
+    }
     (out, presses || animations)
 }
 
