@@ -597,8 +597,22 @@ impl ModuleCalls {
         wake: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Result<Self, String> {
         let raw = DllModule::load(path)?;
-        let mut session = ModuleSession::open(raw, plan)
+        let session = ModuleSession::open(raw, plan)
             .map_err(|e| format!("native module {}: {e}", path.display()))?;
+        eprintln!(
+            "exact-windows: native module {} loaded ({})",
+            path.display(),
+            session.app_id
+        );
+        Self::start(session, wake)
+    }
+
+    /// Start the worker for an opened session. Split from `load`
+    /// so tests drive the same call path with an in-process module.
+    pub fn start<M: RawModule + Send + 'static>(
+        mut session: ModuleSession<M>,
+        wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Result<Self, String> {
         let refresh: Arc<Mutex<Vec<String>>> = Arc::default();
         let queued = refresh.clone();
         session.set_on_refresh(Box::new(move |sources| {
@@ -613,11 +627,6 @@ impl ModuleCalls {
                 wake();
             }
         }));
-        eprintln!(
-            "exact-windows: native module {} loaded ({})",
-            path.display(),
-            session.app_id
-        );
         let app_id = session.app_id.clone();
         let (tx, rx) = mpsc::channel::<Job>();
         std::thread::Builder::new()

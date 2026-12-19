@@ -23,6 +23,19 @@ fn main() -> Result<(), String> {
         );
         return Ok(());
     }
+    // Headless admission check: decode and admit the plan under
+    // the current environment (module/degrade), print, exit.
+    let mut raw = std::env::args_os().skip(1);
+    if raw.next().is_some_and(|arg| arg == "--check-plan") {
+        let plan_path = raw
+            .next()
+            .ok_or("usage: exact-windows --check-plan <app.plan>")?;
+        let bytes =
+            std::fs::read(&plan_path).map_err(|e| format!("cannot read {plan_path:?}: {e}"))?;
+        exact_windows::Program::decode(&bytes, "/").map_err(|e| format!("{plan_path:?}: {e}"))?;
+        println!("plan admitted: {}", plan_path.to_string_lossy());
+        return Ok(());
+    }
     let mut args = std::env::args_os().skip(1);
     let path = args
         .next()

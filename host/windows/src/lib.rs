@@ -105,13 +105,12 @@ impl<C: display::Calls, H: display::Http> Animation<C, H> {
     }
 }
 
-const LINKS: Links = Links {
-    data: None,
-    fetches: None,
-    // Fork slice (images): image rows admit; the picture provider in
-    // images.rs decodes data:/symbol: sources for the CPU painter.
-    ..exact_core_link::dynamic_images(StyleColumn::Neutral)
-};
+// Fork slices (images, fields): image rows admit and the picture
+// provider in images.rs decodes data:/symbol: sources; data links
+// stay linked now that the module carrier answers app sources, so
+// routed plans with resources admit without degrade. Declared
+// fetches still have no HTTP executor behind them (Http = ()).
+const LINKS: Links = exact_core_link::dynamic_images(StyleColumn::Neutral);
 
 /// Only checked plans can reach CreateWindowExW. The loose-plan runner has
 /// no application functions, network, picture loader or native editor.
@@ -143,15 +142,21 @@ impl Program {
     }
 
     pub fn admit(plan: Plan, url: &str) -> Result<Self, String> {
-        let admission = LINKS.admit_selected::<false>(&plan)?;
         // Fork slice (koko-windows-host): EXACT_WINDOWS_DEGRADE=1 opens plans
         // using preview-unsupported features, warning instead of refusing.
-        // Fetches/modules/commands stay inert; images decode via images.rs.
+        // Fetches/commands stay inert; images decode via images.rs.
         let degrade = std::env::var_os("EXACT_WINDOWS_DEGRADE").is_some();
         // Fork slice: a configured native module answers app
         // sources and module calls, so those admit without degrade.
         let has_module =
             std::env::var_os("EXACT_WINDOWS_MODULE").is_some_and(|path| !path.is_empty());
+        Self::admit_with(plan, url, degrade, has_module)
+    }
+
+    fn admit_with(plan: Plan, url: &str, degrade: bool, has_module: bool) -> Result<Self, String> {
+        // The display host boots with its data path (Host DATA=true)
+        // and the module carrier answers it; admit as such.
+        let admission = LINKS.admit_selected::<true>(&plan)?;
         let warn = |what: &str| {
             if degrade {
                 eprintln!("exact-windows: degraded, {what} unavailable in preview");
@@ -163,9 +168,13 @@ impl Program {
         for node in plan.nodes.iter() {
             use NodeType::*;
             match NodeType::from_wire(node.node_type) {
-                Some(View | Text | ScrollView | List | Pressable | Control | Image) => (),
-                Some(TextInput) if warn("text input") => (),
-                Some(TextInput) => return Err("Windows text services are unavailable".into()),
+                // Fork slice (fields): text inputs admit; the shared
+                // display host types into the focused field, paints
+                // its value and caret, and posts Event::Text, which
+                // runs the plan's input handler (module mutation).
+                Some(View | Text | ScrollView | List | Pressable | Control | Image | TextInput) => {
+                    ()
+                }
                 Some(kind) if warn(&format!("{kind:?} nodes")) => (),
                 Some(kind) => return Err(format!("Windows preview cannot display {kind:?}")),
                 None => return Err("unknown node type".into()),
@@ -221,7 +230,7 @@ impl Program {
 }
 
 /// Client coordinates are physical pixels. Wheel travel is in layout pixels.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Input {
     Size(u32, u32),
     /// A physical extent and DPI for a window with a persistent viewport.
@@ -231,6 +240,10 @@ pub enum Input {
     Cancel,
     Wheel(i32, i32, f32),
     Stroke(&'static str, Held, bool),
+    /// One typed character (WM_CHAR): joins the focused field.
+    Char(char),
+    /// Clipboard text (Ctrl+V): appended to the focused field.
+    Paste(String),
     Expose,
     Tick,
     Close,
@@ -275,14 +288,14 @@ impl Viewport {
             return None;
         }
         let current = self.targets.0.load(Ordering::Acquire);
-        Some(match message.input {
-            Input::Wheel(..) if message.version >= self.wheel_since => message.input,
+        Some(match &message.input {
+            Input::Wheel(..) if message.version >= self.wheel_since => message.input.clone(),
             Input::Down(..) | Input::Up(..) | Input::Wheel(..) | Input::Stroke(..)
                 if message.version == 0 || message.version != current =>
             {
                 Input::Cancel
             }
-            input => input,
+            input => input.clone(),
         })
     }
 
@@ -342,7 +355,7 @@ impl Display {
         dpi: u32,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, String> {
-        Self::start(program, pixels, dpi, Targets::default(), wake)
+        Self::start(program, pixels, dpi, Targets::default(), wake, None)
     }
 
     fn start(
@@ -351,6 +364,7 @@ impl Display {
         dpi: u32,
         targets: Targets,
         wake: impl Fn() + Send + Sync + 'static,
+        injected: Option<ModuleCalls>,
     ) -> Result<Self, String> {
         let size = layout(pixels, dpi)?;
         let id = program.next.fetch_add(1, Ordering::Relaxed);
@@ -372,13 +386,14 @@ impl Display {
         // An announce refresh queued by the module wakes it too.
         let wake = Arc::new(wake);
         let module_wake = wake.clone();
-        let calls = match &program.module {
-            Some(path) => ModuleCalls::load(
+        let calls = match (injected, &program.module) {
+            (Some(calls), _) => calls,
+            (None, Some(path)) => ModuleCalls::load(
                 path,
                 &program.app.plan().encode(),
                 Some(Arc::new(move || module_wake())),
             )?,
-            None => ModuleCalls::none(),
+            (None, None) => ModuleCalls::none(),
         };
         let engine_wake = wake.clone();
         let mut host = Host::boot_window_measured(
@@ -626,6 +641,27 @@ fn dispatch_frame<
                 return Ok(false);
             }
         }
+        Input::Char(character) => {
+            let mut name = [0u8; 4];
+            if host.stroke(character.encode_utf8(&mut name), Held::default(), false)?
+                != display::After::Stay
+            {
+                return Ok(false);
+            }
+        }
+        Input::Paste(text) => {
+            // Append at the caret (the painter keeps it at the
+            // text's end); enter posts Event::Text like typing.
+            if let Some(field) = host.focus().filter(|&node| {
+                host.snapshot()
+                    .item(node)
+                    .is_some_and(|item| item.node.flags & exact_scene::flag::EDITABLE != 0)
+            }) {
+                let mut value = host.field_text(field).to_string();
+                value.push_str(&text);
+                host.enter(field, value)?;
+            }
+        }
         Input::Close => return Ok(false),
         // A tick is the mailbox wake: settle delivers async
         // answers (the module worker) into the session.
@@ -735,17 +771,6 @@ fn dispatch_frame<
             ),
             (None, _) => (host.stage_in(pixels, |_, _, _| false), TextLayer::default()),
         };
-        if !painted.has_only_readonly_rows()
-            && painted.controls.iter().any(|control| {
-                host.snapshot()
-                    .item(control.node)
-                    .is_some_and(|item| item.node.flags & exact_scene::flag::EDITABLE != 0)
-            })
-        {
-            return Err(
-                "this Windows trial has no text services yet; use a page without fields".into(),
-            );
-        }
         let (frame, quads) = show(painted.frame, commands, dest, text.clone())?;
         if let Some(v) = view.as_mut() {
             let revision = host.snapshot().header.revision;
@@ -792,4 +817,152 @@ fn dispatch_frame<
         a.projected = revision;
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod fields_tests {
+    use super::*;
+    use exact_data_seam::{Answer as SeamAnswer, DataError, DataSource, Store, Value};
+    use std::sync::Mutex;
+
+    /// Koko's composer shape in miniature: a textarea whose input
+    /// handler sends the draft to the module, which owns the text
+    /// the echo resource renders.
+    #[derive(Default)]
+    struct ComposerData {
+        draft: Arc<Mutex<String>>,
+        edits: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl DataSource for ComposerData {
+        fn app_id(&self) -> &str {
+            "test.composer"
+        }
+        fn query(&mut self, source: &str, _args: &[Value]) -> Result<Value, DataError> {
+            Err(DataError::UnknownSource(source.into()))
+        }
+        fn answer(
+            &mut self,
+            _store: &mut Store,
+            source: &str,
+            args: &[Value],
+        ) -> Result<SeamAnswer, DataError> {
+            match source {
+                "composerState" => Ok(SeamAnswer::Now(Value::record(vec![Value::str(
+                    &self.draft.lock().unwrap(),
+                )]))),
+                "composerEdit" => {
+                    let text = args
+                        .first()
+                        .and_then(|value| value.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    self.edits.lock().unwrap().push(text.clone());
+                    *self.draft.lock().unwrap() = text;
+                    Ok(SeamAnswer::Now(Value::record(vec![Value::Bool(true)])))
+                }
+                _ => Err(DataError::UnknownSource(source.into())),
+            }
+        }
+    }
+
+    struct Fixture(exact_logic_abi::Session<ComposerData>);
+
+    impl crate::module::RawModule for Fixture {
+        fn dispatch(&mut self, input: &[u8]) -> Result<Vec<u8>, String> {
+            self.0.dispatch(input)?;
+            Ok(self.0.output().to_vec())
+        }
+    }
+
+    fn plan() -> Plan {
+        contract::compile(
+            "type Reply = { ok: bool }\n\
+             type Composer = { text: string }\n\
+             component App\n\
+             \x20 state draft = \"\"\n\
+             \x20 resource composer = composerState() as shape Composer\n\
+             \x20 mutation composerEdited as shape Reply refreshes composer\n\
+             \x20 action editDraft(v: string, e: InputEvent)\n\
+             \x20   draft = v\n\
+             \x20   send composerEdited = composerEdit(v, e.selectionStart)\n\
+             \x20 view\n\
+             \x20   column\n\
+             \x20     textarea value=draft input=editDraft testId=\"composer\" \
+             aria-label=\"Message\" height=60\n\
+             \x20     text composer.text testId=\"echo\"\n",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn typed_text_reaches_the_module_and_renders() {
+        let plan = plan();
+        // Inputs admit without degrade; the module answers sources.
+        let program = Program::admit_with(plan.clone(), "/", false, true)
+            .expect("routed plan with fields admits without degrade");
+        let edits = Arc::new(Mutex::new(Vec::new()));
+        let data = ComposerData {
+            edits: edits.clone(),
+            ..Default::default()
+        };
+        let session =
+            ModuleSession::open(Fixture(exact_logic_abi::Session::new(data)), &plan.encode())
+                .unwrap();
+        let calls = ModuleCalls::start(session, None).unwrap();
+        let mut display = Display::start(
+            &program,
+            (640, 480),
+            96,
+            Targets::default(),
+            || {},
+            Some(calls),
+        )
+        .unwrap();
+        let mut show = |frame: Frame, _pixels: (u32, u32)| Ok(frame);
+        display.dispatch(Input::Expose, &mut show).unwrap();
+        // Click the field to focus it, as a person does.
+        let field = display.host.find("composer").expect("composer field");
+        let rect = display
+            .host
+            .presented()
+            .and_then(|painted| {
+                painted
+                    .controls
+                    .iter()
+                    .find(|control| control.node == field)
+                    .map(|control| control.rect)
+            })
+            .expect("field is painted as a control");
+        display
+            .dispatch(Input::Down(rect.x + 4, rect.y + 4), &mut show)
+            .unwrap();
+        display
+            .dispatch(Input::Up(rect.x + 4, rect.y + 4), &mut show)
+            .unwrap();
+        assert_eq!(display.host.focus(), Some(field), "click focuses field");
+        for input in [
+            Input::Char('h'),
+            Input::Char('i'),
+            Input::Paste("!".into()),
+            Input::Stroke("Backspace", Held::default(), false),
+            Input::Char('?'),
+        ] {
+            display.dispatch(input, &mut show).unwrap();
+        }
+        // Module answers arrive on its worker; tick until the echo
+        // resource re-renders with the final draft.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while display.host.text("echo").as_deref() != Some("hi?") {
+            assert!(std::time::Instant::now() < deadline, "echo never rendered");
+            display.dispatch(Input::Tick, &mut show).unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(display.host.field_text(field), "hi?");
+        assert_eq!(
+            edits.lock().unwrap().last().map(String::as_str),
+            Some("hi?"),
+            "module received the typed draft"
+        );
+    }
 }

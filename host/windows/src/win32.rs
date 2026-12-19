@@ -13,6 +13,7 @@ use windows_sys::{
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
+        System::{DataExchange::*, Memory::*},
         System::{LibraryLoader::GetModuleHandleW, Ole::*},
         UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
@@ -336,8 +337,15 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
                 alt: GetKeyState(VK_MENU as i32) < 0,
                 meta: GetKeyState(VK_LWIN as i32) < 0 || GetKeyState(VK_RWIN as i32) < 0,
             };
+            if wparam as u16 == VK_V && held.control && !held.alt {
+                if let Some(text) = clipboard_text(hwnd) {
+                    post(Input::Paste(text));
+                }
+                return 0;
+            }
             let name = match wparam as u16 {
                 VK_LEFT if held.alt => "BrowserBack",
+                VK_BACK => "Backspace",
                 _ if message == WM_SYSKEYDOWN => {
                     return DefWindowProcW(hwnd, message, wparam, lparam)
                 }
@@ -358,9 +366,66 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
             };
             post(Input::Stroke(name, held, lparam & (1 << 30) != 0));
         }
+        WM_CHAR => {
+            // Typed text, layout and dead keys already resolved by
+            // Windows. Control characters are keys, not text; the
+            // keydown arm above owns them. Surrogate halves pair up.
+            thread_local! {
+                static HIGH: std::cell::Cell<u16> = const { std::cell::Cell::new(0) };
+            }
+            let unit = wparam as u16;
+            if (0xD800..0xDC00).contains(&unit) {
+                HIGH.with(|high| high.set(unit));
+            } else {
+                let high = HIGH.with(|high| high.replace(0));
+                let units = if high != 0 && (0xDC00..0xE000).contains(&unit) {
+                    [high, unit]
+                } else {
+                    [unit, 0]
+                };
+                for character in
+                    char::decode_utf16(units.into_iter().filter(|&u| u != 0)).map_while(Result::ok)
+                {
+                    if !character.is_control() {
+                        post(Input::Char(character));
+                    }
+                }
+            }
+        }
         _ => return DefWindowProcW(hwnd, message, wparam, lparam),
     }
     0
+}
+
+/// Clipboard text for Ctrl+V, newlines normalized. None when the
+/// clipboard holds no text; the field keeps what it had.
+fn clipboard_text(hwnd: HWND) -> Option<String> {
+    unsafe {
+        if OpenClipboard(hwnd) == 0 {
+            return None;
+        }
+        let text = (|| {
+            let block = GetClipboardData(CF_UNICODETEXT as u32);
+            if block.is_null() {
+                return None;
+            }
+            let data = GlobalLock(block) as *const u16;
+            if data.is_null() {
+                return None;
+            }
+            let units = GlobalSize(block) / 2;
+            let slice = std::slice::from_raw_parts(data, units);
+            let end = slice.iter().position(|&unit| unit == 0).unwrap_or(units);
+            let text: String = char::decode_utf16(slice[..end].iter().copied())
+                .map_while(Result::ok)
+                .filter(|&character| character != '\r')
+                .collect();
+            GlobalUnlock(block);
+            (!text.is_empty()).then_some(text)
+        })();
+        CloseClipboard();
+        text
+    }
 }
 
 fn engine(
@@ -378,7 +443,7 @@ fn engine(
     let wake = move || {
         let _ = tx.try_send(wake_targets.capture(Input::Tick));
     };
-    let mut display = Display::start(&app.program, size, dpi, targets.clone(), wake)?;
+    let mut display = Display::start(&app.program, size, dpi, targets.clone(), wake, None)?;
     #[cfg(feature = "quads")]
     if app.animation.is_none() {
         app.animation = Animation::from_contract(&mut display.host);
