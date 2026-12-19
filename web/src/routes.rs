@@ -297,7 +297,7 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
             || expanded(plan) && crate::route_scroll::client(plan)
             || (split::selected(plan) || crate::route_window::enabled(plan))
                 && !plan.handlers.is_empty()
-            || crate::admission::clock::enabled(plan)
+            || crate::admission::live(plan)
             || crate::window_mode::enabled(plan)
             || has_pattern_shell(plan)
             || !plan.query_params.is_empty()
@@ -568,7 +568,7 @@ pub(crate) fn stateful(plan: &Plan) -> bool {
         || (input(plan) && enabled(plan) || crate::resource::sources::platforms(plan))
         || scalar_session(plan)
         || crate::static_pages::is_scalar_session(plan)
-        || crate::admission::clock::enabled(plan)
+        || crate::admission::live(plan)
         || joined(plan)
         || crate::drawing::Drawings::any_surface(plan)
         || crate::window_mode::enabled(plan)
@@ -1063,6 +1063,7 @@ pub(crate) fn session(
     let continuation = crate::regions::eligible(plan);
     let source = select_template(&source, "embed", plan.facts.embed_non_doc.get());
     let source = select_template(&source, "cold-continuation", continuation);
+    let source = select_template(&source, "redirect", crate::regions::redirects(plan));
     let source = select_template(&source, "continuation", has_continuation);
     let source = select_template(&source, "startup", startup);
     let viewport = crate::resource::sources::platforms(plan);

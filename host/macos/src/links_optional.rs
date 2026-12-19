@@ -858,13 +858,6 @@ fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut String) {
   guard let host = window.sessionView, host.isWindowKey else { return }
   (host.menuHostStorage as? MacMenuHost)?.syncEditorKeys()
 }
-@MainActor func deactivateAppWindowMenus(_ host: SessionView) {
-  guard let menuHost = host.menuHostStorage as? MacMenuHost,
-    let delegate = NSApp?.delegate as? ExactMacAppDelegate,
-    let controller = delegate.mainMenuControllerStorage as? MacMainMenuController
-  else { return }
-  controller.deactivate(menuHost)
-}
 @MainActor func syncAppMenuCommands(
   _ host: SessionView, _ snapshot: Snapshot, _ revision: Revision, whole: Bool,
   changed: Set<UInt32>, removed: [UInt32], reordered: Bool
@@ -891,16 +884,11 @@ fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut String) {
     guard menu != nil || shortcut != nil, let node = snapshot.node(id) else { return nil }
     let enabled = (node.flags & SceneFlag.disabled) == 0 && !snapshot.inert(id)
       && ((menu?.flags ?? 0) & 1) == 0 && host.hasCommandLayout(node, in: snapshot)
-    let spec = menu.map { _ in
-      decodeLenPrefixed3(stringBytes {
-        exact_snapshot_side_text(snapshot.raw, SceneTable.menucommand.rawValue, UInt64(id), $0)
-      })
+    func commandText(_ table: SceneTable) -> String {
+      stringBytes { exact_snapshot_side_text(snapshot.raw, table.rawValue, UInt64(id), $0) }
     }
-    let keys = shortcut.map { _ in
-      stringBytes {
-        exact_snapshot_side_text(snapshot.raw, SceneTable.shortcut.rawValue, UInt64(id), $0)
-      }
-    } ?? spec?.1 ?? ""
+    let spec = menu.map { _ in decodeLenPrefixed3(commandText(.menucommand)) }
+    let keys = shortcut.map { _ in commandText(.shortcut) } ?? spec?.1 ?? ""
     let chords = keys.split(whereSeparator: \.isWhitespace).compactMap { MacKeyChord.parse(String($0)) }
     var item: MacProjectedMenuItem?
     if let menu, let (placement, _, title) = spec, let destination = macMenuPlacement(placement) {
@@ -932,7 +920,6 @@ fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut String) {
         swift.push_str(
             r#"@inline(__always) func activateAppWindowMenus(_ host: SessionView) {}
 @inline(__always) func syncAppEditorKeys(_ window: ExactWindow) {}
-@inline(__always) func deactivateAppWindowMenus(_ host: SessionView) {}
 @inline(__always) func syncAppMenuCommands(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision, whole: Bool, changed: Set<UInt32>, removed: [UInt32], reordered: Bool) {}
 "#,
         );

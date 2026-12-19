@@ -18,7 +18,7 @@ internal data class WindowSample(
 /** UI-thread window measurements. Only immutable samples cross to the session owner. */
 internal class ExactWindowInsets(
     private val activity: Activity,
-    private val density: Float,
+    val density: Float,
     private val onResize: (WindowSample) -> Unit,
 ) {
     private var top = 0f

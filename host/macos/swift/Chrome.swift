@@ -323,7 +323,6 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
         let pane = stringBytes { exact_session_url(session, $0) }
         lastSettings = (request.url, pane, win.frame, request.epoch)
       }
-      deactivateAppWindowMenus(sv)
       sv.retireWindow()
       (NSApp.delegate as? ExactMacAppDelegate)?.releasePrimaryWindow(win)
     }

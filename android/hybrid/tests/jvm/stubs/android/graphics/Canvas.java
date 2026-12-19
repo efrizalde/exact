@@ -107,14 +107,58 @@ public class Canvas {
     }
 
     public void drawRect(float left, float top, float right, float bottom, Paint paint) {
-        drawQuad(left, top, right, bottom, paint);
+        drawQuad(left, top, right, bottom, null, paint);
     }
 
     public void drawRoundRect(float left, float top, float right, float bottom, float rx, float ry, Paint paint) {
-        drawQuad(left, top, right, bottom, paint);
+        float[] radii = (rx > 0f && ry > 0f) ? new float[] {rx, ry, rx, ry, rx, ry, rx, ry} : null;
+        drawQuad(left, top, right, bottom, radii, paint);
     }
 
-    private void drawQuad(float left, float top, float right, float bottom, Paint paint) {
+    public void drawPath(Path path, Paint paint) {
+        if (path != null && path.hasRoundRect) {
+            drawQuad(path.left, path.top, path.right, path.bottom, path.radii, paint);
+        }
+    }
+
+    private static boolean insideRoundRect(float x, float y, float l, float t, float r, float b, float[] radii) {
+        if (radii == null) return true;
+        float w = r - l;
+        float h = b - t;
+        float maxRx = w * 0.5f;
+        float maxRy = h * 0.5f;
+        float tlX = Math.min(Math.max(radii[0], 0f), maxRx);
+        float tlY = Math.min(Math.max(radii[1], 0f), maxRy);
+        if (tlX > 0f && tlY > 0f && x < l + tlX && y < t + tlY) {
+            float nx = (l + tlX - x) / tlX;
+            float ny = (t + tlY - y) / tlY;
+            if (nx * nx + ny * ny > 1f) return false;
+        }
+        float trX = Math.min(Math.max(radii[2], 0f), maxRx);
+        float trY = Math.min(Math.max(radii[3], 0f), maxRy);
+        if (trX > 0f && trY > 0f && x > r - trX && y < t + trY) {
+            float nx = (x - (r - trX)) / trX;
+            float ny = (t + trY - y) / trY;
+            if (nx * nx + ny * ny > 1f) return false;
+        }
+        float brX = Math.min(Math.max(radii[4], 0f), maxRx);
+        float brY = Math.min(Math.max(radii[5], 0f), maxRy);
+        if (brX > 0f && brY > 0f && x > r - brX && y > b - brY) {
+            float nx = (x - (r - brX)) / brX;
+            float ny = (y - (b - brY)) / brY;
+            if (nx * nx + ny * ny > 1f) return false;
+        }
+        float blX = Math.min(Math.max(radii[6], 0f), maxRx);
+        float blY = Math.min(Math.max(radii[7], 0f), maxRy);
+        if (blX > 0f && blY > 0f && x < l + blX && y > b - blY) {
+            float nx = (l + blX - x) / blX;
+            float ny = (y - (b - blY)) / blY;
+            if (nx * nx + ny * ny > 1f) return false;
+        }
+        return true;
+    }
+
+    private void drawQuad(float left, float top, float right, float bottom, float[] radii, Paint paint) {
         Matrix inv = new Matrix();
         if (!matrix.invert(inv)) return;
         RectF mapped = new RectF(left, top, right, bottom);
@@ -125,7 +169,8 @@ public class Canvas {
         int y1 = Math.min(height, (int) Math.ceil(Math.min(mapped.bottom, clipB)));
         boolean isClear = paint != null && paint.getXfermode() instanceof PorterDuffXfermode
             && ((PorterDuffXfermode) paint.getXfermode()).mode == PorterDuff.Mode.CLEAR;
-        int srcColor = paint != null ? paint.getColor() : 0;
+        Shader shader = paint != null ? paint.getShader() : null;
+        int solidColor = paint != null ? paint.getColor() : 0;
         float[] pt = new float[2];
         for (int y = y0; y < y1; y++) {
             for (int x = x0; x < x1; x++) {
@@ -133,10 +178,12 @@ public class Canvas {
                 pt[1] = y + 0.5f;
                 inv.mapPoints(pt);
                 if (pt[0] < left || pt[0] > right || pt[1] < top || pt[1] > bottom) continue;
+                if (!insideRoundRect(pt[0], pt[1], left, top, right, bottom, radii)) continue;
                 int idx = y * width + x;
                 if (isClear) {
                     activePixels[idx] = 0;
                 } else {
+                    int srcColor = shader != null ? shader.sample(pt[0], pt[1]) : solidColor;
                     activePixels[idx] = blendSrcOver(activePixels[idx], srcColor);
                 }
             }

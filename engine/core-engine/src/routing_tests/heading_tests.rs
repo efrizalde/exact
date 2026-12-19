@@ -28,8 +28,10 @@ component App:
         font: 16.,
     });
     inputs.column = exact_core_plan::StyleColumn::Ios;
+    let mut links = exact_core_link::dynamic(inputs.column);
+    links.native = Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST);
     let mut h = Host {
-        engine: crate::CoreEngine::new(&plan, 1, inputs).unwrap(),
+        engine: crate::CoreEngine::selected(&plan, 1, inputs, links).unwrap(),
         scene: Default::default(),
         last: None,
     };
@@ -45,10 +47,7 @@ component App:
     assert_eq!(name, "Home");
     assert_eq!(chrome.header, bar);
     assert!(h.scene.row::<Covered>(header).is_none());
-    assert_eq!(
-        h.scene.row::<TextStyle>(title).map(|(s, _)| s.alignment),
-        Some(2)
-    );
+    assert_eq!(h.scene.row::<TextStyle>(title).unwrap().0.alignment, 2);
 }
 
 #[test]

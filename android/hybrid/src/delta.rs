@@ -310,16 +310,15 @@ impl Session {
                                 touched_scrolls.insert(cur);
                             }
                         }
-                        let Some(p) = snapshot.parent(cur) else {
-                            break;
-                        };
-                        if p == 0 {
-                            break;
+                        match snapshot.parent(cur) {
+                            Some(parent) if parent != 0 => cur = parent,
+                            _ => break,
                         }
-                        cur = p;
                     }
                 }
             }
+            #[cfg(all(exact_native, exact_android_placement))]
+            touched_scrolls.extend(rev.scroll_extents.iter().map(|row| row.node));
             let mut feedback = std::mem::take(&mut self.prev_quiet);
             for (&id, previous) in &mut feedback {
                 let current = self.scroll_feedback(id);
@@ -552,6 +551,8 @@ impl Session {
                     Some(Table::Authored) => MASK_GEOM,
                     #[cfg(exact_native)]
                     Some(Table::ScrollPosition) => MASK_GEOM,
+                    #[cfg(all(exact_native, exact_android_placement))]
+                    Some(Table::ScrollExtent) if self.prev_quiet.contains_key(&id) => MASK_SCROLL,
                     #[cfg(exact_native)]
                     Some(Table::SnapPort | Table::SnapArea) if crate::core_engine::SNAP => {
                         MASK_GEOM
@@ -1095,6 +1096,8 @@ impl Session {
             if mask & MASK_SCROLL != 0 {
                 let scroll = if let Some((lo, hi, _)) = feedback {
                     let (ew, eh) = scroll_extent(&self.snapshot, &item.children, 0.0, 0.0);
+                    #[cfg(all(exact_native, exact_android_placement))]
+                    let eh = self.list_extent_height(id).unwrap_or(eh);
                     [ew.max(n.width), eh.max(n.height), lo, hi]
                 } else {
                     [0.0, 0.0, f32::INFINITY, f32::NEG_INFINITY]
@@ -1255,6 +1258,8 @@ impl Session {
             node_entries,
             &mut self.live_transforms,
         );
+        #[cfg(all(exact_native, exact_gradients))]
+        self.encode_gradient_tail(&mut buf, whole, _rev, node_entries, ignore_colour_scope);
         #[cfg(all(exact_native, exact_dialogs))]
         crate::dialogs::encode_dialog_tail(
             &mut buf,
@@ -1263,12 +1268,12 @@ impl Session {
             &self.test_ids,
             &mut self.dialogs,
         );
-        #[cfg(exact_list_reveals)]
-        if !self.reveals.is_empty() {
+        #[cfg(any(exact_list_reveals, exact_field_commands))]
+        if !self.host_commands.is_empty() {
             use exact_core_engine::{HostCommand as Command, RevealPosition::*};
             push_u32(&mut buf, 0x4558_5256); // EXRV
-            push_u32(&mut buf, self.reveals.len() as u32);
-            for command in self.reveals.drain(..) {
+            push_u32(&mut buf, self.host_commands.len() as u32);
+            for command in self.host_commands.drain(..) {
                 let words = match command {
                     Command::RevealInsets(id, edges) => {
                         let [t, r, b, l] = edges.map(|v| v as u32);
@@ -1283,11 +1288,15 @@ impl Session {
                         },
                     ) => [id, 1, block.into(), inline.into(), smooth.into(), 0],
                     Command::Reveal(id, Offset(bits)) => [id, 2, bits, 0, 0, 0],
-                    _ => unreachable!("only list reveals enter this tail"),
+                    Command::Focus(id) => [id, 3, 0, 0, 0, 0],
+                    Command::Blur => [0, 4, 0, 0, 0, 0],
+                    _ => unreachable!("only list and field commands enter this tail"),
                 };
                 buf.extend(words.into_iter().flat_map(u32::to_le_bytes));
             }
         }
+        #[cfg(all(exact_native, exact_android_placement))]
+        self.encode_placements(&mut buf);
         #[cfg(all(exact_native, exact_native_views))]
         {
             let live_set_changed = crate::native_views::encode_native_views_tail(

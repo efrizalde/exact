@@ -146,8 +146,10 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("android/hybrid/tests/jvm/DatePickerTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/ImageEventsTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/ListPlacementTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/WallClockTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/DialogSheetTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/GradientCanvasTest.kt"));
     let full_cp = std::env::join_paths([&android_jar, &shell_classes, &stdlib]).unwrap();
     run_checked(
         kotlinc()
@@ -209,7 +211,7 @@ object PlainStubParityTest {
         check(!EXACT_FIELD_SIZING_ENABLED) { "stub build must compile with EXACT_FIELD_SIZING_ENABLED=false" }
         check(!EXACT_WALL_CLOCK) { "stub build must compile with EXACT_WALL_CLOCK=false" }
         check(!SCROLL_SNAP)
-        check(!LIST_REVEALS)
+        check(!LIST_REVEALS && !FIELD_COMMANDS)
         val s = SceneState()
         val empty = java.nio.ByteBuffer.allocate(45).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         check(s.applyDelta(empty.putLong(1L).putInt(1).put(1.toByte()).array()) == null)
@@ -254,6 +256,7 @@ object PlainStubParityTest {
             "plain stub build must not retire video under rounded cover inside translucent group"
         }
         check(!s.isOverflowAncestor(1)) { "plain stub build disables overflow ancestry" }
+        check(!s.gradients.hasGradient(1) && !s.gradients.isOpaque(1)) { "plain stub build disables gradients" }
         val btn = SceneNode(4).apply {
             parentId = 1
             kind = KIND_BUTTON
@@ -344,11 +347,37 @@ object PlainStubParityTest {
     );
     fs::remove_file(stub_classes.join("exact/android/ExactPickerHostStubKt.class")).unwrap();
     fs::remove_file(stub_classes.join("exact/android/ListRevealsStubKt.class")).unwrap();
+    for class in ["PlacementStubKt", "PlacementStub", "PlacementNative"] {
+        fs::remove_file(stub_classes.join(format!("exact/android/{class}.class"))).unwrap();
+    }
+    fs::remove_file(stub_classes.join("exact/android/FieldCommandsStubKt.class")).unwrap();
     let android = stub_classes.join("exact/android");
+    fs::remove_file(android.join("SceneCommandsKt.class")).unwrap();
     fs::remove_file(android.join("SettingsStubKt.class")).unwrap();
     fs::remove_file(android.join("OpenUrlStubKt.class")).unwrap();
     fs::remove_file(android.join("ScrollSnapStubKt.class")).unwrap();
     assert!(!android.join("SettingsNative.class").exists());
+    // D8 keeps unused methods and the callbacks Kotlin generates for them.
+    for entry in fs::read_dir(&android).unwrap() {
+        let file = entry.unwrap().path();
+        if file.extension().is_some_and(|ext| ext == "class") {
+            let bytes = fs::read(&file).unwrap();
+            for name in [
+                "readSceneCommands",
+                "applyFieldCommand",
+                "focusCommand",
+                "FieldCommandsStubKt",
+                "ListRevealsStubKt",
+            ] {
+                assert!(
+                    !bytes
+                        .windows(name.len())
+                        .any(|part| part == name.as_bytes()),
+                    "plain host retained {name} in {file:?}"
+                );
+            }
+        }
+    }
     for (classes, selected) in [(&full_classes, true), (&stub_classes, false)] {
         let host = classes.join("exact/android");
         for name in ["GrowingEditText.class", "OpenUrlNative.class"] {
@@ -461,6 +490,8 @@ object PlainStubParityTest {
     );
     fs::remove_file(stub_video_classes.join("exact/android/ExactPickerHostStubKt.class")).unwrap();
     fs::remove_file(stub_video_classes.join("exact/android/ListRevealsStubKt.class")).unwrap();
+    fs::remove_file(stub_video_classes.join("exact/android/FieldCommandsStubKt.class")).unwrap();
+    fs::remove_file(stub_video_classes.join("exact/android/SceneCommandsKt.class")).unwrap();
     fs::remove_file(stub_video_classes.join("exact/android/ScrollSnapStubKt.class")).unwrap();
     let stub_video_facade =
         stub_video_classes.join("exact/android/ExactNativeViewHostStubKt.class");
@@ -508,6 +539,13 @@ object PlainStubParityTest {
         stdout.contains("AndroidHybridRegressionTest passed"),
         "unexpected JVM output: {stdout}"
     );
+    run_checked(
+        jdk.command("java")
+            .arg("-cp")
+            .arg(&run_cp)
+            .arg("exact.android.ListPlacementTest"),
+        "java ListPlacementTest",
+    );
     let video_stdout = run_checked(
         jdk.command("java")
             .arg("-cp")
@@ -529,6 +567,17 @@ object PlainStubParityTest {
     assert!(
         wall_clock_stdout.contains("WallClockTest passed"),
         "unexpected WallClockTest output: {wall_clock_stdout}"
+    );
+    let gradient_stdout = run_checked(
+        jdk.command("java")
+            .arg("-cp")
+            .arg(&run_cp)
+            .arg("exact.android.GradientCanvasTest"),
+        "java GradientCanvasTest",
+    );
+    assert!(
+        gradient_stdout.contains("GradientCanvasTest: all 6 suites passed"),
+        "unexpected GradientCanvasTest output: {gradient_stdout}"
     );
 }
 

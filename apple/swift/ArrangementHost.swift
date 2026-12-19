@@ -1,8 +1,7 @@
 import ObjectiveC
 import UIKit
 
-@inline(__always)
-private func applyControllerMinimum<T: UIView>(_: T, _: UInt32, _: UIViewController) -> Bool {
+private func applyControllerMinimum(_: some UIView, _: UInt32, _: UIViewController) -> Bool {
   false
 }
 
@@ -313,5 +312,4 @@ private final class Arrangements {
   }
 }
 
-@MainActor @inline(__always)
-private func syncBlankLargeTitle<T: UIView>(_: T, _: UIViewController, _: UInt32) {}
+@MainActor private func syncBlankLargeTitle(_: some UIView, _: UIViewController, _: UInt32) {}

@@ -6,8 +6,7 @@ import java.nio.ByteBuffer
 
 internal const val LIST_REVEALS = false
 
-internal fun readListReveals(buf: ByteBuffer): ByteBuffer? = null
-internal fun SceneState.revealRows(
+internal inline fun SceneState.revealRows(
     buf: ByteBuffer,
     fingerDown: Boolean,
     dragId: Int,

@@ -3,10 +3,10 @@ type Controller = { insets: Edges? }
 type Hierarchy = { entries: Controller[]? }
 type ScrollReading = { adjustedContentInset: Edges }
 type PortFrame = { y: number, height: number }
-type BarPreference = { verticalBarEdge: string? }
+type BarReading = { verticalBarEdge: string?, sidebarAvailable: bool? }
 type ViewRegions = { systemMinimumLayoutMargins: Edges?, layoutMargins: Edges?, readableContent: Edges?, readableContentGuide: Edges? }
 type CardReading = { observations: ViewRegions? }
-type PortReading = { scroll: ScrollReading?, frame: PortFrame?, chrome: BarPreference?, observations: ViewRegions? }
+type PortReading = { scroll: ScrollReading?, frame: PortFrame?, chrome: BarReading?, observations: ViewRegions? }
 
 fn points(n: number) -> number = round(n * 10) / 10
 fn describe(e: Edges) -> string = `${points(e.top)}  ${points(e.right)}  ${points(e.bottom)}  ${points(e.left)}`
@@ -45,6 +45,7 @@ component ScrollPolicies:
   derive regions = match port.observations { case some(r) => r, case none => absent }
   derive local = match card.observations { case some(r) => r, case none => absent }
   derive edge = match port.chrome { case some(c) => match c.verticalBarEdge { case some(e) => e, case none => "unavailable" }, case none => "unavailable" }
+  derive sidebar = match port.chrome { case some(c) => match c.sidebarAvailable { case some(v) => (v ? "Available" : "Unavailable"), case none => "No reading" }, case none => "No reading" }
   derive reading = match port.scroll { case some(s) => some(s.adjustedContentInset), case none => none }
   derive margin = extra ? 20 : 0
   derive result = compare(owner, reading, margin)
@@ -73,6 +74,7 @@ component ScrollPolicies:
                 text `Edge: ${styleName}`
           column gap=4:
             text `Preferred vertical bar edge  ${edge}` testId="sa-scroll-vertical-bar-edge"
+            text `Sidebar  ${sidebar}` testId="sa-scroll-sidebar"
             text "Insets in points" font-weight=600
             text "Top, right, bottom, left" color="-exact-secondary-label"
             text (match owner { case some(o) => `Controller  ${describe(o)}`, case none => "Controller unavailable" }) testId="sa-scroll-raw-value"

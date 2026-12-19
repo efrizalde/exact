@@ -15,7 +15,7 @@ extension FoldHost {
     }
   }
 
-  static func verticalBarEdgeCode(of view: UIView) -> UInt16 {
+  static func verticalBarEdgeCode(of view: UIView) -> UInt8 {
     guard #available(iOS 27.1, *) else { return 0 }
     switch view.traitCollection.verticalBarEdge {
     case .unspecified: return 1

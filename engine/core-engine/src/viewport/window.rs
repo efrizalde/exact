@@ -67,6 +67,7 @@ pub(super) fn band(relation: u32, rect: SegmentRect, insets: Option<[f32; 4]>) -
         relation,
         kinds: 0,
         vertical_bar_edge: 0,
+        sidebar_available: 0,
         available: u32::from(insets.is_some()),
         frame: [rect.x, rect.y, rect.width, rect.height],
         insets: insets.unwrap_or_default(),

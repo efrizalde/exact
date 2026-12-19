@@ -1,11 +1,57 @@
 use super::*;
 
+fn compile(dir: &tempfile::TempDir, source: &str) -> Compiled {
+    let entry = dir.path().join("app.contract");
+    std::fs::write(&entry, source).unwrap();
+    Compiled::new(&entry).unwrap()
+}
+
+fn find(engine: &mut CoreEngine, id: &str) -> u32 {
+    match engine.sync(Question::Find { test_id: id.into() }).unwrap() {
+        Answered::Node(Some(node)) => node,
+        _ => panic!("{id} missing"),
+    }
+}
+
+/// A design edit must leave menu choices available to the hostless runner.
+#[test]
+fn an_authored_menu_survives_a_design_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = compile(
+        &dir,
+        r#"component App:
+  state picked = false
+  action pick:
+    picked = true
+  view:
+    main:
+      button "Open" popovertarget="choices" testId="open"
+      column id="choices" role="menu" popover="auto":
+        button "Pick" press=pick testId="choice"
+"#,
+    );
+    let mut engine = CoreEngine::compiled_for_test(&app, 1, false).unwrap();
+    engine.open("/").unwrap();
+    let node = find(&mut engine, "open");
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    engine.replace_design_plan(&app.plan().encode()).unwrap();
+    let h = engine.take_revision().unwrap().unwrap().header;
+    assert_eq!(
+        engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+        Verdict::Accepted
+    );
+    let node = find(&mut engine, "choice");
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(engine.state(&["picked".into()]).unwrap(), ["true"]);
+}
+
 #[test]
 fn compiled_engine_reads_screen_state_scene_and_exclusions() {
     let dir = tempfile::tempdir().unwrap();
-    let entry = dir.path().join("app.contract");
-    std::fs::write(
-        &entry,
+    let compiled = compile(
+        &dir,
         r#"component App
   state count = 0
   state open = false
@@ -19,9 +65,7 @@ fn compiled_engine_reads_screen_state_scene_and_exclusions() {
       if open
         text "Opened" testId="opened"
 "#,
-    )
-    .unwrap();
-    let compiled = Compiled::new(&entry).unwrap();
+    );
     let mut engine = CoreEngine::compiled(&compiled, 1).unwrap();
     engine.open("/").unwrap();
     assert_eq!(engine.screen().unwrap(), ["Count: 0", "Bump"]);
@@ -38,14 +82,7 @@ fn compiled_engine_reads_screen_state_scene_and_exclusions() {
     assert_eq!(excluded[0].now, "false");
     assert_eq!(excluded[0].reads, ["open"]);
 
-    let Answered::Node(Some(bump)) = engine
-        .sync(Question::Find {
-            test_id: "bump".into(),
-        })
-        .unwrap()
-    else {
-        panic!("bump button missing");
-    };
+    let bump = find(&mut engine, "bump");
     let turn = engine.next_turn_index();
     assert_eq!(engine.post(Event::Press { node: bump }), Verdict::Queued);
     assert_eq!(engine.run(), Verdict::Accepted);
@@ -61,9 +98,8 @@ fn compiled_engine_reads_screen_state_scene_and_exclusions() {
 #[test]
 fn authored_tests_record_committed_clipboard_text_in_order() {
     let dir = tempfile::tempdir().unwrap();
-    let entry = dir.path().join("app.contract");
-    std::fs::write(
-        &entry,
+    let app = compile(
+        &dir,
         r#"component App:
   state label = "First"
   action copy:
@@ -72,9 +108,7 @@ fn authored_tests_record_committed_clipboard_text_in_order() {
   view:
     button "Copy" press=copy testId="copy"
 "#,
-    )
-    .unwrap();
-    let app = Compiled::new(&entry).unwrap();
+    );
     assert!(CoreEngine::compiled(&app, 1).is_err());
     std::fs::write(
         dir.path().join("app.json"),
@@ -83,14 +117,7 @@ fn authored_tests_record_committed_clipboard_text_in_order() {
     .unwrap();
     let mut engine = CoreEngine::compiled_for_test(&app, 1, false).unwrap();
     engine.open("/").unwrap();
-    let Answered::Node(Some(node)) = engine
-        .sync(Question::Find {
-            test_id: "copy".into(),
-        })
-        .unwrap()
-    else {
-        panic!("copy button missing");
-    };
+    let node = find(&mut engine, "copy");
     assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
     assert_eq!(engine.run(), Verdict::Accepted);
     let mut writes = Vec::new();
@@ -136,14 +163,7 @@ component App:
     assert!(!exact_core_plan::clipboard_command(&other, "writeText"));
     let mut engine = CoreEngine::compiled_for_test(&app, 1, false).unwrap();
     engine.open("/").unwrap();
-    let Answered::Node(Some(node)) = engine
-        .sync(Question::Find {
-            test_id: "copy".into(),
-        })
-        .unwrap()
-    else {
-        panic!("copy button missing")
-    };
+    let node = find(&mut engine, "copy");
     assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
     assert_eq!(engine.run(), Verdict::Accepted);
     let mut writes = Vec::new();
@@ -161,34 +181,27 @@ component App:
     assert!(links.contains("clipboard: Some(exact_core_plan::admit_clipboard::<true>)"));
 }
 
-#[cfg(not(exact_native))]
-#[test]
-fn change_only_switch_press_toggles_and_records_handler_detail() {
-    let dir = tempfile::tempdir().unwrap();
-    let entry = dir.path().join("app.contract");
-    std::fs::write(
-        &entry,
-        r#"component App:
+const SWITCH: &str = r#"component App:
   state shared = false
   action toggle(next: bool):
     shared = next
   view:
     column:
       input type="checkbox" switch aria-label="Share" checked=shared change=toggle testId="toggle"
-"#,
-    )
+"#;
+
+#[test]
+fn change_only_switch_press_toggles_and_records_handler_detail() {
+    let dir = tempfile::tempdir().unwrap();
+    let compiled = compile(&dir, SWITCH);
+    let mut engine = if cfg!(exact_native) {
+        CoreEngine::compiled_for_test(&compiled, 1, false)
+    } else {
+        CoreEngine::compiled(&compiled, 1)
+    }
     .unwrap();
-    let compiled = Compiled::new(&entry).unwrap();
-    let mut engine = CoreEngine::compiled(&compiled, 1).unwrap();
     engine.open("/").unwrap();
-    let Answered::Node(Some(node)) = engine
-        .sync(Question::Find {
-            test_id: "toggle".into(),
-        })
-        .unwrap()
-    else {
-        panic!("toggle switch missing");
-    };
+    let node = find(&mut engine, "toggle");
     let turn = engine.next_turn_index();
     assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
     assert_eq!(engine.run(), Verdict::Accepted);
@@ -206,20 +219,7 @@ fn change_only_switch_press_toggles_and_records_handler_detail() {
 #[test]
 fn change_only_switch_press_does_not_toggle_back_under_exact_native() {
     let dir = tempfile::tempdir().unwrap();
-    let entry = dir.path().join("app.contract");
-    std::fs::write(
-        &entry,
-        r#"component App:
-  state shared = false
-  action toggle(next: bool):
-    shared = next
-  view:
-    column:
-      input type="checkbox" switch aria-label="Share" checked=shared change=toggle testId="toggle"
-"#,
-    )
-    .unwrap();
-    let compiled = Compiled::new(&entry).unwrap();
+    let compiled = compile(&dir, SWITCH);
     let mut engine = CoreEngine::compiled(&compiled, 1).unwrap();
     let identity = engine.shown_identity();
     engine.open("/").unwrap();
@@ -238,14 +238,7 @@ fn change_only_switch_press_does_not_toggle_back_under_exact_native() {
         }
     };
     sync_scene(&mut engine, &mut scene);
-    let Answered::Node(Some(node)) = engine
-        .sync(Question::Find {
-            test_id: "toggle".into(),
-        })
-        .unwrap()
-    else {
-        panic!("toggle switch missing");
-    };
+    let node = find(&mut engine, "toggle");
     let generation = scene.item(node).expect("switch in scene").node.generation;
     let target = Target::new(scene.header.revision, node, generation);
     // UIKit `UISwitch` fires `.valueChanged` (`ControlInput`/`ControlChange`) and then
