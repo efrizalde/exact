@@ -508,22 +508,26 @@ MainActor.assumeIsolated {
     let plate = frame.insetBy(dx: -12, dy: -12).intersection(window.contentLayoutRect)
     precondition(link.lifts.count == 3 && link.lifts.last == plate)
     let visible = link.convert(crop, from: nil)
-    let image = NSImage(size: visible.size, flipped: false) { r in
-      NSColor.red.setFill()
-      r.fill()
-      return true
+    func red(_ rect: NSRect) -> NSImage {
+      NSImage(size: rect.size, flipped: false) { r in
+        NSColor.red.setFill()
+        r.fill()
+        return true
+      }
     }
-    let (_, padded) = drag().source(at: exposed)!.preview(image, in: visible, on: link)
-    let bitmap = NSBitmapImageRep(data: padded.tiffRepresentation!)!
-    func alpha(_ x: Int, _ y: Int) -> CGFloat { bitmap.colorAt(x: x, y: y)!.alphaComponent }
-    let center = bitmap.pixelsHigh / 2
-    precondition(alpha(3, center) > 0.95, "missing background in the margin")
-    precondition(min(alpha(1, 1), alpha(1, bitmap.pixelsHigh - 2)) < 0.05, "square corners")
-    scene.offer?.lift_ground = 1
-    let (_, clear) = drag().source(at: exposed)!.preview(image, in: visible, on: link)
-    let clearRep = NSBitmapImageRep(data: clear.tiffRepresentation!)!
-    precondition(clearRep.colorAt(x: 3, y: center)!.alphaComponent == 0)
-    precondition(clearRep.colorAt(x: clearRep.pixelsWide / 2, y: center)!.alphaComponent == 1)
+    for ground: UInt32 in [4, 1] {
+      scene.offer?.lift_ground = ground
+      let (_, plate) = drag().source(at: exposed)!.preview(red(visible), in: visible, on: link)
+      let bitmap = NSBitmapImageRep(data: plate.tiffRepresentation!)!
+      func alpha(_ x: Int, _ y: Int) -> CGFloat { bitmap.colorAt(x: x, y: y)!.alphaComponent }
+      let center = bitmap.pixelsHigh / 2
+      link.effectiveAppearance.performAsCurrentDrawingAppearance {
+        let margin = ground == 4 ? NSColor.underPageBackgroundColor.alphaComponent : 0
+        precondition(abs(alpha(3, center) - margin) < 1.0 / 255, "wrong margin opacity")
+      }
+      precondition(min(alpha(1, 1), alpha(1, bitmap.pixelsHigh - 2)) < 0.05, "square corners")
+      precondition(alpha(bitmap.pixelsWide / 2, center) == 1)
+    }
 
     // Nested scrollers may expose only the corner outside a rounded mask.
     scene.offer?.lift_radius = 50
@@ -532,12 +536,7 @@ MainActor.assumeIsolated {
     host.addSubview(card)
     let corner = NSRect(x: 0, y: 0, width: 8, height: 8)
     let rounded = drag().source(at: exposed)!
-    let swatch = NSImage(size: corner.size, flipped: false) { r in
-      NSColor.red.setFill()
-      r.fill()
-      return true
-    }
-    let (sliver, sample) = rounded.preview(swatch, in: corner, on: card)
+    let (sliver, sample) = rounded.preview(red(corner), in: corner, on: card)
     precondition(
       sliver == corner && window.contentLayoutRect.contains(card.convert(sliver, to: nil)))
     let cropRep = NSBitmapImageRep(data: sample.tiffRepresentation!)!
