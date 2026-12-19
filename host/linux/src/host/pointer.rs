@@ -38,13 +38,31 @@ where
     /// focus from where it was.
     pub fn pointer_down(&mut self, x: f32, y: f32) -> Result<(), String> {
         self.pressed = self.hit(x, y);
+        self.pan_at = Some((x, y));
         self.aim(self.pressed);
         self.settle()
     }
 
     /// The pointer's button came up at a point: the control it went down on is pressed if
     /// the pointer is still on it.
+    /// The pointer moved with its button held: the node it went
+    /// down on hears pan travel, where it declares a pan handler.
+    pub fn pointer_move(&mut self, x: f32, y: f32) -> Result<(), String> {
+        let (Some(node), Some((px, py))) = (self.pressed, self.pan_at) else {
+            return Ok(());
+        };
+        self.pan_at = Some((x, y));
+        let (dx, dy) = ((x - px) as f64, (y - py) as f64);
+        if dx == 0.0 && dy == 0.0 {
+            return Ok(());
+        }
+        self.engine.terminal_pan(node, dx, dy)?;
+        self.posted = true;
+        self.settle()
+    }
+
     pub fn pointer_up(&mut self, x: f32, y: f32) -> Result<(), String> {
+        self.pan_at = None;
         match self.pressed.take() {
             Some(pressed) if self.hit(x, y) == Some(pressed) => self.activate(pressed),
             _ => Ok(()),
@@ -54,6 +72,7 @@ where
     /// The pointer left the display or the seat lost its pointer: nothing stays pressed.
     pub fn pointer_leave(&mut self) {
         self.pressed = None;
+        self.pan_at = None;
     }
 
     /// The wheel turned over a point by `dy` pixels, down when positive: the innermost

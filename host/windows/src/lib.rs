@@ -5,6 +5,7 @@ pub use display::{Frame, Held, Host};
 mod carrier;
 mod images;
 mod module;
+pub use carrier::FetchHttp;
 use exact_core_plan::{vocab::NodeType, Links, StyleColumn};
 use exact_plan::Plan;
 pub use module::{ModuleCalls, ModuleSession, RawModule};
@@ -111,7 +112,7 @@ impl<C: display::Calls, H: display::Http> Animation<C, H> {
 // linked now that the module carrier answers app sources, so
 // routed plans with resources admit without degrade. The host
 // writes the clipboard, so copyText admits as a writer. Declared
-// fetches still have no HTTP executor behind them (Http = ()).
+// Declared fetches run on carrier::FetchHttp.
 const LINKS: Links = exact_core_link::dynamic_images(StyleColumn::Neutral)
     .with_clipboard_writer(true)
     .with_windows_host();
@@ -194,9 +195,7 @@ impl Program {
                 None => return Err("unknown node type".into()),
             }
         }
-        if !plan.fetches.is_empty() && !warn("HTTP carrier") {
-            return Err("Windows preview has no HTTP carrier".into());
-        }
+        // Declared fetches admit: FetchHttp executes them.
         if let Some(name) = exact_core_plan::app_source_names(&plan).next() {
             if !has_module && !warn(&format!("application function {name}")) {
                 return Err(format!(
@@ -269,6 +268,8 @@ pub enum Input {
     /// A physical extent and DPI for a window with a persistent viewport.
     Resize((u32, u32), u32),
     Down(i32, i32),
+    /// Pointer moved with button held (pan travel).
+    Move(i32, i32),
     Up(i32, i32),
     Cancel,
     Wheel(i32, i32, f32),
@@ -363,7 +364,7 @@ impl TextLayer {
 }
 
 pub struct Display {
-    pub host: Host<ModuleCalls, ()>,
+    pub host: Host<ModuleCalls, FetchHttp>,
     view: Viewport,
     spare: Vec<u32>,
     batch: Vec<Quad>,
@@ -432,7 +433,7 @@ impl Display {
         let mut host = Host::boot_window_measured(
             &program.app,
             (id, &program.url),
-            (calls, ()),
+            (calls, FetchHttp::default()),
             size,
             LINKS,
             move || engine_wake(),
@@ -500,7 +501,7 @@ impl Display {
     pub fn composed_text(
         &mut self,
         message: Message,
-        animation: Option<(&mut Animation<ModuleCalls, ()>, Duration)>,
+        animation: Option<(&mut Animation<ModuleCalls, FetchHttp>, Duration)>,
         show: impl FnMut(Frame, Vec<Quad>, (u32, u32), TextLayer) -> Result<(Frame, Vec<Quad>), String>,
     ) -> Result<bool, String> {
         let Some(input) = self.view.accept(&message) else {
@@ -521,7 +522,7 @@ impl Display {
     pub fn composed(
         &mut self,
         message: Message,
-        animation: Option<(&mut Animation<ModuleCalls, ()>, Duration)>,
+        animation: Option<(&mut Animation<ModuleCalls, FetchHttp>, Duration)>,
         mut show: impl FnMut(Frame, Vec<Quad>, (u32, u32)) -> Result<(Frame, Vec<Quad>), String>,
     ) -> Result<bool, String> {
         let Some(input) = self.view.accept(&message) else {
@@ -663,6 +664,10 @@ fn dispatch_frame<
             let (x, y) = position(host, view.as_deref(), px, py);
             host.pointer_down(x, y)?;
         }
+        Input::Move(px, py) => {
+            let (x, y) = position(host, view.as_deref(), px, py);
+            host.pointer_move(x, y)?;
+        }
         Input::Up(px, py) => {
             let (x, y) = position(host, view.as_deref(), px, py);
             host.pointer_up(x, y)?;
@@ -684,6 +689,9 @@ fn dispatch_frame<
             {
                 return Ok(false);
             }
+            if let Some(field) = host.focus() {
+                host.notify_selection(field)?;
+            }
         }
         Input::Paste(text) => {
             // Append at the caret (the painter keeps it at the
@@ -693,7 +701,8 @@ fn dispatch_frame<
                     .item(node)
                     .is_some_and(|item| item.node.flags & exact_scene::flag::EDITABLE != 0)
             }) {
-                host.insert_text(field, &text)?;
+                host.paste_text(field, &text, &[])?;
+                host.notify_selection(field)?;
             }
         }
         Input::Close => return Ok(false),
@@ -1144,5 +1153,133 @@ mod koko_plan_tests {
                 Err(reason) => eprintln!("degrade={degrade}: refused: {reason}"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod fetch_paste_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    fn serve_once(body: &'static str) -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn declared_fetch_round_trips_without_degrade() {
+        let port = serve_once("{\"subject\":\"fetched-ok\"}");
+        let plan = contract::compile(&format!(
+            "type Profile = {{ subject: string }}\n\
+             source whoAmI() -> Profile:\n\
+             \x20 url \"http://127.0.0.1:{port}/api/me\"\n\
+             component App\n\
+             \x20 resource profile = whoAmI() as shape Profile\n\
+             \x20 view\n\
+             \x20   column\n\
+             \x20     text profile.subject testId=\"subject\"\n"
+        ))
+        .unwrap();
+        assert!(!plan.fetches.is_empty(), "plan declares a fetch");
+        let program = Program::admit_with(plan, "/", false, false)
+            .expect("declared-fetch plan admits without degrade");
+        let mut display = Display::open(&program, (640, 480), 96, || {}).unwrap();
+        let mut show = |frame: Frame, _pixels: (u32, u32)| Ok(frame);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while display.host.text("subject").as_deref() != Some("fetched-ok") {
+            assert!(std::time::Instant::now() < deadline, "fetch never landed");
+            display.dispatch(Input::Tick, &mut show).unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn paste_selectionchange_and_pan_dispatch_without_degrade() {
+        let plan = contract::compile(
+            "component App\n\
+             \x20 state draft = \"\"\n\
+             \x20 state pasted = \"none\"\n\
+             \x20 state caret = -1\n\
+             \x20 state width = 100\n\
+             \x20 action editDraft(v: string)\n\
+             \x20   draft = v\n\
+             \x20 action onPaste(e: ClipboardEvent)\n\
+             \x20   pasted = e.text\n\
+             \x20 action onCaret(e: InputEvent)\n\
+             \x20   caret = e.selectionStart\n\
+             \x20 action resize(dx: number, dy: number)\n\
+             \x20   width = width + dx\n\
+             \x20 view\n\
+             \x20   column\n\
+             \x20     textarea value=draft input=editDraft paste=onPaste \
+             selectionchange=onCaret testId=\"composer\" aria-label=\"Message\" height=60\n\
+             \x20     column width=\"6px\" height=40 pan=resize testId=\"grip\" aria-label=\"Resize\"\n\
+             \x20     text pasted testId=\"pasted\"\n\
+             \x20     text caret testId=\"caret\"\n\
+             \x20     text width testId=\"width\"\n",
+        )
+        .unwrap();
+        let program = Program::admit_with(plan, "/", false, false)
+            .expect("paste/selectionchange/pan plan admits without degrade");
+        let mut display = Display::open(&program, (640, 480), 96, || {}).unwrap();
+        let mut show = |frame: Frame, _pixels: (u32, u32)| Ok(frame);
+        display.dispatch(Input::Expose, &mut show).unwrap();
+        let rect_of = |display: &Display, test_id: &str| {
+            let node = display.host.find(test_id).expect("node exists");
+            display
+                .host
+                .presented()
+                .and_then(|painted| {
+                    painted
+                        .controls
+                        .iter()
+                        .find(|control| control.node == node)
+                        .map(|control| control.rect)
+                })
+                .expect("node is painted as a control")
+        };
+        let field_rect = rect_of(&display, "composer");
+        display
+            .dispatch(Input::Down(field_rect.x + 4, field_rect.y + 4), &mut show)
+            .unwrap();
+        display
+            .dispatch(Input::Up(field_rect.x + 4, field_rect.y + 4), &mut show)
+            .unwrap();
+        display
+            .dispatch(Input::Paste("hello".into()), &mut show)
+            .unwrap();
+        assert_eq!(display.host.text("pasted").as_deref(), Some("hello"));
+        let field = display.host.find("composer").unwrap();
+        assert_eq!(display.host.field_text(field), "hello");
+        assert_eq!(
+            display.host.text("caret").as_deref(),
+            Some("5"),
+            "selectionchange reported the caret after paste"
+        );
+        // Pan the grip 30px right: width 100 -> 130.
+        let grip = rect_of(&display, "grip");
+        display
+            .dispatch(Input::Down(grip.x + 2, grip.y + 4), &mut show)
+            .unwrap();
+        display
+            .dispatch(Input::Move(grip.x + 32, grip.y + 4), &mut show)
+            .unwrap();
+        display
+            .dispatch(Input::Up(grip.x + 32, grip.y + 4), &mut show)
+            .unwrap();
+        assert_eq!(display.host.text("width").as_deref(), Some("130"));
     }
 }

@@ -174,6 +174,7 @@ pub struct TerminalNodeMeta {
     pub markup_markdown: bool,
     pub has_press: bool,
     pub has_hover: bool,
+    pub has_pan: bool,
     pub sticky: bool,
     pub has_key: bool,
     pub has_submit: bool,
@@ -889,6 +890,69 @@ where
         Ok(())
     }
 
+    /// A paste at a field: the plan's paste handler hears the
+    /// ClipboardEvent (plain text plus any file handles); no
+    /// handler is a no-op and the host inserts the text itself.
+    pub fn terminal_paste(
+        &mut self,
+        node: u32,
+        text: &str,
+        files: &[String],
+    ) -> Result<bool, String> {
+        let Some(session) = self.session.as_ref() else {
+            return Ok(false);
+        };
+        let Some(slot) = self.view.numbers.resolve(&session.reader(), node) else {
+            return Ok(false);
+        };
+        if session
+            .handler(slot, exact_plan::EventKind::Paste)
+            .is_none()
+        {
+            return Ok(false);
+        }
+        let record = exact_plan::Value::record(vec![
+            exact_plan::Value::str(text),
+            exact_plan::Value::list(files.iter().map(|f| exact_plan::Value::str(f)).collect()),
+        ]);
+        self.companion_dispatch_at(slot, exact_plan::EventKind::Paste, Some(record), &[])?;
+        Ok(true)
+    }
+
+    /// A field's selection moved: its selectionchange handler
+    /// hears the InputEvent the field now shows.
+    pub fn terminal_selection_change(
+        &mut self,
+        node: u32,
+        value: &str,
+        start: u32,
+        end: u32,
+    ) -> Result<(), String> {
+        let record = exact_plan::Value::record(vec![
+            exact_plan::Value::str(value),
+            exact_plan::Value::Bool(false),
+            exact_plan::Value::Number(start as f64),
+            exact_plan::Value::Number(end as f64),
+            exact_plan::Value::str("forward"),
+            exact_plan::Value::str(""),
+            exact_plan::Value::Option(None),
+            exact_plan::Value::Bool(false),
+            exact_plan::Value::Bool(false),
+        ]);
+        self.companion_event(node, exact_plan::EventKind::Selectionchange, Some(record))
+    }
+
+    /// A pan drag moved over a node: its pan handler hears the
+    /// travel since the last report, in layout pixels.
+    pub fn terminal_pan(&mut self, node: u32, dx: f64, dy: f64) -> Result<(), String> {
+        self.companion_dispatch(
+            node,
+            exact_plan::EventKind::Pan,
+            None,
+            &[exact_plan::Value::Number(dx), exact_plan::Value::Number(dy)],
+        )
+    }
+
     pub fn terminal_hover(&mut self, node: u32, entered: bool) -> Result<(), String> {
         self.companion_event(
             node,
@@ -1088,6 +1152,7 @@ where
                         match hr.event {
                             exact_plan::EventKind::Press => meta.has_press = true,
                             exact_plan::EventKind::Hover => meta.has_hover = true,
+                            exact_plan::EventKind::Pan => meta.has_pan = true,
                             exact_plan::EventKind::Key => meta.has_key = true,
                             exact_plan::EventKind::Submit => meta.has_submit = true,
                             _ => {}

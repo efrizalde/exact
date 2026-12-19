@@ -432,3 +432,114 @@ pub fn write_socket(conn: &mut SocketConn, op: &exact_data_seam::SocketOp) -> Re
         .map_err(|error| format!("socket send: {error}"))?;
     Ok(false)
 }
+
+/// Declared-fetch executor: the plan's own HTTP work (a `source`
+/// with a `url`) runs on the same ureq agent shape as staged
+/// module work, off the window thread; the answer wakes the loop
+/// through the host mailbox. Only http/https run; anything else
+/// is refused by name.
+#[derive(Clone)]
+pub struct FetchHttp {
+    agent: ureq::Agent,
+}
+
+impl Default for FetchHttp {
+    fn default() -> Self {
+        Self { agent: agent() }
+    }
+}
+
+impl FetchHttp {
+    fn run(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> exact_engine_api::Reply {
+        use exact_engine_api::{FailureKind as Kind, Reply};
+        let scheme = url
+            .split_once("://")
+            .map_or("", |(s, _)| s)
+            .to_ascii_lowercase();
+        if scheme != "http" && scheme != "https" {
+            return Reply::Failed {
+                kind: Kind::Refused,
+                message: format!("declared fetch scheme {scheme} is not http or https"),
+            };
+        }
+        let mut builder = ureq::http::Request::builder().method(method).uri(url);
+        for (name, value) in headers {
+            builder = builder.header(name, value);
+        }
+        let built = match builder.body(body.to_vec()) {
+            Ok(built) => built,
+            Err(error) => {
+                return Reply::Failed {
+                    kind: Kind::Refused,
+                    message: format!("bad declared fetch: {error}"),
+                }
+            }
+        };
+        match self.agent.run(built) {
+            Ok(mut response) => {
+                let status = response.status().as_u16();
+                let headers = response
+                    .headers()
+                    .iter()
+                    .filter_map(|(k, v)| Some((k.to_string(), v.to_str().ok()?.to_owned())))
+                    .collect();
+                match response
+                    .body_mut()
+                    .with_config()
+                    .limit(MAX_HOST_WORK_BYTES as u64)
+                    .read_to_vec()
+                {
+                    Ok(body) => Reply::Response {
+                        status,
+                        headers,
+                        body,
+                    },
+                    Err(error) => fetch_failure(error),
+                }
+            }
+            Err(error) => fetch_failure(error),
+        }
+    }
+}
+
+fn fetch_failure(error: ureq::Error) -> exact_engine_api::Reply {
+    use exact_engine_api::{FailureKind as Kind, Reply};
+    let kind = match error {
+        ureq::Error::Timeout(_) => Kind::Timeout,
+        ureq::Error::BodyExceedsLimit(_) | ureq::Error::LargeResponseHeader(..) => Kind::Refused,
+        _ => Kind::Network,
+    };
+    Reply::Failed {
+        kind,
+        message: format!("declared fetch failed: {error}"),
+    }
+}
+
+impl display::Http for FetchHttp {
+    fn submit(
+        &mut self,
+        work: &exact_engine_api::Work<exact_core_engine::Capability>,
+        answer: display::HttpAnswer,
+    ) {
+        let http = self.clone();
+        let (method, url, headers, body) = (
+            work.method.clone(),
+            work.url.clone(),
+            work.headers.clone(),
+            work.body.clone(),
+        );
+        std::thread::spawn(move || {
+            answer.give(http.run(&method, &url, &headers, &body));
+        });
+    }
+
+    fn fetch(&mut self, method: &str, url: &str, body: &[u8]) -> exact_engine_api::Reply {
+        self.run(method, url, &[], body)
+    }
+}

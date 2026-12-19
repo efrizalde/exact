@@ -296,6 +296,8 @@ pub struct Host<
     slop: f32,
     /// The control the pointer's button went down on.
     pressed: Option<u32>,
+    /// Where the pressed pointer last reported, for pan travel.
+    pan_at: Option<(f32, f32)>,
     /// The finger on the display.
     contact: Option<pointer::Contact>,
 }
@@ -1126,6 +1128,37 @@ where
         let caret = start + text.chars().count() as u32;
         self.selection.insert(node, [caret, caret]);
         self.enter(node, next)
+    }
+
+    /// Paste into the field: its paste handler hears the
+    /// ClipboardEvent first; unless it calls preventDefault()
+    /// (files, oversized text), the text inserts at the caret.
+    pub fn paste_text(&mut self, node: u32, text: &str, files: &[String]) -> Result<(), String> {
+        self.prevented = false;
+        let heard = self.engine.terminal_paste(node, text, files)?;
+        if heard {
+            self.posted = true;
+            self.settle()?;
+            if self.prevented {
+                return Ok(());
+            }
+        }
+        if text.is_empty() {
+            return Ok(());
+        }
+        self.insert_text(node, text)
+    }
+
+    /// Tell the field's selectionchange handler where its
+    /// selection now stands.
+    pub fn notify_selection(&mut self, node: u32) -> Result<(), String> {
+        let text = self.field_text(node).to_string();
+        let chars = text.chars().count() as u32;
+        let [start, end] = self.selection.get(&node).copied().unwrap_or([chars, chars]);
+        self.engine
+            .terminal_selection_change(node, &text, start, end)?;
+        self.posted = true;
+        self.settle()
     }
 
     /// Give the field `node` the text `text`, as typing it would.

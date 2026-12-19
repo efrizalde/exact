@@ -42,7 +42,7 @@ use mpsc::{sync_channel as channel, Receiver, SyncSender as Sender};
 
 struct App {
     program: Program,
-    animation: Option<Animation<crate::ModuleCalls, ()>>,
+    animation: Option<Animation<crate::ModuleCalls, crate::FetchHttp>>,
 }
 
 pub fn run(plan: Plan) -> Result<(), String> {
@@ -61,7 +61,7 @@ pub fn run_program(program: Program) -> Result<(), String> {
 #[cfg(feature = "quads")]
 pub fn run_animated(
     plan: Plan,
-    animation: Animation<crate::ModuleCalls, ()>,
+    animation: Animation<crate::ModuleCalls, crate::FetchHttp>,
 ) -> Result<(), String> {
     launch(App {
         program: Program::admit(plan, "/")?,
@@ -308,6 +308,11 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
         WM_LBUTTONDOWN => {
             post(Input::Down(x, y));
             SetCapture(hwnd);
+        }
+        WM_MOUSEMOVE => {
+            if wparam & MK_LBUTTON as usize != 0 {
+                post(Input::Move(x, y));
+            }
         }
         WM_LBUTTONUP => {
             post(Input::Up(x, y));

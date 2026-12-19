@@ -127,6 +127,7 @@ where
             ring: true,
             slop: TOUCH_SLOP,
             pressed: None,
+            pan_at: None,
             contact: None,
         }
     }
