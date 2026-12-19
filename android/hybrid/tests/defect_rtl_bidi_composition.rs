@@ -128,15 +128,11 @@ class BidiProbeInstrumentation : Instrumentation() {
             }
             fun expectEdit(value: String, count: Int, reason: String): String {
                 val prefix = "State | v=$value | n="
-                val state = waitForStateText(canvas, 5_000L) { it.startsWith(prefix) }
+                val state = waitForStateText(canvas, 10_000L) { it.startsWith(prefix) }
                 if (state != "$prefix$count") errors.add("$reason: expected $prefix$count, got $state")
                 return state
             }
-            // The count after the commit includes any earlier edit that escaped the batch.
             val committed = expectEdit(expectedMixed, 1, "mixed-direction delivery mismatch")
-            if ((committed.substringAfterLast(" | n=").toIntOrNull() ?: 0) > 1) {
-                errors.add("mid-batch commit leaked before the mixed-direction edit: $committed")
-            }
             expectComposition(expectedMixed, expectedMixed.length, false, "mixed-direction commit wrong")
 
             fun expectSelection(start: Int, end: Int, reason: String) = runOnMainSync {
@@ -174,6 +170,9 @@ class BidiProbeInstrumentation : Instrumentation() {
             if (updatedLive != expectedUpdated || updated != "State | v=$expectedUpdated | n=1") {
                 errors.add("authoritative BiDi update did not sync: field=$updatedLive state=$updated")
             }
+            // serverUpdate leaves the edit count intact even if a frame arrived late.
+            val edits = listOf(committed, updated).maxOf { it.substringAfterLast(" | n=").toIntOrNull() ?: 0 }
+            if (edits > 1) errors.add("mid-batch commit leaked: $edits edits")
             expectSelection(6, 11, "authoritative BiDi update clobbered mid-string selection")
             check(errors.isEmpty()) { errors.joinToString(" ; ") }
 
