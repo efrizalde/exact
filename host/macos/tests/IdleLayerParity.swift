@@ -343,7 +343,7 @@ private func checkIdleLayerParity() {
   icon.configure(
     site: 1, store: store, currentLight: 0x2244_88ff, currentDark: 0x88aa_ffff, hasCurrent: false,
     label: "Status icon"
-  ) { _, _ in nil }
+  ) { _, _, _ in nil }
   panel.addSubview(icon)
 
   let paintlessBox = SceneBoxView(nodeId: 3, frame: NSRect(x: 0, y: 120, width: 120, height: 32))

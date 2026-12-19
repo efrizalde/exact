@@ -1244,8 +1244,8 @@ func postMacImageSizes(
         );
     }
 
-    swift.push_str(if selected.vectors {
-        r#"@inline(__always) func isSvgSceneKind(_ kind: UInt32) -> Bool { kind == SceneKind.svg.rawValue }
+    if selected.vectors {
+        swift.push_str(r#"@inline(__always) func isSvgSceneKind(_ kind: UInt32) -> Bool { kind == SceneKind.svg.rawValue }
 func makeMacVectorView(_ id: UInt32) -> NSView { SceneVectorView(nodeId: id, frame: .zero) }
 func isMacVectorView(_ view: NSView) -> Bool { view is SceneVectorView }
 func resetRecycledMacVector(_ view: NSView, newId: UInt32) {
@@ -1272,13 +1272,33 @@ func configureMacVectorView(
     site: row.site, store: macVectorStore(host),
     currentLight: row.light, currentDark: row.dark, hasCurrent: row.current != 0,
     label: snapshot.name(id)
-  ) { relSite, what in
-    guard let val = subValues[relSite] else { return nil }
-    switch what {
-    case 0: return val.fill != 0 ? (val.fill_light, val.fill_dark) : nil
-    case 1: return val.stroke != 0 ? (val.stroke_light, val.stroke_dark) : nil
-    default: return val.current != 0 ? (val.light, val.dark) : nil
+  ) { relSite, what, node in
+    let row = subValues[relSite]
+    let val = row ?? ExactSceneVectorPaint()
+    switch (what, node) {
+    case (0, _): return val.fill != 0 ? (val.fill_light, val.fill_dark) : nil
+    case (1, _): return val.stroke != 0 ? (val.stroke_light, val.stroke_dark) : nil
+    case (2, _): return val.current != 0 ? (val.light, val.dark) : nil
+"#);
+        if selected.archive_plan.bound_path {
+            swift.push_str(r#"    case (3, let node?):
+      vecView.setPath(node, row == nil ? "" : stringBytes {
+        exact_snapshot_side_text(snapshot.raw, SceneTable.vectorpaint.rawValue, UInt64(val.node), $0)
+      })
+"#);
+        }
+        if selected.vector_metrics {
+            swift.push_str(
+                r#"    case (4, let node?): vecView.setRadius(node, CGFloat(val.radius))
+    case (5, let node?): vecView.setStrokeWidth(node, CGFloat(val.stroke_width))
+    case (6, let node?): vecView.setStrokeOpacity(node, CGFloat(val.stroke_opacity))
+"#,
+            );
+        }
+        swift.push_str(
+            r#"    default: break
     }
+    return nil
   }
   vecView.syncMacIdentifier(testId ?? "")
   return true
@@ -1295,9 +1315,11 @@ func addVectorTouched(_ set: inout Set<UInt32>, _ revision: Revision, _ snapshot
     }
   }
 }
-"#
+"#,
+        );
     } else {
-        r#"@inline(__always) func isSvgSceneKind(_ kind: UInt32) -> Bool { false }
+        swift.push_str(
+            r#"@inline(__always) func isSvgSceneKind(_ kind: UInt32) -> Bool { false }
 @inline(__always) func makeMacVectorView(_ id: UInt32) -> NSView { SceneBoxView(nodeId: id, frame: .zero) }
 @inline(__always) func isMacVectorView(_ view: NSView) -> Bool { false }
 @inline(__always) func resetRecycledMacVector(_ view: NSView, newId: UInt32) {}
@@ -1305,8 +1327,9 @@ func addVectorTouched(_ set: inout Set<UInt32>, _ revision: Revision, _ snapshot
   _ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?
 ) -> Bool { false }
 @inline(__always) func addVectorTouched(_ set: inout Set<UInt32>, _ revision: Revision, _ snapshot: Snapshot) {}
-"#
-    });
+"#,
+        );
+    }
 }
 
 fn emit_font_links(selected: &SelectedPlan, swift: &mut String) {

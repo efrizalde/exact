@@ -531,7 +531,7 @@ fn build_compiled(
     }
 
     let baked_vectors = if selected.vectors {
-        Some(exact_vector::bake(&plan).map_err(|e| format!("bake vectors.bin: {e}"))?)
+        Some(exact_vector::bake_uikit(&plan).map_err(|e| format!("bake vectors.bin: {e}"))?)
     } else {
         None
     };
@@ -1171,7 +1171,7 @@ pub fn build_dev_generation_observing(
     let template_exec = template_bundle.join("Contents/MacOS/ExactDevHost");
     // Prepare baked resources before mutating any destination bundle (`P13`).
     let baked_vectors = if selection::native(&plan, "Svg") {
-        Some(exact_vector::bake(&plan).map_err(|e| format!("bake vectors.bin: {e}"))?)
+        Some(exact_vector::bake_uikit(&plan).map_err(|e| format!("bake vectors.bin: {e}"))?)
     } else {
         None
     };

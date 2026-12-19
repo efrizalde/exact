@@ -28,16 +28,24 @@ fn authored_scroll_positions_select_the_writer_on_both_owners() {
 }
 
 #[cfg(target_os = "macos")]
-#[test]
-fn appkit_reuses_unchanged_row_drawing_at_both_scales() {
+fn vector_sources() -> String {
     let borders = include_str!("../swift/Borders.swift");
     let text = include_str!("../swift/Text.swift");
-    run_appkit(&[
+    [
         &borders[..borders.find("func macPaintMatches").unwrap()],
         &text[text.find("func macViewAppearance").unwrap()..],
         include_str!("../swift/IdentifiedView.swift"),
         include_str!("../../../apple/vectors/swift/VectorRecord.swift"),
         include_str!("../swift/Vectors.swift"),
+    ]
+    .join("\n")
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn appkit_reuses_unchanged_row_drawing_at_both_scales() {
+    run_appkit(&[
+        &vector_sources(),
         exact_scene::EXGL_SWIFT,
         include_str!("../../../apple/selection/GlyphLayout.swift"),
         include_str!("../swift/GlyphText.swift"),
@@ -317,6 +325,63 @@ precondition(appToolbarChromeRow(snap, 4) != nil && isAppToolbarChromeNode(snap,
 "#
     );
     run_appkit(&[&probe]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn appkit_bound_vector_shapes_update_layers_and_clear_invalid_paths() {
+    let plan = contract::compile(include_str!("bound_vectors.contract")).unwrap();
+    let cfg = MacosAppConfig::defaults_for("Icons");
+    let selected = select_for_plan(&plan, &cfg, true);
+    assert!(selected.vectors && selected.archive_plan.bound_path);
+    let (_, links_swift) = emit_links(&selected);
+    let vector_links_start = links_swift
+        .find("func macVectorStore(")
+        .expect("macVectorStore in Links.swift");
+    let vector_links_end = links_swift
+        .find("func addVectorTouched(")
+        .expect("addVectorTouched in Links.swift");
+    let vector_links = &links_swift[vector_links_start..vector_links_end];
+
+    use exact_schema::NodeType;
+    let site = |kind: NodeType| {
+        plan.nodes
+            .iter()
+            .position(|n| n.node_type == kind as u8)
+            .unwrap()
+    };
+    let inputs = format!(
+        r#"let rootSite: UInt32 = {}
+let pathSite: UInt32 = {}
+let circleSite: UInt32 = {}
+let catalogueData = Data({:?})
+let wire1 = Data({:?}).base64EncodedString()
+let wire2 = Data({:?}).base64EncodedString()
+"#,
+        site(NodeType::Svg),
+        site(NodeType::SvgPath),
+        site(NodeType::SvgCircle),
+        exact_vector::bake_uikit(&plan).unwrap(),
+        exact_vector::lower::path_wire("M0 0 L12 12").unwrap(),
+        exact_vector::lower::path_wire("M2 4 L20 18").unwrap(),
+    );
+    let (scene_h, scene_swift) = exact_apple_tool::build::scene_headers(
+        selected.scene_admission,
+        selected.archive_plan.catalogue.starts_with("rust-vectors"),
+        selected.native_hints,
+        selected.typography || selected.archive_plan.images,
+        selected.archive_plan.images,
+        selected.archive_plan.tier2,
+    );
+    let source = [
+        &vector_sources(),
+        scene_swift,
+        vector_links,
+        &inputs,
+        include_str!("BoundVectors.swift"),
+    ]
+    .join("\n");
+    run_swift(&source, Some(scene_h));
 }
 
 #[test]

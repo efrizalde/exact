@@ -271,6 +271,8 @@ use crate::select::dynamic_dev_selection;
 #[test]
 fn missing_native_features_prevent_reuse() {
     let host = dynamic_dev_selection("14.0");
+    assert!(host.capabilities().contains("core.bound_path"));
+    assert!(host.capabilities().contains("vector_metrics"));
     let mut app = host.clone();
     app.dialog_commands = false;
     assert!(app.capabilities().is_subset(&host.capabilities()));
