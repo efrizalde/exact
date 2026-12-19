@@ -130,8 +130,6 @@ where
             // Direct deltas leave their tables with the projection.
             self.view.held.1 = 0;
         }
-        #[cfg(not(exact_core_no_std))]
-        self.resolve_dialog_commands(None);
         let next = self.with_dialog_commands(next);
         self.freeze_revision(next.as_ref())?;
         Ok(next)
@@ -139,10 +137,13 @@ where
 
     #[cfg(exact_native)]
     fn with_dialog_commands(&mut self, next: Option<Revision>) -> Option<Revision> {
+        // A close must see the dialog kind and node numbers from the same walk.
+        #[cfg(not(exact_core_no_std))]
+        self.resolve_dialog_commands();
         #[cfg(not(exact_core_no_std))]
         let next = match next {
             Some(rev) => Some(rev),
-            None if self.has_resolved_dialog_commands() => self.view.scene.effect_revision().ok(),
+            None if self.has_pending_dialog_commands() => self.view.scene.effect_revision().ok(),
             None => None,
         };
         #[cfg(not(exact_core_no_std))]
@@ -415,8 +416,6 @@ where
             c.entries_compared += entries + held;
         });
         self.view.held.1 = if overlay { entries } else { 0 };
-        #[cfg(not(exact_core_no_std))]
-        self.resolve_dialog_commands(Some(&numbers));
         let base = self.view.last.as_ref().map(|last| &last.tables);
         #[allow(unused_mut)]
         let mut next = self.view.scene.walk_projection(base, tables)?;
@@ -425,9 +424,9 @@ where
         }
         #[cfg(not(target_os = "android"))]
         self.attach_row_pairs(next.as_mut(), &numbers);
-        let next = self.with_dialog_commands(next);
         self.view.numbers = numbers;
         self.view.last = Some(projection);
+        let next = self.with_dialog_commands(next);
         self.freeze_revision(next.as_ref())?;
         self.receiver.retire(retired);
         Ok(next)

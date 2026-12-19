@@ -18,7 +18,16 @@ unsafe fn visible(s: *mut c_void) -> Arc<mac::Frame> {
 #[cfg(all(exact_host_appkit, exact_native))]
 #[test]
 fn range_commands_keep_one_displayed_revision_across_worker_turns() {
-    extern "C" fn receive(ctx: *mut c_void, kind: u32, mode: u32, _: bool, _: u64, _: u32) {
+    extern "C" fn receive(
+        ctx: *mut c_void,
+        kind: u32,
+        mode: u32,
+        _: u32,
+        _: u64,
+        _: u32,
+        _: u32,
+        _: u32,
+    ) {
         if kind == 65 && mode <= 3 {
             unsafe { *ctx.cast::<usize>() += 1 };
         }
@@ -99,7 +108,16 @@ fn range_commands_keep_one_displayed_revision_across_worker_turns() {
 #[cfg(all(exact_host_appkit, exact_native))]
 #[test]
 fn command_only_edits_settle_before_their_window_updates() {
-    extern "C" fn receive(ctx: *mut c_void, kind: u32, arg: u32, _: bool, _: u64, _: u32) {
+    extern "C" fn receive(
+        ctx: *mut c_void,
+        kind: u32,
+        arg: u32,
+        _: u32,
+        _: u64,
+        _: u32,
+        _: u32,
+        _: u32,
+    ) {
         unsafe { (*ctx.cast::<Vec<(u32, u32)>>()).push((kind, arg)) };
     }
     let plan = contract::compile(

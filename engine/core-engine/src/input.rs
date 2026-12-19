@@ -617,7 +617,10 @@ where
                 }
                 verdict
             }
-            NativeEvent::Activate | NativeEvent::Close | NativeEvent::RequestClose => {
+            NativeEvent::Activate
+            | NativeEvent::Close
+            | NativeEvent::Toggle
+            | NativeEvent::RequestClose => {
                 self.dispatch_native_dialog(target, kind, request, value, writes)
             }
             NativeEvent::Focus | NativeEvent::Blur => {
@@ -673,17 +676,13 @@ where
                 let (slot, event) = if kind == NativeEvent::DragStart {
                     (self.live_native_slot(target, true), EventKind::Dragstart)
                 } else {
-                    (
-                        session.shown_target(&self.view.numbers, target.node, target.generation),
-                        EventKind::Dragend,
-                    )
+                    let s =
+                        session.shown_target(&self.view.numbers, target.node, target.generation);
+                    (s, EventKind::Dragend)
                 };
-                let Some(id) = slot else {
+                let Some(id) = slot.filter(|&id| session.handler(id, event).is_some()) else {
                     return Verdict::Dropped;
                 };
-                if session.handler(id, event).is_none() {
-                    return Verdict::Dropped;
-                }
                 self.deliver_action(id, event, None, writes)
             }
             NativeEvent::Contextmenu => {
@@ -711,16 +710,13 @@ where
                 };
                 // Field Return goes through submit_field. A native view
                 // supplies its own Submit. Only images can signal an image error.
-                let site = self.view.sites.site(session.core(), id);
-                if kind == NativeEvent::ImageError
-                    && !site.is_some_and(|(_, n)| {
-                        n.node_type == exact_core_plan::vocab::NodeType::Image as u8
-                    })
-                {
-                    return Verdict::Dropped;
-                }
-                let node = site.map(|(kind, _)| kind);
-                if node == Some(Kind::Field)
+                use exact_core_plan::vocab::NodeType;
+                let (node, image) = match self.view.sites.site(session.core(), id) {
+                    Some((k, n)) => (Some(k), n.node_type == NodeType::Image as u8),
+                    None => (None, false),
+                };
+                if (kind == NativeEvent::ImageError && !image)
+                    || node == Some(Kind::Field)
                     || (kind == NativeEvent::Submit && node != Some(Kind::NativeView))
                 {
                     return Verdict::Dropped;
@@ -816,12 +812,12 @@ where
                 if !self.view.sites.hover {
                     return Verdict::AppRefused;
                 }
-                let Some(id) = self.live_native_slot(target, true) else {
+                let Some(id) = self
+                    .live_native_slot(target, true)
+                    .filter(|&id| session.handler(id, EventKind::Hover).is_some())
+                else {
                     return Verdict::Dropped;
                 };
-                if session.handler(id, EventKind::Hover).is_none() {
-                    return Verdict::Dropped;
-                }
                 let entered = kind == NativeEvent::HoverEnter;
                 self.deliver_action(id, EventKind::Hover, Some(Value::Bool(entered)), writes)
             }
@@ -896,84 +892,75 @@ where
         else {
             return Verdict::Dropped;
         };
-        let (verdict, allowed) = match kind {
-            exact_scene::NativeEvent::Activate => {
-                let mouse = if cfg!(exact_host_appkit) && !value.is_empty() {
-                    let Some(record) = gesture_commit::mouse(value) else {
-                        return Verdict::AppRefused;
-                    };
-                    Some(record)
-                } else {
-                    None
+        use exact_plan::EventKind;
+        use exact_scene::NativeEvent;
+        let (event, payload, prior_commands, dialog_cmds_before) = match kind {
+            NativeEvent::Activate if cfg!(exact_host_appkit) && !value.is_empty() => {
+                let Some(record) = gesture_commit::mouse(value) else {
+                    return Verdict::AppRefused;
                 };
-                let event = exact_plan::EventKind::Press;
-                let has = self
-                    .session
-                    .as_ref()
-                    .expect("displayed document")
-                    .handler(id, event)
-                    .is_some();
-                let verdict = if has {
-                    self.deliver_action(id, event, mouse, writes)
-                } else {
-                    Verdict::Accepted
-                };
-                (verdict, false)
+                (EventKind::Press, Some(record), None, 0)
             }
-            exact_scene::NativeEvent::Close => {
-                let event = exact_plan::EventKind::Close;
-                let has = self
-                    .session
-                    .as_ref()
-                    .expect("displayed document")
-                    .handler(id, event)
-                    .is_some();
-                let verdict = if has {
-                    self.deliver_action(id, event, None, writes)
-                } else {
-                    Verdict::Accepted
+            NativeEvent::Activate => (EventKind::Press, None, None, 0),
+            NativeEvent::Toggle => {
+                let Some((a @ ("open" | "closed"), b @ ("open" | "closed"))) =
+                    value.split_once(',')
+                else {
+                    return Verdict::AppRefused;
                 };
-                (verdict, false)
+                let record = Value::record(vec![Value::str(a), Value::str(b)]);
+                (EventKind::Toggle, Some(record), None, 0)
             }
-            exact_scene::NativeEvent::RequestClose => {
-                let session = self.session.as_mut().expect("displayed document");
-                let event = exact_plan::EventKind::Cancel;
-                let has = session.handler(id, event).is_some();
-                let mut prior_commands = session.drain_commands();
+            NativeEvent::Close => (EventKind::Close, None, None, 0),
+            NativeEvent::RequestClose => {
+                let prior = self
+                    .session
+                    .as_mut()
+                    .expect("displayed document")
+                    .drain_commands();
                 #[cfg(not(exact_core_no_std))]
-                let dialog_cmds_before = self.pending_dialog_command_count();
-                let verdict = if has {
-                    self.deliver_action(id, event, None, writes)
-                } else {
-                    Verdict::Accepted
-                };
-                #[cfg(not(exact_core_no_std))]
-                let dialog_cmds_added = self.pending_dialog_command_count() > dialog_cmds_before;
+                let before = self.pending_dialog_command_count();
                 #[cfg(exact_core_no_std)]
-                let dialog_cmds_added = false;
-                let session = self.session.as_mut().expect("displayed document");
-                let mut allowed = !dialog_cmds_added;
-                for command in session.drain_commands() {
-                    if command.0 == "haptic" {
-                        prior_commands.push(command);
-                    } else {
-                        allowed = false;
-                    }
-                }
-                if !prior_commands.is_empty() {
-                    session.restore_commands(prior_commands);
-                }
-                (verdict, allowed)
+                let before = 0;
+                (EventKind::Cancel, None, Some(prior), before)
             }
             _ => return Verdict::Dropped,
         };
+        let verdict = if self
+            .session
+            .as_ref()
+            .expect("displayed document")
+            .handler(id, event)
+            .is_some()
+        {
+            self.deliver_action(id, event, payload, writes)
+        } else {
+            Verdict::Accepted
+        };
+        if kind == NativeEvent::Toggle {
+            return verdict;
+        }
+        let allowed = prior_commands.is_some_and(|mut prior| {
+            #[cfg(not(exact_core_no_std))]
+            let mut allowed = self.pending_dialog_command_count() == dialog_cmds_before;
+            #[cfg(exact_core_no_std)]
+            let mut allowed = true;
+            let session = self.session.as_mut().expect("displayed document");
+            for c in session.drain_commands() {
+                match c.0.as_str() {
+                    "haptic" => prior.push(c),
+                    _ => allowed = false,
+                }
+            }
+            if !prior.is_empty() {
+                session.restore_commands(prior);
+            }
+            allowed
+        });
         if verdict == Verdict::Accepted {
-            self.view.native_decision = exact_scene::NativeDecision::new(
-                request,
-                target.node,
-                target.generation,
-                u32::from(allowed),
-            );
+            let (node, generation) = (target.node, target.generation);
+            self.view.native_decision =
+                exact_scene::NativeDecision::new(request, node, generation, u32::from(allowed));
         }
         verdict
     }
@@ -1065,41 +1052,41 @@ where
             Some((None, false))
         };
         if let Some((target_id, reuse)) = resolved {
-            #[cfg(not(exact_core_no_std))]
-            let issued_epoch = self.window.seen_auth_epoch;
-            #[cfg(exact_core_no_std)]
-            let issued_epoch = 0u64;
-            self.window.intents.push(WindowIntent::Open {
-                url: url.to_owned(),
-                target_id,
-                reuse,
-                issued_epoch,
-            });
+            self.push_open_intent(url.to_owned(), target_id, reuse);
             Some(Verdict::Accepted)
         } else {
             Some(Verdict::AppRefused)
         }
     }
 
+    fn push_open_intent(&mut self, url: String, target_id: Option<String>, reuse: bool) {
+        #[cfg(not(exact_core_no_std))]
+        let issued_epoch = self.window.seen_auth_epoch;
+        #[cfg(exact_core_no_std)]
+        let issued_epoch = 0u64;
+        self.window.intents.push(WindowIntent::Open {
+            url,
+            target_id,
+            reuse,
+            issued_epoch,
+        });
+    }
+
     /// Current shared app-level scheme preference (`0 = system`, `1 = light`, `2 = dark`).
     #[cfg(not(exact_core_no_std))]
     pub fn app_scheme(&self) -> u8 {
-        if let Some(app) = self.window.app.as_ref() {
-            app.app_scheme()
-        } else {
-            self.window.local_app_scheme
-        }
+        self.window
+            .app
+            .as_ref()
+            .map_or(self.window.local_app_scheme, |app| app.app_scheme())
     }
 
     /// Drain resolved host commands on command-only turns (when `take_revision` returned `None`)
     /// or after revision acknowledgement (`LLP 1258.001` D3).
     #[cfg(not(exact_core_no_std))]
     pub fn take_host_commands(&mut self) -> Vec<HostCommand> {
-        if const { SELECT & exact_core_plan::HOST_COMMANDS == 0 } {
-            return Vec::new();
-        }
         // A blocked take also returns None. Keep later commands for the next projection.
-        if self.view.status.in_flight() {
+        if const { SELECT & exact_core_plan::HOST_COMMANDS == 0 } || self.view.status.in_flight() {
             return Vec::new();
         }
         self.resolve_host_commands();
@@ -1232,12 +1219,13 @@ where
     }
 
     fn collect_surface_messages(&mut self) {
-        let Some(session) = self.session.as_mut() else {
+        let Some(session) = self
+            .session
+            .as_mut()
+            .filter(|session| !session.commands().is_empty())
+        else {
             return;
         };
-        if session.commands().is_empty() {
-            return;
-        }
         for (_, args) in
             session.drain_command_overloads(|name, arity| name == "postMessage" && arity == 2)
         {
@@ -1263,17 +1251,8 @@ where
         if did_reset {
             self.broadcast_auth_fence_if_attached();
         }
-        #[cfg(not(exact_core_no_std))]
-        let issued_epoch = self.window.seen_auth_epoch;
-        #[cfg(exact_core_no_std)]
-        let issued_epoch = 0u64;
         for (url, target_id, reuse) in opened_windows {
-            self.window.intents.push(WindowIntent::Open {
-                url,
-                target_id,
-                reuse,
-                issued_epoch,
-            });
+            self.push_open_intent(url, target_id, reuse);
         }
         #[cfg(all(exact_native, not(exact_core_no_std)))]
         self.collect_dialog_commands();
@@ -1297,10 +1276,8 @@ where
         if !matches!(
             self.view.sites.site(session.core(), id),
             Some((Kind::Scroll, _))
-        ) {
-            return None;
-        }
-        if session.handler(id, exact_plan::EventKind::Scroll).is_some() {
+        ) || session.handler(id, exact_plan::EventKind::Scroll).is_some()
+        {
             return None;
         }
         if const { SELECT & exact_core_plan::WINDOWS != 0 } {
@@ -1388,17 +1365,12 @@ where
             return Verdict::AppRefused;
         }
         #[cfg(not(exact_core_no_std))]
-        {
-            match size {
-                Some(dim) => {
-                    self.host
-                        .image_intrinsics
-                        .insert(node, (id.generation, dim));
-                }
-                None => {
-                    self.host.image_intrinsics.remove(&node);
-                }
-            }
+        if let Some(dim) = size {
+            self.host
+                .image_intrinsics
+                .insert(node, (id.generation, dim));
+        } else {
+            self.host.image_intrinsics.remove(&node);
         }
         self.view.status.changed(false);
         Verdict::Accepted

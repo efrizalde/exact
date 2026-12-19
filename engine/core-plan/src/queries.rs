@@ -66,7 +66,8 @@ pub fn root_font_command_required(plan: &Plan) -> bool {
 /// Select the native dialog action carrier from executable plan rows.
 pub fn dialog_commands_required(plan: &Plan) -> bool {
     any_command(plan, |name, argc| {
-        name == "showModal" || (name == "close" && argc != 0)
+        matches!(name, "showModal" | "showPopover" | "hidePopover")
+            || (name == "close" && argc != 0)
     })
 }
 

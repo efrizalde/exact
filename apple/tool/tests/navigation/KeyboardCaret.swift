@@ -157,6 +157,30 @@
       list.contentOffset = .zero
       floatKeys(keys)
       check(list.contentOffset == .zero, "duplicate floating frame reclaimed a manual scroll")
+      // A keyboard that starts out floating can report its original
+      // rectangle throughout a drag away from the caret and back.
+      panel.fakeKeyboard.overrideFrame = keys.offsetBy(dx: 90, dy: 0)
+      floatKeys(keys)
+      revealEditedCaret(note, in: body)
+      check(cursor() == initialCursor, "a stale floating report overruled the guide")
+      panel.fakeKeyboard.overrideFrame = keys
+      floatKeys(keys)
+      check(abs(cursor().maxY - keys.minY) < 1, "the return drag left the caret covered")
+      list.contentOffset = .zero
+      floatKeys(keys)
+      check(list.contentOffset == .zero, "a repeated drag reclaimed a manual scroll")
+      let beside = keys.offsetBy(dx: 90, dy: 0)
+      panel.fakeKeyboard.overrideFrame = beside
+      floatKeys(beside)
+      panel.fakeKeyboard.overrideFrame = keys
+      floatKeys(beside)
+      check(abs(cursor().maxY - keys.minY) < 1, "the guide lost the drag onto the caret")
+      list.contentOffset = .zero
+      floatKeys(beside)
+      check(list.contentOffset == .zero, "a stale report replayed a completed drag")
+      floatKeys(keys)
+      check(list.contentOffset == .zero, "a late report replayed a completed drag")
+      panel.fakeKeyboard.overrideFrame = .zero
       revealEditedCaret(note, in: body)
       check(
         cursor().intersection(keys).isEmpty && caretVisible(), "an edit stayed under floating keys")
