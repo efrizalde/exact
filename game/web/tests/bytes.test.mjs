@@ -994,6 +994,7 @@ describe('delivery JavaScript bundling and minification', () => {
     assertMinifiedJs('entry.mjs', 'export const a=()=>import(`./sound.mjs`);', ['entry.mjs', 'sound.mjs']);
     assertMinifiedJs('entry.mjs', 'export const a=require=>require.draw();');
     for (const call of [
+      '(e(),self).require(e.path)', '(0,(e(),window).require).call(null,e)', '(e(),globalThis)?.["require"](e)',
       '(0,self.require)(e)', '(0,window?.require)(e)', '(0,require)(e)', 'self.require.call(null,e)', 'window.require["apply"](null,[e])',
       'require(e)', 'globalThis.require(e)', 'self["require"](e)', 'window.require(e)', '(window?.require)(e)', '(self?.["require"])(e)',
     ]) {

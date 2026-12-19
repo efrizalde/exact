@@ -325,11 +325,11 @@ export function assertMinifiedJs(file, code, emitted = [file]) {
     const target = normId('./' + file, spec)?.slice(2);
     assert(target && emitted.includes(target), `${file} contains an unbundled or external import (${spec}) outside [${emitted.join(', ')}]; fix: bundle delivery JavaScript through rolldown`);
   }
-  const loader = (node, key = node.computed ? literal(node.property) : node.property?.name) => node.type === 'ChainExpression' ? loader(node.expression)
-    : node.type === 'SequenceExpression' ? loader(node.expressions.at(-1))
-    : ['globalThis', 'window', 'self'].includes(node.object?.name) ? key
-    : ['apply', 'call', 'bind'].includes(key) ? loader(node.object) : node.name;
-  const browserCall = ({ callee }) => assert(loader(callee) !== 'require', `${file} calls require; fix: bundle the dependency as a browser module`);
+  const operand = node => node?.type === 'ChainExpression' ? operand(node.expression)
+    : node?.type === 'SequenceExpression' ? operand(node.expressions.at(-1)) : node;
+  const loader = (node, receiver = operand(node.object), key = node.computed ? literal(operand(node.property)) : node.property?.name) =>
+    ['globalThis', 'window', 'self'].includes(receiver?.name) ? key : ['apply', 'call', 'bind'].includes(key) ? loader(receiver) : node.name;
+  const browserCall = ({ callee }) => assert(loader(operand(callee)) !== 'require', `${file} calls require; fix: bundle the dependency as a browser module`);
   new Visitor({ ImportExpression: checkImport, CallExpression: browserCall }).visit(parseAst(code));
   const shrunk = minifySync(file, code, { module: true }).code;
   assert(code.length <= shrunk.length + 16, `${file} is not minified (${code.length} bytes vs ${shrunk.length} minified); fix: minify delivery JavaScript through rolldown`);
