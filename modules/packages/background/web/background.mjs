@@ -1,6 +1,7 @@
-// `@exact/background` Web ES module (LLP 1209.003 D1 table row 7).
-// Explicit schema-declared Web refusal: browsers do not provide reliable OS-scheduled
-// headless background wakes for durable outbox draining.
+// `@exact/background` Web ES module (LLP 1209.003 D1 table row 7, LLP 1266.003).
+// Explicit schema-declared Web refusal: browsers do not provide universal OS-scheduled
+// headless background sync wakes across platforms; ordinary foreground visibilitychange
+// refresh works independently.
 
 export const PACKAGE_ID = "@exact/background";
 export const TARGET = "web";
@@ -10,7 +11,7 @@ export const DECLARED_REFUSAL_REASON =
 export class DeclaredRefusalError extends Error {
   constructor(operation) {
     super(
-      `${PACKAGE_ID}.${operation} refused on ${TARGET}: ${DECLARED_REFUSAL_REASON} Fix: guard background wake calls with queryAvailability() or drain durable outbox on foreground focus.`,
+      `${PACKAGE_ID}.${operation} refused on ${TARGET}: ${DECLARED_REFUSAL_REASON} Fix: guard background wake calls with queryAvailability() or refresh on foreground visibilitychange.`,
     );
     this.name = "DeclaredRefusalError";
     this.code = "declared.refusal";
@@ -27,6 +28,8 @@ export function queryAvailability() {
     target: TARGET,
     supported: false,
     status: "declared-refusal",
+    lifetime: "none",
+    minRecurringIntervalMs: null,
     reason: DECLARED_REFUSAL_REASON,
   };
 }
@@ -44,6 +47,7 @@ export function createBackgroundSession({ sessionId = 0 } = {}) {
     target: TARGET,
     sessionId,
     queryAvailability,
+    requestSync: () => refuse("requestSync"),
     registerSync: () => refuse("registerSync"),
     unregisterSync: () => refuse("unregisterSync"),
     enqueueTransfer: () => refuse("enqueueTransfer"),
@@ -65,6 +69,7 @@ export function implementation(context = {}) {
   });
   return {
     queryAvailability: () => session.queryAvailability(),
+    requestSync: () => session.requestSync(),
     registerSync: () => session.registerSync(),
     unregisterSync: () => session.unregisterSync(),
     enqueueTransfer: () => session.enqueueTransfer(),

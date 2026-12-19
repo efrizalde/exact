@@ -1,33 +1,27 @@
-use crate::code::Scan;
+use crate::code::{Instruction, Scan};
 use alloc::{collections::BTreeSet, string::String, vec::Vec};
 use exact_plan::{BindingKind, Code, EventKind, MutationMode, Opcode, Plan, StrId};
 use exact_schema::{PropId, StyleId};
 
 /// Inspect the command name and argument count, including compiled action bodies.
 pub fn any_command(plan: &Plan, mut pred: impl FnMut(&str, u64) -> bool) -> bool {
-    let (mut hit, mut scan) = (false, Scan::default());
-    plan.each_code(&mut |code| {
-        if hit {
-            return;
-        }
-        let (bytes, _) = plan.read_code_at(code);
-        scan.walk(&bytes, |ins| {
-            if ins.op == Opcode::Command {
-                let name = ins.string.map_or("", |id| plan.str(id));
-                hit |= pred(name, ins.second);
-            }
-        });
-    });
-    hit
+    any_instruction(plan, |ins| {
+        ins.op == Opcode::Command && pred(ins.string.map_or("", |id| plan.str(id)), ins.second)
+    })
 }
 
 pub fn uses_range_frame(plan: &Plan) -> bool {
-    let mut hit = false;
+    any_instruction(plan, |ins| {
+        ins.function == Some(exact_plan::Stdlib::RangeFrame)
+    })
+}
+
+fn any_instruction(plan: &Plan, mut pred: impl FnMut(Instruction) -> bool) -> bool {
+    let (mut hit, mut scan) = (false, Scan::default());
     plan.each_code(&mut |code| {
         if !hit {
-            Scan::default().walk(plan.read_code(plan.code(code)).0, |ins| {
-                hit |= ins.function == Some(exact_plan::Stdlib::RangeFrame);
-            });
+            let (bytes, _) = plan.read_code_at(code);
+            scan.walk(&bytes, |ins| hit |= pred(ins));
         }
     });
     hit

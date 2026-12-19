@@ -292,7 +292,7 @@ pub struct Build<'a> {
     pub sdk: &'a str,
     pub sdk_name: &'a str,
     pub triple: &'a str,
-    pub clipboard: bool,
+    pub has_exact_modules: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -654,7 +654,7 @@ impl Packages {
         if self.providers.is_empty() {
             sources.push(sdk.join("ExactAppModules.swift"));
         } else {
-            if !ctx.clipboard {
+            if !ctx.has_exact_modules {
                 ctx.compile(
                     "ExactModules",
                     &[sdk.join("ExactModules.swift")],
@@ -694,7 +694,7 @@ impl Packages {
         args.extend(links);
         if !self.providers.is_empty() {
             args.push("-lExactAppModules".into());
-            if !ctx.clipboard {
+            if !ctx.has_exact_modules {
                 args.push("-lExactModules".into());
             }
         }
@@ -890,7 +890,7 @@ final class NAMEModule: ExactModule {
                 sdk: &sdk,
                 sdk_name: "macosx",
                 triple: "arm64-apple-macos14",
-                clipboard: false,
+                has_exact_modules: false,
             },
             &mut sources,
         )

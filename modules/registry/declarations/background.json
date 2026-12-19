@@ -1,5 +1,11 @@
 {
-  "enums": {},
+  "enums": {
+    "BackgroundLifetime": [
+      "system-relaunch",
+      "while-running",
+      "none"
+    ]
+  },
   "kind": "module-schema",
   "name": "@exact/background",
   "operations": [
@@ -38,23 +44,27 @@
       "slice": "transfer"
     },
     {
+      "answers": "BackgroundAvailability",
+      "grants": [],
+      "name": "queryAvailability",
+      "options": {},
+      "result": {
+        "kind": "named",
+        "name": "BackgroundAvailability"
+      },
+      "slice": "sync"
+    },
+    {
       "answers": "bool",
       "grants": [],
       "name": "registerSync",
       "options": {
-        "charging": {
-          "optional": true,
-          "type": "option<bool>",
-          "wire": {
-            "kind": "bool"
-          }
-        },
         "minIntervalMs": {
           "optional": false,
           "type": "number",
           "wire": {
             "kind": "int",
-            "max": null,
+            "max": 31536000000,
             "min": 15000
           }
         },
@@ -65,12 +75,33 @@
             "kind": "string",
             "max_bytes": 128
           }
-        },
-        "unmetered": {
+        }
+      },
+      "result": {
+        "kind": "bool"
+      },
+      "slice": "sync"
+    },
+    {
+      "answers": "bool",
+      "grants": [],
+      "name": "requestSync",
+      "options": {
+        "minDelayMs": {
           "optional": true,
-          "type": "option<bool>",
+          "type": "option<number>",
           "wire": {
-            "kind": "bool"
+            "kind": "int",
+            "max": 31536000000,
+            "min": 0
+          }
+        },
+        "taskId": {
+          "optional": false,
+          "type": "string",
+          "wire": {
+            "kind": "string",
+            "max_bytes": 128
           }
         }
       },
@@ -102,6 +133,40 @@
   "publishedValues": {},
   "schemaVersion": 1,
   "shapes": {
+    "BackgroundAvailability": {
+      "lifetime": {
+        "optional": false,
+        "type": "enum<system-relaunch|while-running|none>",
+        "wire": {
+          "kind": "named",
+          "name": "BackgroundLifetime"
+        }
+      },
+      "minRecurringIntervalMs": {
+        "optional": true,
+        "type": "option<number>",
+        "wire": {
+          "kind": "int",
+          "max": null,
+          "min": 0
+        }
+      },
+      "reason": {
+        "optional": true,
+        "type": "option<string>",
+        "wire": {
+          "kind": "string",
+          "max_bytes": 256
+        }
+      },
+      "supported": {
+        "optional": false,
+        "type": "bool",
+        "wire": {
+          "kind": "bool"
+        }
+      }
+    },
     "TransferReceipt": {
       "bytesTransferred": {
         "optional": false,

@@ -860,6 +860,12 @@ pub(super) fn stamp_with_session<'a>(
     haptics.stage(&bundle)?;
     fs::copy(prepared.host.join("link.map"), out.join("link.map")).map_err(|e| e.to_string())?;
     let identifier = format!("org.exact.skeleton.{}.development.{session}", manifest.id);
+    if !exact_apple_stamp::plist::background_tasks_from_manifest(&identifier, &manifest)
+        .map_err(|e| e.to_string())?
+        .is_empty()
+    {
+        return Err("background_tasks require a linked iOS app with pre-scene launch registration; build a standalone iOS app instead".into());
+    }
     let app_fonts = exact_apple_stamp::plist::collect_bundled_fonts(app, &plan);
     let opts = publication::plist_options(
         &identifier,
@@ -869,7 +875,7 @@ pub(super) fn stamp_with_session<'a>(
         publication::supports_multiple_scenes(&plan),
         app_fonts,
         &manifest,
-    )
+    )?
     .with_protocol_routes(exact_module_schema::local::protocol_routes(app)?);
     let plist = exact_apple_stamp::plist::render_info_plist(&opts);
     fs::write(bundle.join("Info.plist"), &plist).map_err(|e| e.to_string())?;

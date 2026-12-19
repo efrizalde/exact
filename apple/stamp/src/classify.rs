@@ -481,7 +481,7 @@ fn classify_native_key(
         }
         "worlds" if value.as_object().is_some_and(|m| m.is_empty()) => {}
         "modules" | "launch" | "widgets" | "live_activities" | "shortcuts" | "file_handlers"
-        | "protocol_handlers" | "data"
+        | "protocol_handlers" | "data" | "background_tasks"
             if value.as_array().is_some_and(Vec::is_empty) => {}
         _ => push(
             reasons,

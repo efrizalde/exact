@@ -159,7 +159,7 @@ fn link_app(input: LinkInput<'_>) -> Result<()> {
         sdk: &sdk,
         sdk_name,
         triple: &triple,
-        clipboard: exact_apple_stamp::clipboard_writer(plan, &manifest.json)?,
+        has_exact_modules: exact_apple_stamp::clipboard_writer(plan, &manifest.json)?,
     };
     let mut args = strings(&[
         "--sdk", sdk_name, "swiftc", "-sdk", &sdk, "-target", &triple,
