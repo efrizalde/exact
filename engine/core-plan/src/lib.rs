@@ -114,7 +114,7 @@ pub use exact_scroll_placement::{
 #[cfg(not(exact_core_no_std))]
 pub use state::hooks::{ActionHook, CanonicalPlanOptions, RootSettings};
 pub use state::{
-    boot_linked, boot_product, boot_selected, direct, geometry_keyboard, geometry_vertical_bar,
+    boot_linked, boot_product, boot_selected, direct, geometry_chrome, geometry_keyboard,
     geometry_view, is_carryable_root_slot, mouse_record, needs_session, plain_text_root,
     types_compatible, ActionError, Admitted, CarryReport, NativeBand, OwnerBlock, Session,
     TabGuardVerdict, TerminalCarry, WindowFeedback, MAX_CLOCK,
@@ -489,6 +489,7 @@ impl Links {
         self,
         host: AdmissionHost,
     ) -> impl Fn(&str) -> Option<Lower> {
+        let host = host.presenter();
         let appkit = host == AdmissionHost::AppKit;
         let uikit = native_tables::uikit_scene(host, self.style_column);
         let routes = appkit || (uikit && cfg!(any(not(exact_native), exact_key_routes)));

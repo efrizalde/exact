@@ -1447,28 +1447,12 @@ mod bodies;
 mod edges;
 #[path = "product_native/filters.rs"]
 mod filters;
+#[path = "product_native/gradients.rs"]
+mod gradients;
 #[path = "product_native/line_clamp.rs"]
 mod line_clamp;
 #[path = "product_native/open_border.rs"]
 mod open_border;
-
-#[test]
-fn linear_background_needs_a_native_box_and_its_paint_table() {
-    let src = r#"component App:
-  view:
-    view width=80 height=40 background-image="linear-gradient(to top right, white, transparent)"
-"#;
-    let plan = contract::compile(src).unwrap();
-    assert!(exact_core_link::emit(&plan).is_err());
-    for emit in [exact_core_link::emit_uikit, exact_core_link::emit_appkit] {
-        let code = emit(&plan, false, false, true, false).unwrap();
-        assert!(code.contains("LinearFill"));
-        assert!(code.contains("corner: true"));
-        assert!(emit(&plan, false, false, false, false).is_err());
-        let text = contract::compile(&src.replace("view width", "text \"Title\" width")).unwrap();
-        assert!(emit(&text, false, false, true, false).is_err());
-    }
-}
 
 #[test]
 fn clipboard_admission_is_selected_by_the_authored_operation() {

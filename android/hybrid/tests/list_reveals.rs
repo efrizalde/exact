@@ -214,7 +214,14 @@ fn the_first_scroll_report_keeps_the_revealed_chapter_at_the_start() {
         let mut session = boot_app(&source).unwrap();
         let mut scene = wire::Mirror::default();
         scene.apply(&session.take_and_acknowledge_delta().unwrap());
-        assert_eq!(scene.by_test_id(chapter).is_some(), chapter != "nine");
+        // Placement measures two 240-point viewports before the first frame.
+        // Without it the list opens with the five authored rows.
+        let mounted = if cfg!(exact_android_placement) {
+            chapter == "three"
+        } else {
+            chapter != "nine"
+        };
+        assert_eq!(scene.by_test_id(chapter).is_some(), mounted);
         let list = scene.by_test_id("chapters").unwrap();
         press(&mut session, &scene, "jump");
         scene.apply(&session.take_and_acknowledge_delta().unwrap());

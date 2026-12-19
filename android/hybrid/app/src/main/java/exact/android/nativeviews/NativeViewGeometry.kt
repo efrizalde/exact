@@ -1440,13 +1440,12 @@ private fun hitVirtualNodeNativeViews(
     }
     if (CanvasAccessibility.isExposableNode(node)) return node.id
     val insideRounded = !nativeViewsEnabled || pointInsideRoundedNativeNode(node, nx, ny, h)
-    val opaqueBarrier = ((node.bgColor ushr 24) and 0xFF) >= OPAQUE_ALPHA_THRESHOLD &&
+    val opaqueBarrier = scene.hasOpaqueBackground(node, OPAQUE_ALPHA_THRESHOLD) &&
         effAlpha >= OPAQUE_OPACITY_THRESHOLD && insideRounded
     if (opaqueBarrier) return CanvasAccessibility.OPAQUE_BARRIER_SENTINEL
-    if (nativeViewsEnabled &&
-        (paintedOverlaySeen || (((node.bgColor ushr 24) and 0xFF) != 0 && effAlpha > 0f && insideRounded))
-    ) {
-        return AX_PAINTED_OVERLAY_SENTINEL
+    if (nativeViewsEnabled) {
+        val painted = (node.bgColor ushr 24) != 0 || (EXACT_GRADIENTS_ENABLED && scene.gradients.isPainted(node.id))
+        if (paintedOverlaySeen || (painted && effAlpha > 0f && insideRounded)) return AX_PAINTED_OVERLAY_SENTINEL
     }
     return hostId
 }
