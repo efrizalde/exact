@@ -6,7 +6,7 @@ use exact_windows_editor::{
 use windows::Win32::{
     Foundation::*,
     System::{LibraryLoader::*, Ole::*},
-    UI::{Controls::RichEdit::*, WindowsAndMessaging::*},
+    UI::{Controls::{RichEdit::*, EM_REPLACESEL}, WindowsAndMessaging::*},
 };
 use windows_core::{w, ComObject, Owned, Result, PCWSTR};
 
@@ -85,7 +85,7 @@ fn rich_edit_moves(text: &str, doc: &Document) -> Result<Vec<(usize, u32, usize)
         let edit = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             MSFTEDIT_CLASS,
-            PCWSTR(wide.as_ptr()),
+            PCWSTR::null(),
             WINDOW_STYLE::default(),
             0,
             0,
@@ -96,6 +96,13 @@ fn rich_edit_moves(text: &str, doc: &Document) -> Result<Vec<(usize, u32, usize)
             None,
             None,
         )?;
+        // On ARM64 a title supplied during creation can lose the first digit.
+        SendMessageW(
+            edit,
+            EM_REPLACESEL,
+            None,
+            Some(LPARAM(wide.as_ptr() as isize)),
+        );
         let mut read = [0u16; 128];
         let count = GetWindowTextW(edit, &mut read);
         for offset in doc.grapheme_starts().chain([doc.units()]) {
