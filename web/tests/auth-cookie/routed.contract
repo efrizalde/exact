@@ -1,0 +1,77 @@
+routes nav:
+  home "/" render=build
+  profile "/profile" render=build
+
+type Account = { state: string, subject: string, error: string }
+type Profile = { subject: string }
+type AuthOutcome = { ok: bool, code: string, message: string, retryable: bool }
+
+source greeting() -> Profile:
+  origin serving
+  url "/api/greeting"
+
+source whoAmI() -> Profile:
+  origin serving
+  url "/api/me"
+
+source save(value: string) -> Profile:
+  origin serving
+  url "/api/save"
+  method "POST"
+  body json
+
+component Notebook:
+  state draft = ""
+  state receipt = ""
+  mutation saved as shape Profile queue then received
+  action received:
+    receipt = "received"
+  action copy:
+    draft = hello.subject
+  action submit:
+    send saved = save(draft)
+  resource account = exactAccount() as shape Account
+  resource hello = greeting() as shape Profile
+  resource profile = whoAmI() when top(nav).name == "profile" as shape Profile else empty(subject="")
+  mutation signInAttempt as shape AuthOutcome
+  mutation signOutAttempt as shape AuthOutcome
+  action signIn:
+    draft = hello.subject
+    send signInAttempt = exactSignIn()
+  action signOut:
+    send signOutAttempt = exactSignOut()
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    column navigationKey=`${top(nav).id}` navigate=follow:
+      text draft testId="draft"
+      text receipt testId="receipt"
+      text (match failure(saved) { case some(f) => f.code, case none => "" }) testId="save-failure"
+      text (match saved { case some(x) => x.subject, case none => "" }) testId="saved"
+      button "Copy" press=copy testId="copy"
+      button "Save" press=submit testId="save"
+      for entry in stack(nav) key=entry.id:
+        column navigationKey=entry.id.toString():
+          Draft(value=hello.subject)
+      text (failed(account) ? "failed" : "ready") testId="check"
+      text account.error testId="error"
+      text account.state testId="state"
+      text account.subject testId="subject"
+      text hello.subject testId="greeting"
+      text profile.subject testId="profile"
+      text top(nav).name testId="route"
+      link href="/profile" testId="open":
+        text "Open profile"
+      button "Sign in" press=signIn testId="sign-in"
+      button "Sign out" press=signOut testId="sign-out"
+
+component Draft:
+  props:
+    value: string
+  state note = ""
+  action remember:
+    note = value
+  view:
+    column:
+      text note testId="note"
+      button "Remember" press=remember testId="remember"

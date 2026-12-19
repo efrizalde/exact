@@ -66,7 +66,7 @@ How the app appears outside its own window: the system's menus, share sheets, li
 | `watch` | `{ source, component }` | The app's Apple Watch screen: a Contract file beside `app.contract` and its root component, compiled to its own live plan. |
 | `purchases` | `{ catalog }` | In-app purchases: `catalog` is a JSON file of products, relative to `app.json`, whose ids are the products set up in App Store Connect and Play Console. |
 | `audio_session` | `ambient`, `playback` or `playback-mix` | The audio session the app's sounds share. `ambient` (default) mixes with other apps and obeys the silent switch, `playback` ignores the switch and interrupts other audio, and `playback-mix` ignores the switch and mixes with other audio. |
-| `background_tasks` | list of `{ id, kind, handler, constraints }` | Background sync tasks (`LLP 1266.003`). `kind` is `refresh` or `processing`; `handler` names the exported zero-argument app source; `constraints` fixes network (`any`, `connected`, `unmetered`) and platform power flags (`ios.requiresExternalPower`, `android.charging`). iOS derives `UIBackgroundModes`, physical `BGTaskSchedulerPermittedIdentifiers` slots, and pre-scene registration from this list. See [`@exact/background`](../../modules/PACKAGES.md#exactbackground). |
+| `background_tasks` | list of `{ id, kind, handler, constraints }` | Background sync tasks. `kind` is `refresh` or `processing`; `handler` names the exported zero-argument app source; `constraints` fixes network (`any`, `connected`, `unmetered`) and platform power flags (`ios.requiresExternalPower`, `android.charging`). iOS derives `UIBackgroundModes`, physical `BGTaskSchedulerPermittedIdentifiers` slots, and pre-scene registration from this list. See [`@exact/background`](../../modules/PACKAGES.md#exactbackground). |
 
 ### Tool metadata on iOS
 
@@ -279,13 +279,28 @@ How the app's TypeScript and Rust run, what the build reads and which commands t
 | `before_build` | argument list | A command that Exact 2's `exact.mjs` ran before each build to prepare files the repository does not hold, such as `["bun", "scripts/fetch.mjs"]`. Exact 3 does not ship `exact.mjs`, so nothing runs it. |
 | `preload` | object | Named requests sent at process start, by hosts that support them: `url`, `method`, `headers`, `body`, `timeoutMs` and `when` (`start` or `foreground`). Strings may use `{secret:NAME}` for a `secret.keep` grant and `{env:NAME}` for a declared setting. |
 | `event_streams` | object | Declared event streams, each with an `on_event` handler and optional `on_open`, `on_end` and `idle_ms`. A publication target must support them. |
-| `auth` | object | System browser sign-in. `{ "scope": ... }` names the scope; `kind: "oauth2-pkce"` sets `issuer`, `authorizationEndpoint`, `tokenEndpoint`, `clientId`, `scopes`, `callback` and the kept `secret`, with `web` for a same-origin cookie session. |
+| `auth` | object | System browser sign-in. `{ "scope": ... }` names the scope; `kind: "oauth2-pkce"` sets `issuer`, `authorizationEndpoint`, `tokenEndpoint`, `clientId`, `scopes`, `callback` and the kept `secret`, with `web` for a [same-origin cookie session](#web-cookie-sessions). |
 | `forma` | path | The app's design: a `.forma` file relative to `app.json`. Default: `app.forma` beside `app.contract`, when there is one. |
 | `frame_health` | `{ mode }` | Frame timing preference. `core` requests counters from launch and `off` disables them. |
 | `regions` | object | Linked region requests and their transport and artifact limits. |
 | `brand` | `{ logo, wordmark }` | The app's logo and wordmark (`image`, `text`, `font` and `weight`). |
 | `verify` | `{ accept }` | Findings of `verify`'s check that are the app's design, such as a brand palette's contrast, so the check accepts them. |
 | `dev` | `{ rebuild }` | Rebuild preferences for `rust` and `typescript`, each `"save"` (default) or `"manual"`. |
+
+### Web cookie sessions
+
+Set `auth.web.kind` to `"cookie-session"`, provide a valid `auth.issuer` and set `session`, `signIn` and `signOut` to paths on the page's origin. Use an account operation such as `exactAccount()` in Contract. The manifest alone leaves API requests anonymous. The backend holds tokens and sets an `HttpOnly`, `Secure`, `SameSite=Lax` cookie.
+
+Every backend must implement the following checks, including backends for pages without routes.
+
+1. Mint a new login generation at each sign-in, even for the same subject. Encode at least 128 random bits as unpadded base64url. Keep the generation through token refresh. Signed out uses the literal `none`.
+2. Return `Exact-Login: <generation>` and `Cache-Control: no-store` on the session GET. Its JSON body keeps three string fields. Set `state` to `signed-in` with a nonempty `subject`. Any other `state` counts as signed out and takes an empty `subject`. `error` may describe a failure. The session request carries no generation.
+3. Before running any handler for a declared same-origin source or either account POST, compare the request's `Exact-Login` with the generation derived from the cookie. If absent, malformed or different, return an empty `409` with `Exact-Login: changed` and `Cache-Control: no-store`. Reveal neither the login nor the subject. Perform no application read, write, upstream call or cookie change.
+4. For every accepted request, return the generation derived from the incoming cookie in `Exact-Login`, even on an application conflict or a POST that changes the cookie. The browser cannot detect a backend that applies a mismatched write and falsely confirms it. See the [reference middleware](https://github.com/expo/exact/blob/main/web/tests/auth-cookie/login.mjs).
+
+Exact reserves the header and sends it only to the page's origin. The generation stays in memory and out of app code, storage, URLs, cross-tab messages and logs. Exclude this header from server logs too. A session answer without the generation blocks all source traffic. A source answer that does not confirm it cancels pending work, clears private answers and drafts, and triggers a session check. Queued writes fail with `login-changed`. A failed check or a repeated rejected generation leaves the account in `error`, and the console says what was missing. When a document opens under another subject, the other tabs clear their work at once. When it opens under the same subject, they read the session again and clear their work only if the generation changed. The page needs [Web Locks](https://developer.mozilla.org/en-US/docs/Web/API/Web_Locks_API) and reports `error` without them.
+
+Use a live, whole document. The publisher refuses snapshots, split regions, embedding, fragments and `keep`. It refuses `event_streams`, whose answers cannot confirm the header, and a source that declares `Exact-Login` itself. Contract has no source form for EventSource, WebSocket, beacon or navigation requests. Routed account pages also refuse `persist`.
 
 ## Hosts and release
 
@@ -320,7 +335,7 @@ Switches for `exact --static-web build`. See the [web reference](../../web/READM
 |---|---|---|
 | `web` | `{ url_states, snapshots }` | The finite URL states a static build publishes and their snapshots; see [URL snapshots](../../web/README.md#url-snapshots). |
 | `web_host` | `patterns` or `exact-path` | Whether the host that serves the build routes by pattern (`patterns`, default) or only by exact path (`exact-path`). A single client shell needs `patterns`. |
-| `web_routes` | object | Route publication: `client_shell` publishes one shared document for client routes, `reserved_literals`, `preserve_query_order` and `numbered_queries`. |
+| `web_routes` | object | `client_shell` publishes one document for all client routes. With `reserved_literals`, a literal path wins over a later capture, including in tabs. This option excludes typed parameters, redirects and static pages. `preserve_query_order` keeps query keys in order. `numbered_queries` lists keys that also accept a suffix such as `-1`. |
 | `web_entries` | list of paths | Paths to pre-render beyond `/`. |
 | `web_closure_limit` | integer from 1 to 4096 | The most URLs the build pre-renders as cold documents. Default: 512. |
 | `web_drawers` | object | Canvas 2D drawers by name, each `{ wasm, memory_pages }`: a WebAssembly file inside the app and its fixed memory, 1 to 65536 pages. |

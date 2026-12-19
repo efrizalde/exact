@@ -441,6 +441,7 @@ pub(crate) struct OwnerPolicy {
     pub owner_keyboard: bool,
     pub chain: bool,
     pub vertical_bar: bool,
+    pub sidebar: bool,
     pub view_geometry: bool,
     pub regions: bool,
     pub inspector: bool,
@@ -543,11 +544,12 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
                         && b.id == exact_schema::StyleId::SafeArea as u16
                 }));
     let chain = crate::selection::native_chain(plan);
-    let vertical_bar = exact_core_plan::geometry_vertical_bar(plan);
+    let (vertical_bar, sidebar) = exact_core_plan::geometry_chrome(plan);
     let scroll_policy = crate::selection::native_property(plan, &safe_area::SCROLL_PROPERTIES);
     OwnerPolicy {
         chain,
         vertical_bar,
+        sidebar,
         view_geometry: exact_core_plan::geometry_view(plan)
             || crate::selection::view_region_styles(plan),
         arrangement,
@@ -557,6 +559,7 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
         view_margins: crate::selection::native_property(plan, &safe_area::MARGIN_PROPERTIES),
         enabled: chain
             || vertical_bar
+            || sidebar
             || scroll_policy
             || arrangement
             || widget.is_some()
@@ -600,7 +603,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     if hooks.owner.view_geometry && !hooks.canvas {
         out.push_str(include_str!("../../../swift/ViewGeometry.swift"));
     }
-    if hooks.owner.chain || hooks.owner.vertical_bar {
+    if hooks.owner.chain || hooks.owner.vertical_bar || hooks.owner.sidebar {
         out.push_str(&format!(
             "let readsNativeHierarchy = {}\nlet readsVerticalBarEdge = {}\n",
             hooks.owner.chain, hooks.owner.vertical_bar

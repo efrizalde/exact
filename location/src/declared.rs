@@ -3,7 +3,7 @@
 //! declares, then the declared query names, all text. Both engines and the web emitter
 //! open URLs through this one rule (LLP 1209 D1).
 use crate::*;
-use alloc::{string::String, vec::Vec};
+use alloc::{borrow::ToOwned, collections::BTreeSet, string::String, vec::Vec};
 
 /// One declared route row.
 #[derive(Clone, Debug)]
@@ -143,15 +143,6 @@ pub(crate) fn with_table_typed<T>(
         rows.iter().filter_map(|r| Some((r.name, r.pages.clone()?))),
     )?;
     f(&table, &param_defs, &routes)
-}
-
-fn with_table<T>(
-    rows: &[Declared<'_>],
-    params: &[&str],
-    queries: &[&str],
-    f: impl FnOnce(&Routes<'_>, &[Vec<Param<'_>>], &[Route<'_>]) -> Result<T, Refusal>,
-) -> Result<T, Refusal> {
-    with_table_typed(rows, params, queries, &[], f)
 }
 
 /// Resolve static redirects and canonicalize `raw` against a declared route table with typed
@@ -304,7 +295,7 @@ pub fn canonical(
     queries: &[&str],
     raw: Option<&str>,
 ) -> Result<String, Refusal> {
-    with_table(rows, params, queries, |table, param_defs, routes| {
+    with_table_typed(rows, params, queries, &[], |table, param_defs, routes| {
         let Some(url) = raw else {
             return Ok(String::new());
         };
@@ -345,27 +336,30 @@ pub fn match_route_names(
     rows: &[Declared<'_>],
     params: &[&str],
     queries: &[&str],
-    addresses: &alloc::collections::BTreeSet<String>,
-) -> Result<alloc::collections::BTreeSet<String>, Refusal> {
-    use alloc::borrow::ToOwned;
-    with_table(rows, params, queries, |table, _, _| {
+    addresses: &BTreeSet<String>,
+) -> Result<BTreeSet<String>, Refusal> {
+    with_table_typed(rows, params, queries, &[], |table, _, _| {
         let fallback = rows.iter().find(|r| r.notfound).map(|r| r.name);
-        let mut matched = alloc::collections::BTreeSet::new();
-        for raw in addresses {
-            match table.open(raw) {
-                Ok(value) => {
-                    matched.insert(value.destination().route().to_owned());
-                }
-                Err(error) if error.reason == Reason::UnknownRoute => {
-                    if let Some(name) = fallback {
-                        matched.insert(name.to_owned());
-                    }
-                }
-                Err(_) => {}
-            }
-        }
-        Ok(matched)
+        Ok(table.match_route_names(addresses, fallback))
     })
+}
+
+impl Routes<'_> {
+    /// Match route hints against this checked table, ignoring malformed addresses.
+    pub fn match_route_names(
+        &self,
+        addresses: &BTreeSet<String>,
+        fallback: Option<&str>,
+    ) -> BTreeSet<String> {
+        addresses
+            .iter()
+            .filter_map(|raw| match self.open(raw) {
+                Ok(value) => Some(value.destination().route().to_owned()),
+                Err(error) if error.reason == Reason::UnknownRoute => fallback.map(str::to_owned),
+                Err(_) => None,
+            })
+            .collect()
+    }
 }
 
 /// The refusal of a router whose parameter record is not the declared one.

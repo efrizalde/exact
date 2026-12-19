@@ -68,6 +68,9 @@ extension ExactMacAppDelegate {
       }
     }
     checkSize(100)
+    guard host.performAccessiblePress(find("zoom")) else { fatalError("zoom press refused") }
+    until("zoomed document") { host.pageZoom.factor == 1.5 }
+    checkSize(100)
     for height: CGFloat in [180, 100, 180] {
       guard host.performAccessiblePress(find("resize")) else { fatalError("resize press refused") }
       checkSize(height)
@@ -92,7 +95,16 @@ extension ExactMacAppDelegate {
     let ordinary = find("ordinary")
     guard host.performAccessiblePress(ordinary) else { fatalError("ordinary press refused") }
     guard let view = host.views[ordinary] else { fatalError("missing ordinary anchor") }
-    until("ordinary popover") { anchored(to: view) }
+    func checkPagePopover(_ height: CGFloat) {
+      until("page popover at 150%") {
+        anchored(to: view) && content.bounds.size == NSSize(width: 240, height: height)
+          && content.convert(content.bounds, to: nil).size
+            == NSSize(width: 360, height: height * 1.5)
+      }
+    }
+    checkPagePopover(180)
+    guard host.performAccessiblePress(find("resize")) else { fatalError("resize press refused") }
+    checkPagePopover(100)
     dialogs.dismissDialog(find("panel"), notifyClose: true)
   }
 }

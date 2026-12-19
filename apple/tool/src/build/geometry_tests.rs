@@ -211,10 +211,16 @@ fn authored_scroll_policy_selects_the_existing_viewport_writer() {
 }
 
 #[test]
-fn vertical_bar_read_selects_a_controller_even_without_a_chain_reader() {
-    for (field, enabled) in [
-        ("verticalBarEdge: string?", true),
-        ("overscan: string?", false),
+fn chrome_read_selects_only_requested_controller_measurements() {
+    for (field, edge, sidebar) in [
+        ("verticalBarEdge: string?", true, false),
+        ("sidebarAvailable: bool?", false, true),
+        (
+            "verticalBarEdge: string?, sidebarAvailable: bool?",
+            true,
+            true,
+        ),
+        ("overscan: string?", false, false),
     ] {
         let plan = contract::compile(
             &r#"
@@ -229,8 +235,9 @@ component App
         )
         .unwrap();
         let policy = owner_policy(&plan);
-        assert_eq!(policy.enabled, enabled, "{field}");
-        assert_eq!(policy.vertical_bar, enabled);
+        assert_eq!(policy.enabled, edge || sidebar, "{field}");
+        assert_eq!(policy.vertical_bar, edge);
+        assert_eq!(policy.sidebar, sidebar);
         assert!(!policy.chain);
         assert!(!policy.owner_keyboard && !policy.regions && !policy.inset_padding);
         assert!(!selection::native_chain(&plan));

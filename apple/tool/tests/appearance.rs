@@ -78,7 +78,7 @@ fn authored_appearance_matches_native_controls_and_refuses_mutations() -> Result
                     failures.len()
                 );
                 if expected.is_empty() {
-                    assert_eq!(row["comparisons"], 126, "{row}");
+                    assert_eq!(row["comparisons"], 129, "{row}");
                     assert!(failures.is_empty(), "{row}");
                 } else {
                     assert!(

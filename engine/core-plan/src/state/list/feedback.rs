@@ -148,7 +148,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     pub fn virtualized_list_slots(&self) -> Vec<SlotId> {
         match self.window_reader() {
             Some(WindowReader::Single(parent, ..)) => alloc::vec![parent],
-            Some(WindowReader::Forest(windows)) => windows.mounted_slots(),
+            Some(WindowReader::Forest(windows)) => windows.slots().collect(),
             None => Vec::new(),
         }
     }
@@ -475,11 +475,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let list = self.list(id)?;
         let port = self.core.scroll_port(id)?;
         let index = list.index.borrow();
+        // Android has no separate measurement callback for a changed row.
+        let remeasure = cfg!(exact_android_canvas) && crate::PLACES && list.remeasure;
         let height = f64::from(port.height);
         if list.len() == 0
             || port.width <= 0.
             || height <= 0.
-            || (list.port == Some((height, row_width(&port), self.core.body_font()))
+            || (!remeasure
+                && list.port == Some((height, row_width(&port), self.core.body_font()))
                 && index.leading() == f64::from(port.padding[0])
                 && index.trailing() == f64::from(port.padding[2]))
         {

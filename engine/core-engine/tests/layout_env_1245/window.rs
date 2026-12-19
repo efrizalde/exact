@@ -985,23 +985,33 @@ fn native_chain_document_precedes_open_and_yields_to_the_mounted_owner() {
 }
 
 #[test]
-fn vertical_bar_edge_uses_the_nearest_mounted_trait_even_at_fixed_insets() {
+fn chrome_uses_the_nearest_mounted_controller_even_at_fixed_insets() {
     use exact_core_plan::NativeBand;
     let plan = compile(
         r#"
 type Chrome = { verticalBarEdge: string?, sidebarAvailable: bool? }
 type Box = { chrome: Chrome? }
+type Edge = { verticalBarEdge: string? }
+type EdgeBox = { chrome: Edge? }
+type Sidebar = { sidebarAvailable: bool? }
+type SidebarBox = { chrome: Sidebar? }
 fn edge(b: Box) -> string = match b.chrome { case some(c) => match c.verticalBarEdge { case some(e) => e, case none => "unknown" }, case none => "absent" }
+fn sidebar(b: Box) -> string = match b.chrome { case some(c) => match c.sidebarAvailable { case some(v) => (v ? "yes" : "no"), case none => "unknown" }, case none => "absent" }
 routes nav
   home "/"
 component App
   resource box = exactGeometry("target") as shape Box
+  resource edgeOnly = exactGeometry("target") as shape EdgeBox
+  resource sidebarOnly = exactGeometry("target") as shape SidebarBox
   view
     main width="100%" height="100%"
       for page in stack(nav) key=page.id
         column position="absolute" inset=0 testId="owner" navigationKey=`${page.id}`
           column id="target" height=12 width=20
           text edge(box) testId="answer"
+          text sidebar(box) testId="sidebar"
+          text (match edgeOnly.chrome { case some(_) => "yes", case none => "no" }) testId="edgeOnly"
+          text (match sidebarOnly.chrome { case some(_) => "yes", case none => "no" }) testId="sidebarOnly"
 "#,
     );
     let sample = sample_at(402., 874.);
@@ -1026,11 +1036,17 @@ component App
         cover: 1,
         safe_area: insets(27.),
     };
-    for (edge, expected) in [
-        (0, "absent"),
-        (1, "unspecified"),
-        (3, "trailing"),
-        (2, "leading"),
+    let chrome = |edge, sidebar_available| NativeBand {
+        sidebar_available,
+        ..band(edge)
+    };
+    for (edge, sidebar, expected, availability) in [
+        (0, 0, "absent", "absent"),
+        (0, 1, "unknown", "no"),
+        (0, 2, "unknown", "yes"),
+        (1, 0, "unspecified", "unknown"),
+        (3, 2, "trailing", "yes"),
+        (2, 0, "leading", "unknown"),
     ] {
         let pass = engine.viewport_layout_pass();
         assert_eq!(
@@ -1040,15 +1056,22 @@ component App
                 None,
                 [0.; 2],
                 Default::default(),
-                &[band(edge)]
+                &[chrome(edge, sidebar)]
             ),
             Verdict::Accepted
         );
-        if edge != 0 {
+        if edge != 0 || sidebar != 0 {
             assert_eq!(engine.viewport_layout_pass(), pass);
         }
         sync_snapshot(&mut engine, &mut scene);
         assert_eq!(node_text(&mut engine, &scene, "answer"), expected);
+        assert_eq!(node_text(&mut engine, &scene, "sidebar"), availability);
+        for (id, code) in [("edgeOnly", edge), ("sidebarOnly", sidebar)] {
+            assert_eq!(
+                node_text(&mut engine, &scene, id),
+                if code == 0 { "no" } else { "yes" }
+            );
+        }
         assert_eq!(
             engine.update_controller_chain(
                 owner,
@@ -1056,13 +1079,19 @@ component App
                 None,
                 [0.; 2],
                 Default::default(),
-                &[band(edge)]
+                &[chrome(edge, sidebar)]
             ),
             Verdict::Idle
         );
     }
     for invalid in [
         vec![band(4)],
+        vec![chrome(0, 3)],
+        vec![band(0), chrome(0, 1)],
+        vec![NativeBand {
+            available: 0,
+            ..chrome(0, 2)
+        }],
         vec![band(0), band(1)],
         vec![NativeBand {
             available: 0,

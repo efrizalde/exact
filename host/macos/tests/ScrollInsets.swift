@@ -113,8 +113,8 @@ final class SessionView {
   var session: UnsafeMutableRawPointer? { Unmanaged.passUnretained(self).toOpaque() }
   var views: [UInt32: NSView] = [:]
   var shadows: [UInt32: [NSView]] = [:]
-  func placement(_ id: UInt32, in snapshot: Snapshot) -> (NSView, CGRect, CGPoint) {
-    (views[id]!, snapshot.frames[id] ?? .zero, .zero)
+  func placement(_ id: UInt32, in snapshot: Snapshot) -> (NSView, CGRect, CGPoint, PixelGrid) {
+    (views[id]!, snapshot.frames[id] ?? .zero, .zero, PixelGrid())
   }
   var ends: [Double] = []
   var changes: [Double] = []
@@ -202,13 +202,13 @@ func snapMacScrollTarget(_ host: SessionView, _ id: UInt32, _ view: NSView, _ po
   scene.frames = [22: section.frame, 23: heading.frame]
   scene.childIds = [20: [22], 22: [23]]
   scene.parents = [22: 20, 23: 22]
-  applyMacSectionHeaders(host, scene, [20, 22, 23], PixelGrid(), changed: nil)
+  applyMacSectionHeaders(host, scene, [20, 22, 23], changed: nil)
   a.contentView.scrollToPosition(CGPoint(x: 0, y: 110))
   precondition(heading.frame.minY == 60 && shadow.frame.minY == 56)
   scene.childIds = [21: [22], 22: [23]]
   scene.parents[22] = 21
   b.flippedDoc.addSubview(section)
-  applyMacSectionHeaders(host, scene, [20, 21, 22], PixelGrid(), changed: [20, 21])
+  applyMacSectionHeaders(host, scene, [20, 21, 22], changed: [20, 21])
   b.contentView.scrollToPosition(CGPoint(x: 0, y: 160))
   a.contentView.scrollToPosition(CGPoint(x: 0, y: 210))
   precondition(
@@ -1042,7 +1042,7 @@ MainActor.assumeIsolated {
   snapshot.childIds = [3: [22], 22: [23]]
   snapshot.parents = [22: 3, 23: 22]
   host.views[23] = heading
-  applyMacSectionHeaders(host, snapshot, [3, 22, 23], PixelGrid(), changed: nil)
+  applyMacSectionHeaders(host, snapshot, [3, 22, 23], changed: nil)
   precondition(heading.frame.minY == 20)
   snapshot.parents[11] = 3
   var reveal = MacReveal()

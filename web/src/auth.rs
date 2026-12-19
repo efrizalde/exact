@@ -77,15 +77,16 @@ fn intern(plan: &mut exact_plan::Plan, text: &str) -> StrId {
 }
 
 /// Whether `plan` answers account sources as `lower` writes them: a page with web sign-in.
+/// Such a page keeps no visit values on browser entries: a draft can contain an account
+/// answer, and an entry has no login generation to check it against on a later traversal
+/// (LLP 1172.007.000 I24).
 pub(crate) fn declared(plan: &Plan) -> bool {
     SOURCES
         .iter()
         .any(|(name, _)| plan.fetch_named(name).is_some())
 }
 
-/// Why `plan`'s page cannot carry web sign-in in this slice, if it cannot: only a page with
-/// one live turn runtime does (no routes, split regions or kept answers, and never one
-/// settled at build). `live` is whether the page is projected with its turn runtime.
+/// All visits share the live document's account and request book.
 pub(crate) fn refusal(
     plan: &Plan,
     census: &crate::census::Census,
@@ -94,42 +95,38 @@ pub(crate) fn refusal(
     if !declared(plan) {
         return None;
     }
-    if plan.router.is_some() {
-        return Some("account sign-in on the web is published for a page without routes; remove `routes` or build for a native host");
+    if census.split_regions || census.tx_split {
+        return Some("account sign-in requires a whole document. Publish without split regions");
     }
-    if census.split_regions || census.fragment.is_some() || census.embed.is_some() {
-        return Some("account sign-in on the web is published as a whole document; build without a fragment, embedding or split regions");
+    if census.fragment.is_some() || census.embed.is_some() {
+        return Some(
+            "account sign-in requires a whole document. Build without a fragment or embedding",
+        );
     }
     if plan.resources.iter().any(|r| r.keep) {
-        return Some("a page with account sign-in keeps no answer across launches; remove `keep`");
+        return Some("account sign-in cannot keep answers across launches. Remove `keep`");
+    }
+    if plan.router.is_some() && crate::web_persist::has_persisted_slots(plan) {
+        return Some("routed account sign-in cannot share state between logins. Remove `persist`");
     }
     if !live {
-        return Some("account sign-in on the web is published only with its live account runtime; build for a native host");
+        return Some(
+            "account sign-in on the web requires a live document. Publish without snapshots",
+        );
     }
     None
 }
 
-/// The request factory of fetch row `f`, `request` being what the page would send for it:
-/// the session is read past every cache, a sign-out fences the login before it leaves, and
-/// every other request of a page with web sign-in is account-scoped, refused while the login
-/// is fenced.
+/// The session GET establishes the login. Every other request uses it.
 pub(crate) fn factory(plan: &Plan, f: &FetchesRow, request: String) -> String {
-    match plan.str(plan.sources[f.source.0 as usize].name) {
-        "exactAccount" => format!("args=>Object.assign(({request})(args),{{cache:'no-store'}})"),
-        "exactSignOut" => format!("args=>(accountLeave(),({request})(args))"),
-        "exactSignIn" => request,
-        _ if declared(plan) => format!("args=>(accountSend(),({request})(args))"),
-        _ => request,
+    if !declared(plan) {
+        return request;
     }
-}
-
-/// The decoder of resource `row`, `decode` being the shape's: an account answer must be the
-/// public account record before the shape reads it, and before any login changes.
-pub(crate) fn seen(plan: &Plan, row: &exact_plan::ResourcesRow, decode: String) -> String {
-    if declared(plan) && plan.str(row.source) == "exactAccount" {
-        format!("(accountValid(v),{decode})")
-    } else {
-        decode
+    let make = format!("({request})(args)");
+    match plan.str(plan.sources[f.source.0 as usize].name) {
+        "exactAccount" => format!("args=>({{...{make},check:true}})"),
+        "exactSignIn" | "exactSignOut" => format!("args=>accountSend({make},true)"),
+        _ => format!("args=>accountSend({make})"),
     }
 }
 
@@ -155,15 +152,13 @@ fn account_script(paginated: bool) -> Result<String, String> {
     )?;
     crate::active::events::replace_once(
         &script,
-        "for(const i of accountScoped)Object.assign(",
-        "for(const i of accountScoped)if(resources[i].pageLimit)pageGate(resources[i],i,false);else Object.assign(",
+        "    Object.assign(row,blank);",
+        "    if(row.pageLimit){pageGate(row,i,false);continue;}Object.assign(row,blank);",
     )
 }
 
-/// The account runtime for `plan`'s page, and the edits of the request runtime it needs:
-/// credentials sent to the page's own origin, a GET's cache chosen by its request, and each
-/// accepted delivery handed to the account runtime with the answer it decoded. Every edit
-/// must find its text exactly once.
+/// Attach the account runtime to the document's request and delivery paths.
+/// Each edit must find exactly one hook in the selected runtime.
 pub(crate) fn runtime(
     plan: &Plan,
     web: Option<&contract::WebAuth>,
@@ -189,21 +184,8 @@ pub(crate) fn runtime(
         found.map_or("-1".into(), |i| i.to_string())
     };
     let rows = indices("exactAccount");
-    let mut script = account_script(!plan.resource_pages.is_empty())?;
-    if plan.resources.iter().any(|r| r.gate.len > 1) {
-        for (from, to) in [
-            (
-                "row.gate=()=>!accountHold&&gate();",
-                "row.gate=p0=>gate.call(row,p0)&&!accountHold;",
-            ),
-            (
-                "row.gate=()=>!accountLeaving()&&gate();",
-                "row.gate=p0=>gate.call(row,p0)&&!accountLeaving();",
-            ),
-        ] {
-            script = crate::active::events::replace_once(&script, from, to)?;
-        }
-    }
+    let template = account_script(!plan.resource_pages.is_empty())?;
+    let mut script = crate::routes::select_template(&template, "routed", plan.router.is_some());
     for (from, to) in [
         ("/*account.app*/''", crate::resource::quote(&plan.app_id)),
         ("/*account.issuer*/''", crate::resource::quote(&web.issuer)),
@@ -221,43 +203,42 @@ pub(crate) fn runtime(
     ] {
         script = script.replacen(from, &to, 1);
     }
-    for (from, to) in [
-        ("credentials:'omit'", "credentials:'same-origin'"),
-        ("const session=crypto.randomUUID()", "const session=accountId()"),
-        (
-            "options.cache=forced?'reload':'default';",
-            "options.cache=request.cache||(forced?'reload':'default');",
-        ),
-        (
-            "if(success)row.value=answer.value;",
-            "if(success){row.value=answer.value;if(accountRows.includes(entry.resource))accountSeen(answer.raw);}",
-        ),
-        (
-            "const result=turn(apply(decodeReply(entry,reply)));",
-            "const result=accountAfter(entry,turn(apply(accountAnswer=decodeReply(entry,reply))));",
-        ),
-    ] {
+    let mut edit = |from: &str, to: &str| -> Result<(), String> {
         if activation.matches(from).count() != 1 {
             return Err(format!(
                 "Restore the request runtime the account runtime edits: {from}"
             ));
         }
         *activation = activation.replacen(from, to, 1);
+        Ok(())
+    };
+    // The action can copy a private reply before it asks to change the login.
+    // Discard that turn's buffered writes while keeping later navigation live.
+    if plan.fetch_named("exactSignIn").is_some() || plan.fetch_named("exactSignOut").is_some() {
+        edit(
+            "for(const [i,v]of edits)applyWrite(i,v);",
+            "if(!accountLeaving(true))for(const [i,v]of edits)applyWrite(i,v);",
+        )?;
     }
-    // Each hook the page's rows carry, so a runtime shape that skips one is refused.
-    for (hooked, hook) in [
-        (!rows.is_empty(), "(accountValid(v),"),
-        (
-            plan.fetch_named("exactSignOut").is_some(),
-            "(accountLeave(),",
-        ),
-    ] {
-        if hooked && !activation.contains(hook) {
-            return Err(format!(
-                "account sign-in on the web needs the page's own request rows; this page has none for {hook}"
-            ));
-        }
+    edit("credentials:'omit'", "credentials:'same-origin'")?;
+    edit(
+        "const session=crypto.randomUUID()",
+        "const session=accountId()",
+    )?;
+    if !plan.resources.is_empty() {
+        edit(
+            "options.cache=forced?'reload':'default';",
+            "options.cache='no-store';",
+        )?;
     }
+    edit(
+        "fetch(request.url,options)",
+        "accountFetch(request,options)",
+    )?;
+    edit(
+        "const result=turn(apply(decodeReply(entry,reply)));",
+        "const result=accountReceive(entry,reply,apply);",
+    )?;
     let anchor = "function turn(";
     if activation.matches(anchor).count() != 1 {
         return Err(format!(

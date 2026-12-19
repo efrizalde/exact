@@ -868,7 +868,7 @@ fn p2_auth_js_expires_stale_leave_fence_and_caps_commit_refused_retries() {
 import { readFileSync } from "node:fs";
 
 const authJs = readFileSync("./web/src/auth.js", "utf8");
-function makeAuth({ turnResult = "Accepted" } = {}) {
+function makeAuth({ turnResult = "Accepted", seed = [] } = {}) {
   const timers = [];
   let nextTimer = 1;
   const setTimer = (fn, ms) => {
@@ -892,15 +892,22 @@ function makeAuth({ turnResult = "Accepted" } = {}) {
     .replace("/*account.rows*/[]", "[0]")
     .replace("/*account.scoped*/[]", "[]")
     .replace("/*account.sign-in*/-1", "0")
-    .replace("/*account.sign-out*/-1", "1");
+    .replace("/*account.sign-out*/-1", "1")
+    .replace(seed[0] ?? "/*no seed*/", seed[1]);
+  if (seed.length && authJs.split(seed[0]).length !== 2) throw new Error("the seed's anchor");
   let curResult = turnResult;
   let turnCalls = 0;
   const env = new Function(
     "r", "resources", "mutations", "forced", "turn", "land", "fetch",
     "BroadcastChannel", "addEventListener", "crypto", "setTimeout", "clearTimeout",
-    `${src}
+    `let held=0,retired=0;
+     const read=()=>[],restore=()=>{},release=()=>{retired++;};
+     const navigator={locks:{request:async(name,options,run)=>{held++;await run();held--;}}};
+     ${src}
      return {
        getHold: () => accountHold,
+       getHeld: () => held,
+       getRetired: () => retired,
        getPendingLeaves: () => accountPendingLeaves,
        accountHeard,
        accountSeen,
@@ -918,7 +925,7 @@ function makeAuth({ turnResult = "Accepted" } = {}) {
     clearTimer,
   );
   return {
-    env, timers, forced,
+    env, timers, forced, resources,
     getTurnCalls: () => turnCalls,
     setTurnResult: (r) => { curResult = r; },
     getFetchCount: () => fetchCount,
@@ -973,6 +980,25 @@ const beforeResetRetry = b.timers.length;
 b.env.accountCommit("CommitRefused");
 if (b.timers.length !== beforeResetRetry + 1) {
   throw new Error("refusal counter did not reset after Accepted commit");
+}
+
+// 3. A peer's account POST fences this tab even when the fence turn cannot commit: the tab
+// yields its lock so the POST can leave, retires its requests and reports an error. Each
+// seed restores a fence that needs its turn to commit.
+const yielded = async (seed) => {
+  const c = makeAuth({ turnResult: "CommitRefused", seed });
+  const lock = c.env.getHeld(), before = c.env.getRetired();
+  c.env.accountHeard({ tab: "peer", subject: "", sure: false });
+  await null;
+  await null;
+  return [lock, c.env.getHeld(), c.env.getRetired() > before, c.resources[0].value.state].join();
+};
+if (await yielded([]) !== "1,0,true,error") throw new Error("a refused fence kept its lock or its requests: " + await yielded([]));
+for (const seed of [
+  ["if(result!=='CommitRefused')return result;", "return result;"],
+  ["    accountFenceTurn();\n    accountRelease();", "    if(accountFenceTurn()==='Accepted')accountRelease();"],
+]) {
+  if (await yielded(seed) === "1,0,true,error") throw new Error("seed not refused: " + seed[0]);
 }
 "#;
     run_bun(script);

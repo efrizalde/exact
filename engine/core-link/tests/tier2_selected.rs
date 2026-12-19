@@ -5,7 +5,8 @@ fn rotation_keeps_its_presenter_across_tiers_and_development_builds() {
     use exact_core_link as link;
     use exact_core_plan::AdmissionHost;
 
-    let canvas = cfg!(exact_native) && AdmissionHost::CURRENT == AdmissionHost::AndroidCanvas;
+    let canvas =
+        cfg!(exact_native) && AdmissionHost::CURRENT.presenter() == AdmissionHost::AndroidCanvas;
     for (angle, planar) in [("45deg", true), ("x 45deg", false)] {
         let plan = contract::compile(&format!(
             "component App:\n  view:\n    text \"Arrow\" rotate=\"{angle}\"\n"
@@ -45,13 +46,30 @@ fn emit_tier2_selects_per_plan_solver_driver_and_shared_predicate_matches() {
     let path = dir.join("app.plan");
     std::fs::write(&path, block_tier2.encode()).unwrap();
     let result = std::process::Command::new(env!("CARGO_BIN_EXE_exact-core-link"))
-        .args(["--has-images", "--tier2-text", "--has-video"])
+        .args([
+            "--has-images",
+            "--tier2-text",
+            "--has-video",
+            "--has-list-placement",
+        ])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let chat = contract::compile(include_str!(
+        "../../../android/hybrid/tests/fixtures/list-placement/app.contract"
+    ))
+    .unwrap();
+    std::fs::write(&path, chat.encode()).unwrap();
+    let placement = std::process::Command::new(env!("CARGO_BIN_EXE_exact-core-link"))
+        .arg("--has-list-placement")
         .arg(&path)
         .output()
         .unwrap();
     std::fs::remove_dir_all(dir).unwrap();
+    assert!(placement.status.success(), "{placement:?}");
+    assert_eq!(placement.stdout, b"1\n");
     assert!(result.status.success(), "{result:?}");
-    assert_eq!(result.stdout, b"0 1 0\n");
+    assert_eq!(result.stdout, b"0 1 0 0\n");
     assert!(String::from_utf8(result.stderr)
         .unwrap()
         .contains("balance"));

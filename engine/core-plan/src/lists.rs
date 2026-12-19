@@ -82,7 +82,12 @@ fn option(b: &BindingsRow, id: PropId) -> bool {
 /// Whether `host` applies a list's placement requests, and so opens a list at its end
 /// (LLP 1172.002.001). Admission follows the consumer: other hosts refuse `scroll-start="end"`.
 pub(crate) fn places_end(host: AdmissionHost) -> bool {
-    host == AdmissionHost::UIKit
+    match host {
+        AdmissionHost::UIKit => true,
+        #[cfg(any(not(exact_core_product), exact_android_placement))]
+        AdmissionHost::AndroidHybrid => true,
+        _ => false,
+    }
 }
 
 #[inline(always)]
@@ -1220,7 +1225,7 @@ fn repairs() -> impl Iterator<Item = (&'static str, &'static str)> {
         ),
         (
             "list.window-policy",
-            "Use `scroll-start=\"start\"`, or `\"end\"` on iOS, and omit `scroll-restoration`, `keep-mounted` and `estimated-item-width`. `scrollFollowEnd` controls later updates separately.",
+            "Use `scroll-start=\"start\"`, or `\"end\"` on iOS or standalone Android, and omit `scroll-restoration`, `keep-mounted` and `estimated-item-width`. `scrollFollowEnd` controls later updates separately.",
         ),
         (
             "list.edge-without-window",

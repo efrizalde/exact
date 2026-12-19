@@ -37,9 +37,11 @@ fn authored_scroll_positions_select_the_writer_on_both_owners() {
 fn vector_sources() -> String {
     let borders = include_str!("../swift/Borders.swift");
     let text = include_str!("../swift/Text.swift");
+    let zoom = include_str!("../swift/PageZoom.swift");
     [
         &borders[..borders.find("func macPaintMatches").unwrap()],
         &text[text.find("func macViewAppearance").unwrap()..],
+        &zoom[zoom.find("@MainActor func macRasterScale(").unwrap()..],
         include_str!("../swift/IdentifiedView.swift"),
         include_str!("../../../apple/vectors/swift/VectorRecord.swift"),
         include_str!("../swift/Vectors.swift"),
@@ -86,6 +88,7 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
         ..links.find("struct ScrollPositionWrites").unwrap()];
     run_appkit(&[
         &format!("enum Plain {{\n{stub}\n}}"),
+        include_str!("../swift/ActualSize.swift"),
         include_str!("../swift/MacDeferredWrites.swift"),
         &scroll,
         include_str!("../swift/StripReader.swift"),
@@ -147,9 +150,8 @@ fn navigation_scroll_insets_link_only_for_native_viewport_sessions() {
     assert!(swift.contains("exact_session_navigation_clearance("));
     assert!(swift.contains("row.scroll != 0"));
     assert!(selected.scroll_indicators);
-    assert!(
-        swift.contains("(hit?.enclosingScrollView as? SceneScrollView)?.isLiveScrolling == true")
-    );
+    assert!(swift.contains("macScrollPath(hit).contains(where: macScrollIsLive)"));
+    assert!(swift.contains("guard !path.contains(where: macScrollIsLive)"));
     let label = contract::compile("component App\n  view\n    text \"Plain\"\n").unwrap();
     let no_scroll = select_for_plan(&label, &cfg, true);
     assert!(!no_scroll.scroll);
@@ -232,6 +234,7 @@ fn image_extension_follows_the_local_title_bar_with_one_bitmap() {
     run_swift(
         concat!(
             include_str!("../../../apple/image-pipeline/ImagePixels.swift"),
+            include_str!("../swift/ActualSize.swift"),
             include_str!("../swift/IdentifiedView.swift"),
             include_str!("../swift/Borders.swift"),
             include_str!("../swift/Images.swift"),

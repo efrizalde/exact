@@ -643,6 +643,16 @@ struct PullToRefreshProbe {
     check(control.allTargets.isEmpty, "row removal must remove .valueChanged target")
     check(!scroll.alwaysBounceVertical, "row removal must restore alwaysBounceVertical")
 
+    // Dismissal can change in either direction while refresh owns the drag.
+    for mode: UIScrollView.KeyboardDismissMode in [.onDrag, .none] {
+      snap.refreshes[1] = ExactSceneRefresh(node: 1, flags: 0b10)
+      session.simulateApply([1])
+      scroll.keyboardDismissMode = mode
+      snap.refreshes.removeValue(forKey: 1)
+      session.simulateApply([1])
+      check(scroll.alwaysBounceVertical == (mode != .none), "stale bounce after refresh removal")
+    }
+
     // 8. Handler-less refreshing=true -> false attaches while busy and detaches when idle.
     snap.refreshes[1] = ExactSceneRefresh(node: 1, flags: 0b01)
     session.simulateApply([1])

@@ -169,6 +169,7 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
     fs::write(
         &source,
         [
+            include_str!("../swift/ActualSize.swift"),
             include_str!("../swift/IdentifiedView.swift"),
             include_str!("../swift/Borders.swift"),
             include_str!("../swift/Controls.swift"),

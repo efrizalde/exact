@@ -6,13 +6,14 @@ mod resources;
 pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     p: &Plan,
     lookup: impl Fn(&str) -> Option<Lower>,
-    host: AdmissionHost,
+    target: AdmissionHost,
     scan: &mut code::Scan,
     links: Links,
     mut site: impl FnMut(AdmissionSite, &str),
 ) -> Result<Admission, String> {
     #[cfg(exact_native)]
     let native_tables = links.native.map_or(0, |unit| unit.mask());
+    let host = target.presenter();
     let controls = || SELECT & links.property_mask & CONTROLS != 0;
     let (styles, clips) = (links.styles, links.clips);
     let uikit = native_tables::uikit_scene(host, links.style_column);
@@ -820,16 +821,16 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let (mut arm_nodes, mut surface_nodes) = (0usize, 0usize);
     for (i, n) in p.nodes.iter().enumerate() {
         let node_id = exact_plan::NodesId(i as u32);
-        if SELECT & LISTS != 0
-            && links.property_mask & LISTS != 0
+        if SELECT & links.property_mask & LISTS != 0
             && (n.node_type == vocab::NodeType::List as u8
                 || !n.handlers.is_empty()
                 || has_list_props)
         {
-            lists::inspect::<SELECT>(p, node_id, links, host, &fixed_children, &mut |key, row| {
+            let mut record = |key: String, row| {
                 site(row, &key);
                 a.count_str(&key, 1, true);
-            });
+            };
+            lists::inspect::<SELECT>(p, node_id, links, target, &fixed_children, &mut record);
         }
         let opt_out = opt_outs.for_node(n);
         if filters {

@@ -164,6 +164,7 @@ pub(super) const REFRESH_HOOKS: &str = "\
 @MainActor @inline(__always) func resetRecycledRefreshHook(_ view: SessionView, _ id: UInt32, _ child: UIView) { view.resetRecycledRefresh(id, child) }
 @MainActor @inline(__always) func closeRefreshHost(_ view: SessionView) { view.detachRefreshHost() }
 @MainActor @inline(__always) func isRefreshControlHook(_: SessionView, _ view: UIView) -> Bool { view is UIRefreshControl }
+@MainActor @inline(__always) func hasRefreshControl(_: SessionView, _ scroll: UIScrollView) -> Bool { scroll.refreshControl != nil }
 ";
 
 /// `Switch.swift`'s hooks. The nearest authored `accent-color` tints the on track, and
