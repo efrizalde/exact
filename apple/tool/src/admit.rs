@@ -3,9 +3,11 @@
 use exact_apple_stamp::classify::{touch_action_refusal, TOUCH_ACTION_HINT};
 pub use exact_apple_stamp::popovers::last_prop;
 use exact_apple_stamp::popovers::{self, all_closed_words, node_scope, single_constant_word};
+use exact_diag::Range;
 use exact_plan::{NodesId, NodesRow, Plan};
+use exact_scene::{Host, Role};
 use exact_schema::{ControlKind, NodeType, PropId};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// One structured iOS target admission refusal with actionable guidance.
@@ -134,11 +136,8 @@ pub(crate) fn product_menus(plan: &Plan) -> crate::Result<bool> {
     Ok(!admission.menus.is_empty())
 }
 
-pub(crate) fn product_refusals(plan: &Plan, has_canvas: bool, has_world: bool) -> Vec<String> {
-    let mut refusals: Vec<_> = crate::selection::kind_refusals(plan, has_canvas || has_world)
-        .into_iter()
-        .map(|r| format!("{}. {}", r.description, r.guidance.trim_end_matches('.')))
-        .collect();
+pub(crate) fn canvas_refusals(plan: &Plan, has_canvas: bool) -> Vec<String> {
+    let mut refusals = Vec::new();
     if has_canvas && exact_apple_stamp::vectors::needed(plan) {
         refusals.push(
             "this Canvas 2D catalogue has no Svg companion; separate those compositions".into(),
@@ -149,24 +148,6 @@ pub(crate) fn product_refusals(plan: &Plan, has_canvas: bool, has_world: bool) -
             "plans combining Canvas and native glass/materials are not yet supported on Apple"
                 .into(),
         );
-    }
-    if has_canvas && exact_core_link::plan_uses_select(plan) {
-        refusals.push("a select control alongside a Canvas 2D drawer".into());
-    }
-    if has_canvas && crate::selection::native(plan, "Range") {
-        refusals.push("a range control alongside a Canvas 2D drawer".into());
-    }
-    if has_canvas && crate::selection::native(plan, "Switch") {
-        refusals.push("a switch control alongside a Canvas 2D drawer".into());
-    }
-    if has_canvas && crate::selection::native(plan, "Time") {
-        refusals.push("a time input alongside a Canvas 2D drawer".into());
-    }
-    if has_canvas && crate::selection::native(plan, "File") {
-        refusals.push("a file input alongside a Canvas 2D drawer".into());
-    }
-    if has_canvas && crate::selection::native(plan, "Date") {
-        refusals.push("a date input alongside a Canvas 2D drawer".into());
     }
     if has_canvas && exact_core_link::plan_uses_video(plan) {
         refusals.push("plans combining Canvas and <video> are not yet supported on Apple".into());
@@ -325,15 +306,8 @@ pub fn check_ios_plan(
             Some("omit -exact-control-size or use a standalone UIKit product".into()),
         ));
     }
-    for r in crate::selection::kind_refusals(plan, canvas || has_world) {
-        refusals.push(IosAdmissionRefusal {
-            message: r.message(),
-            key: Some(r.key),
-            guidance: Some(r.guidance),
-            nodes: r.nodes,
-            binding: None,
-        });
-    }
+    let scene = inspect_scene(plan, canvas, has_world);
+    refusals.extend(scene.refusals);
     if plan
         .nodes
         .iter()
@@ -382,7 +356,6 @@ pub fn check_ios_plan(
         });
     }
     if is_origin {
-        check_popovers(plan, &mut refusals);
         return refusals.is_empty().then_some(()).ok_or(refusals);
     }
     if exact_core_link::plan_uses_native_views(plan)
@@ -406,20 +379,6 @@ pub fn check_ios_plan(
         }
     }
 
-    let select_control = crate::selection::select_control(plan, canvas, false);
-    let slider = crate::selection::slider(plan, canvas, false);
-    let switch_control = crate::selection::switch_control(plan, canvas, false);
-    let file_picker = crate::selection::file_picker(plan, canvas, false);
-    let date_picker = crate::selection::date_picker(plan, canvas, false);
-    check_uikit_nodes(
-        plan,
-        select_control,
-        slider,
-        switch_control,
-        file_picker,
-        date_picker,
-        &mut refusals,
-    );
     if !check_links {
         return refusals.is_empty().then_some(()).ok_or(refusals);
     }
@@ -430,11 +389,7 @@ pub fn check_ios_plan(
         || crate::selection::colour_scopes(plan)
         || exact_core_link::plan_uses_set_scheme(plan);
     let native_hints = crate::selection::native_hints(plan)
-        || select_control
-        || slider
-        || switch_control
-        || file_picker
-        || date_picker
+        || scene.native_controls
         || plan
             .bindings
             .iter()
@@ -492,7 +447,31 @@ pub fn check_ios_plan(
     refusals.is_empty().then_some(()).ok_or(refusals)
 }
 
-fn check_popovers(plan: &Plan, refusals: &mut Vec<IosAdmissionRefusal>) -> BTreeSet<NodesId> {
+struct SceneAdmission {
+    refusals: Vec<IosAdmissionRefusal>,
+    native_controls: bool,
+    bar_menus: bool,
+}
+
+fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
+    let mut refusals = Vec::new();
+    // Keep the more specific guidance for controls refused by the scene catalogue.
+    let mut catalogued = BTreeSet::new();
+    for r in crate::selection::kind_refusals(plan, canvas || has_world) {
+        catalogued.extend(r.nodes.iter().copied());
+        refusals.push(IosAdmissionRefusal {
+            message: r.message(),
+            key: Some(r.key),
+            guidance: Some(r.guidance),
+            nodes: r.nodes,
+            binding: None,
+        });
+    }
+    let select_control = crate::selection::select_control(plan, canvas, false);
+    let slider = crate::selection::slider(plan, canvas, false);
+    let switch_control = crate::selection::switch_control(plan, canvas, false);
+    let file_picker = crate::selection::file_picker(plan, canvas, false);
+    let date_picker = crate::selection::date_picker(plan, canvas, false);
     let popovers = popovers::inspect(plan, inactive_site);
     if !popovers.refused.is_empty() {
         refusals.push(IosAdmissionRefusal {
@@ -503,25 +482,6 @@ fn check_popovers(plan: &Plan, refusals: &mut Vec<IosAdmissionRefusal>) -> BTree
             binding: None,
         });
     }
-    popovers.menus
-}
-
-fn check_uikit_nodes(
-    plan: &Plan,
-    select_control: bool,
-    slider: bool,
-    switch_control: bool,
-    file_picker: bool,
-    date_picker: bool,
-    refusals: &mut Vec<IosAdmissionRefusal>,
-) {
-    // A control already identified by the scene catalogue has more specific guidance.
-    let catalogued: BTreeSet<_> = refusals
-        .iter()
-        .filter(|r| r.binding.is_none())
-        .flat_map(|r| r.nodes.iter().copied())
-        .collect();
-    let menu_nodes = check_popovers(plan, refusals);
     for (idx, node) in plan.nodes.iter().enumerate() {
         let node_id = NodesId(idx as u32);
         let role_binding = last_prop(plan, &node, PropId::AccessibilityRole);
@@ -529,7 +489,10 @@ fn check_uikit_nodes(
             if inactive_site(plan, node_id) {
                 return;
             }
-            if let Some(r) = refusals.iter_mut().find(|r| r.key.as_ref() == Some(&key)) {
+            if let Some(r) = refusals
+                .iter_mut()
+                .find(|r| r.key.as_ref() == Some(&key) && r.guidance.as_deref() == Some(guidance))
+            {
                 if r.nodes.last() != Some(&node_id) {
                     r.nodes.push(node_id);
                 }
@@ -544,9 +507,11 @@ fn check_uikit_nodes(
             }
         };
         let control = node.node_type == NodeType::Control as u8;
-        let mut control_refused_here = control && catalogued.contains(&node_id);
         let mut native_role = None;
-        if control && !control_refused_here {
+        if control {
+            if catalogued.contains(&node_id) {
+                continue;
+            }
             let has_value_or_start = last_prop(plan, &node, PropId::Value).is_some()
                 || last_prop(plan, &node, PropId::Start).is_some();
             let is_switch = role_binding
@@ -574,92 +539,133 @@ fn check_uikit_nodes(
                             exact_scene::Kind::Switch => switch_control,
                             exact_scene::Kind::File => file_picker,
                             exact_scene::Kind::Date | exact_scene::Kind::Time => date_picker,
-                            _ => return k.presented(exact_scene::Host::Uikit),
+                            _ => return k.presented(Host::Uikit),
                         };
                         native_role = Some(k.role());
                         linked
                     });
-                    if presented {
-                        true
-                    } else {
-                        if bad_type.is_none() {
-                            bad_type = Some(ty.to_owned());
-                        }
-                        false
+                    if !presented {
+                        bad_type.get_or_insert_with(|| ty.to_owned());
                     }
+                    presented
                 }),
             };
             if type_ok && has_time && !minute_picker_supported(plan, &node) {
-                control_refused_here = true;
                 refuse(
                     "host.ios.time-precision".into(),
                     "UIKit time inputs use minute precision and same-day bounds".into(),
                     "use HH:mm, omit step, and specify constant min and max in chronological order",
                 );
+                continue;
             }
             if !type_ok {
-                control_refused_here = true;
-                let kind_name = if is_switch {
-                    "Switch".to_owned()
-                } else {
-                    bad_type.unwrap_or_else(|| "checkbox".to_owned())
-                };
+                let kind_name = is_switch
+                    .then_some("Switch")
+                    .or(bad_type.as_deref())
+                    .unwrap_or("checkbox");
+                let host = if canvas { "UIKit with Canvas" } else { "UIKit" };
                 refuse(
                     format!("host.ios.unpresented-control.{kind_name}"),
-                    format!("iOS (UIKit) does not yet present native `{kind_name}` form controls"),
+                    format!("{host} cannot present a native `{kind_name}` control."),
                     "use a styled pressable toggle/control or target `macos` / `web`",
+                );
+                continue;
+            }
+        }
+        if let Some(ref rb) = role_binding {
+            let presented = |role| match role {
+                Role::Combobox | Role::Slider => native_role == Some(role),
+                Role::Menu | Role::Menuitem | Role::Menuitemradio | Role::Menuitemcheckbox => {
+                    role.presented(Host::Uikit) && popovers.menus.contains(&node_id)
+                }
+                _ => role.presented(Host::Uikit),
+            };
+            let closed =
+                exact_core_plan::closed_string_words(plan, rb, |raw| match Role::authored(raw) {
+                    Ok(Some(role)) if !presented(role) => {
+                        let name = role.name();
+                        let key = format!("host.ios.unpresented-role.{name}");
+                        if !rb.written && role == Role::Paragraph {
+                            refuse(
+                                key,
+                                "UIKit cannot present the `paragraph` role implied by `p`.".into(),
+                                "Replace `p` with `text` and keep its contents.",
+                            );
+                        } else {
+                            refuse(
+                                key,
+                                format!("UIKit cannot present `role=\"{name}\"`."),
+                                &format!(
+                                    "remove `role=\"{name}\"` or use a role supported by UIKit"
+                                ),
+                            );
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(err) => refuse(
+                        "host.ios.invalid-role".into(),
+                        format!("iOS (UIKit) refuses invalid `role=\"{raw}\"`: {err}"),
+                        "use a valid UIKit-presented role from `scene/tables/scene.json`",
+                    ),
+                });
+            if !closed {
+                refuse(
+                    "host.ios.unproven-role".into(),
+                    "UIKit needs to know every possible `role` value at build time.".into(),
+                    "use a literal or closed conditional of UIKit-presented roles from `scene/tables/scene.json`",
                 );
             }
         }
-        if !control_refused_here {
-            if let Some(ref rb) = role_binding {
-                let presented = |role: exact_scene::Role| {
-                    if matches!(
-                        role,
-                        exact_scene::Role::Combobox | exact_scene::Role::Slider
-                    ) {
-                        native_role == Some(role)
-                    } else {
-                        role.presented(exact_scene::Host::Uikit)
-                    }
-                };
-                let closed = exact_core_plan::closed_string_words(plan, rb, |raw| {
-                    match exact_scene::Role::authored(raw) {
-                        Ok(Some(role))
-                            if !presented(role)
-                                || (matches!(
-                                    role,
-                                    exact_scene::Role::Menu
-                                        | exact_scene::Role::Menuitem
-                                        | exact_scene::Role::Menuitemradio
-                                        | exact_scene::Role::Menuitemcheckbox
-                                ) && !menu_nodes.contains(&node_id)) =>
-                        {
-                            let name = role.name();
-                            refuse(
-                                format!("host.ios.unpresented-role.{name}"),
-                                format!("iOS (UIKit) does not present `role=\"{name}\"` (see `scene/tables/scene.json`)"),
-                                &format!("remove `role=\"{name}\"` or use a UIKit-presented role from `scene/tables/scene.json`"),
-                            );
-                        }
-                        Ok(_) => {}
-                        Err(err) => refuse(
-                            "host.ios.invalid-role".into(),
-                            format!("iOS (UIKit) refuses invalid `role=\"{raw}\"`: {err}"),
-                            "use a valid UIKit-presented role from `scene/tables/scene.json`",
-                        ),
-                    }
-                });
-                if !closed {
-                    refuse(
-                        "host.ios.unproven-role".into(),
-                        "iOS (UIKit) requires a closed set of known `role` values at admission".into(),
-                        "use a literal or closed conditional of UIKit-presented roles from `scene/tables/scene.json`",
-                    );
-                }
-            }
-        }
     }
+    SceneAdmission {
+        refusals,
+        native_controls: select_control || slider || switch_control || file_picker || date_picker,
+        bar_menus: !popovers.menus.is_empty(),
+    }
+}
+
+pub(crate) fn check_product(
+    (plan, map): &(Plan, contract::SourceMap),
+    canvas: bool,
+    has_world: bool,
+    other: Vec<String>,
+    fix: &[&str],
+) -> crate::Result<bool> {
+    let scene = inspect_scene(plan, canvas, has_world);
+    if scene.refusals.is_empty() && other.is_empty() {
+        return Ok(scene.bar_menus);
+    }
+    let sources: BTreeMap<_, _> = map.compiled_sources().collect();
+    let range = |(file, span): (&Path, _)| {
+        let text = sources.get(file)?;
+        let (start, end) = contract::edits::span_byte_range(text, span)?;
+        Some(Range::in_text(file.to_string_lossy(), text, start, end))
+    };
+    let failed = |message| crate::failure::check_failed(message, fix);
+    let mut findings = Vec::new();
+    for refusal in scene.refusals {
+        let mut finding = failed(refusal.message);
+        finding.actual = refusal.key;
+        finding.expected = refusal.guidance;
+        let sites: BTreeSet<_> = refusal
+            .nodes
+            .iter()
+            .filter_map(|node| map.node(node.0 as usize))
+            .map(|(file, (span, _))| (file, span))
+            .collect();
+        for range in sites.into_iter().filter_map(range) {
+            finding = if finding.range.is_none() {
+                finding.range(range)
+            } else {
+                finding.related(range, "Another use.")
+            };
+        }
+        findings.push(finding);
+    }
+    if !other.is_empty() {
+        findings.push(failed(format!("UIKit cannot present {}", other.join(". "))));
+    }
+    Err(crate::Failure::Admission(findings))
 }
 
 #[cfg(test)]

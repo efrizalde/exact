@@ -2,23 +2,28 @@
 use super::*;
 use gtk4::ffi::{self, GTK_ACCESSIBLE_STATE_BUSY, GTK_ACCESSIBLE_STATE_HIDDEN};
 
-pub(super) fn set_flags(w: &Widget, hidden: bool, busy: bool) {
-    let target = w.upcast_ref::<gtk4::Accessible>().as_ptr();
+pub(super) fn set_flags(w: &gtk4::Accessible, hidden: bool, busy: bool) {
     let mut keys = [GTK_ACCESSIBLE_STATE_HIDDEN, GTK_ACCESSIBLE_STATE_BUSY];
     let values = [hidden.to_value(), busy.to_value()];
     let flags = values.as_ptr().cast();
     // SAFETY: Value wraps GValue transparently. Both arrays live for this
     // synchronous call, with a matching boolean for each state in order.
-    unsafe { ffi::gtk_accessible_update_state_value(target, 2, keys.as_mut_ptr(), flags) }
+    unsafe { ffi::gtk_accessible_update_state_value(w.as_ptr(), 2, keys.as_mut_ptr(), flags) }
 }
 
-pub(super) fn set_name(w: &Widget, name: &str) {
-    let accessible = w.upcast_ref::<gtk4::Accessible>().as_ptr();
+pub(super) fn label_value(name: &str) -> glib::Value {
+    match name {
+        "" => glib::Value::from_static_str(glib::gstr!("")),
+        text => text.to_value(),
+    }
+}
+
+pub(super) fn set_name(w: &gtk4::Accessible, name: &str) {
     let mut label = ffi::GTK_ACCESSIBLE_PROPERTY_LABEL;
-    let value = name.to_value();
+    let value = label_value(name);
     // SAFETY: The widget, label key and its string GValue stay live for
     // this synchronous GTK call. A single property needs no vectors.
-    unsafe { ffi::gtk_accessible_update_property_value(accessible, 1, &mut label, value.as_ptr()) }
+    unsafe { ffi::gtk_accessible_update_property_value(w.as_ptr(), 1, &mut label, value.as_ptr()) }
 }
 
 // Clearing a selection releases PRIMARY on X11. A delayed loss of

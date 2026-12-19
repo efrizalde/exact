@@ -5,12 +5,11 @@ import QuartzCore
 /// Sibling layer-backed outer box-shadow carrier, unclipped by target masks (`LLP 1258.003` D2).
 @MainActor
 private final class MacOuterShadowView: NSView {
-  var shadowColor: CGColor?
-  var shadowOpacity: CGFloat = 0
-  var shadowOffset: CGSize = .zero
-  var shadowRadius: CGFloat = 0
-  var shadowRect: CGRect = .zero
-  var shadowCorner: CGFloat = 0
+  var spec:
+    (
+      color: CGColor, opacity: CGFloat, offset: CGSize, radius: CGFloat, rect: CGRect,
+      corner: CGFloat
+    )?
 
   override init(frame: NSRect) {
     super.init(frame: frame)
@@ -28,28 +27,26 @@ private final class MacOuterShadowView: NSView {
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
   override func draw(_ dirtyRect: NSRect) {
-    guard shadowOpacity > 0, let color = shadowColor,
-      let ctx = NSGraphicsContext.current?.cgContext,
-      shadowRect.width > 0, shadowRect.height > 0
+    guard let s = spec, s.opacity > 0, let ctx = NSGraphicsContext.current?.cgContext,
+      s.rect.width > 0, s.rect.height > 0
     else { return }
     ctx.saveGState()
-    let drawColor = color.copy(alpha: shadowOpacity) ?? color
+    let drawColor = s.color.copy(alpha: s.opacity) ?? s.color
     // Flipped AppKit contexts still use +Y upward for CGContext.setShadow.
     ctx.setShadow(
-      offset: CGSize(width: shadowOffset.width, height: -shadowOffset.height),
-      blur: shadowRadius * 2.0,
+      offset: CGSize(width: s.offset.width, height: -s.offset.height),
+      blur: s.radius * 2.0,
       color: drawColor)
     let path = CGPath(
-      roundedRect: shadowRect, cornerWidth: shadowCorner, cornerHeight: shadowCorner,
-      transform: nil)
-    // Clip outside the box so an opaque caster applies shadowOpacity once.
+      roundedRect: s.rect, cornerWidth: s.corner, cornerHeight: s.corner, transform: nil)
+    // Clip outside the box so an opaque caster applies opacity once.
     let outerClip = CGMutablePath()
     outerClip.addRect(bounds)
     outerClip.addPath(path)
     ctx.addPath(outerClip)
     ctx.clip(using: .evenOdd)
     ctx.addPath(path)
-    ctx.setFillColor(color)
+    ctx.setFillColor(s.color)
     ctx.fillPath()
     ctx.restoreGState()
   }
@@ -111,12 +108,11 @@ final class MacBoxShadowHost {
         carrier.frame = frame.insetBy(dx: -pad, dy: -pad)
         let shadowRect = CGRect(x: pad, y: pad, width: frame.width, height: frame.height)
           .insetBy(dx: -spread, dy: -spread)
-        (carrier.shadowColor, carrier.shadowOpacity) = shadowInk(
-          isDark ? spec.darkRgba : spec.lightRgba)
-        carrier.shadowOffset = offset
-        carrier.shadowRadius = blur * 0.5
-        carrier.shadowRect = shadowRect
-        carrier.shadowCorner = cornerRadius(paint, for: shadowRect.size, spread: spread)
+        let (color, opacity) = shadowInk(isDark ? spec.darkRgba : spec.lightRgba)
+        carrier.spec = (
+          color, opacity, offset, blur * 0.5, shadowRect,
+          cornerRadius(paint, for: shadowRect.size, spread: spread)
+        )
         carrier.layer?.zPosition = targetLayer.zPosition
         carrier.needsDisplay = true
         if carrier.superview !== parentView {

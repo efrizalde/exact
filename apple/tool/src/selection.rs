@@ -187,6 +187,7 @@ macro_rules! names {
 }
 apple_links!(names);
 
+pub mod appkit;
 mod canvas;
 #[cfg(test)]
 pub(crate) use canvas::canvas;
@@ -1037,6 +1038,14 @@ pub fn native_property(plan: &exact_plan::Plan, props: &[PropId]) -> bool {
         b.kind == exact_plan::BindingKind::Prop && props.iter().any(|&prop| b.id == prop as u16)
     })
 }
+
+pub fn route_sheets(plan: &exact_plan::Plan) -> bool {
+    use exact_plan::RoutePresentation::{ModalOnCompact, Sheet};
+    plan.routes
+        .iter()
+        .any(|r| matches!(r.presentation, Sheet | ModalOnCompact))
+}
+
 pub fn autofocus(plan: &exact_plan::Plan) -> bool {
     native_property(plan, &[PropId::Autofocus])
 }

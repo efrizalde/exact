@@ -405,7 +405,10 @@ impl Forest {
                 let v = scratch
                     .run(body, p, scope)
                     .map_err(|e| e.at(ReadSite::Binding(*bid)))?;
-                if budget.charge(v.text_len(), body).is_err() {
+                if budget
+                    .charge_pc(v.text_len(), body.last().map_or(0, |s| s.pc))
+                    .is_err()
+                {
                     return Ok(false);
                 }
                 out.push(exact_core_eval::one_nan(v));

@@ -3,11 +3,7 @@ use exact_plan::{BindingKind, NodesId, NodesRow, Plan};
 use exact_scene_images::{Host, Kind};
 use exact_schema::{ControlKind, NodeType, PropId};
 
-pub fn literal_string(plan: &Plan, expr: exact_plan::Code) -> Option<&str> {
-    use exact_plan::{Opcode, StrId};
-    let id = exact_core_plan::direct(&plan.read_code_at(expr).0, Opcode::Str)?;
-    Some(plan.str(StrId(id)))
-}
+pub use exact_core_plan::native_tables::literal_string;
 
 pub fn control_kind(plan: &Plan, n: &NodesRow) -> Option<ControlKind> {
     let (mut ty, mut role, mut has_val) = (None, None, false);

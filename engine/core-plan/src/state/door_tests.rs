@@ -637,3 +637,39 @@ component App:
     assert_eq!(s.slot(SlotsId(0)), Some(&Value::Number(1.)));
     assert_eq!(s.due(), None);
 }
+
+#[test]
+fn installing_the_first_ticket_and_sample_allocates_nothing() {
+    use exact_core_data::{Call, Question, Work, READS};
+    let plan = contract::compile(
+        "component App\n  resource a = read() as shape number\n  resource b = sample() as shape number\n  view\n    text a.toString()\n",
+    ).unwrap();
+    let mut book = READS(
+        &plan,
+        exact_core_eval::lower,
+        None,
+        vec![],
+        &[],
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let call = Question::Ask {
+        args: Default::default(),
+        work: Work::Call(Call {
+            forced: false,
+            target: "a".into(),
+            source: "read".into(),
+            args: Value::list(vec![]).to_bytes(),
+        }),
+    };
+    let questions = [(0, call), (1, Question::Sample(Value::Number(1.)))].into();
+    let prepared = exact_core::CoreSession::new(7)
+        .turn(|turn| book.prepare(&plan, turn, questions, None, &|_| None))
+        .unwrap();
+    let count = super::work_tests::allocations(|| book.install(prepared, 0.));
+    assert_eq!(book.take_calls().len(), 1);
+    assert!(book.is_current(1));
+    assert_eq!(count, 0);
+}

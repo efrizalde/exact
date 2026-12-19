@@ -122,6 +122,7 @@ struct ComponentCall<'a> {
     path: String,
     frame: super::ComponentFrame<'a>,
     link: ComponentLink<'a>,
+    can_split: bool,
 }
 
 struct ComponentLink<'a> {
@@ -262,7 +263,7 @@ pub trait Sole {
     /// that supplies a panel gate or a component scope.
     fn keeps(&self, plan: &Plan, region: u32, needs_parent: bool) -> bool;
     fn tracks_owned(&self) -> bool;
-    /// A window can keep the first style that reads cells separately from its children.
+    /// A window can check bindings that read cells in the row frame before rendering its children.
     fn row_style(&mut self, _region: u32) -> Option<&mut Option<RowStyle>> {
         None
     }
@@ -369,6 +370,14 @@ pub fn address(path: &str, key: &str) -> String {
     out
 }
 
+/// Frame address for a single ASCII tag followed by a decimal index (e.g. `u12` or `s0`).
+pub(super) fn address_tag(path: &str, tag: u8, id: u32) -> String {
+    let mut buf = [0u8; 21];
+    let at = decimal_digits(&mut buf, id as usize) - 1;
+    buf[at] = tag;
+    address(path, core::str::from_utf8(&buf[at..]).unwrap())
+}
+
 /// Enclosing identities in order. An identity may contain path delimiters.
 pub fn occurrences(mut address: &str) -> impl Iterator<Item = &str> {
     core::iter::from_fn(move || {
@@ -387,55 +396,43 @@ pub fn occurrences(mut address: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// `n` in decimal, appended to `out`.
-fn push_decimal(out: &mut String, mut n: usize) {
-    let mut digits = [b'0'; 20];
-    let mut at = digits.len();
+fn decimal_digits(buf: &mut [u8; 21], mut n: usize) -> usize {
+    let mut at = buf.len();
     loop {
         at -= 1;
-        digits[at] += (n % 10) as u8;
+        buf[at] = b'0' + (n % 10) as u8;
         n /= 10;
         if n == 0 {
-            break;
+            return at;
         }
     }
-    out.extend(digits[at..].iter().map(|&d| char::from(d)));
 }
 
-/// One direct binding of a window row, before theme resolution.
+/// `n` in decimal, appended to `out`.
+fn push_decimal(out: &mut String, n: usize) {
+    let mut buf = [0u8; 21];
+    let at = decimal_digits(&mut buf, n);
+    out.push_str(core::str::from_utf8(&buf[at..]).unwrap());
+}
+
+/// Reactive bindings and conditions of a window row, before theme resolution.
+#[derive(Default)]
 pub struct RowStyle {
-    body: u32,
-    value: Value,
+    pub(super) checks: Vec<(Rc<[Step]>, Value)>,
     pub reads: alloc::collections::BTreeSet<usize>,
 }
 
 impl RowStyle {
-    // Keep these reads separate until the rest of the row has run. A later
-    // field or branch can read the same cell independently.
-    fn capture(slot: &mut Option<Self>, scope: &mut dyn Scope, body: u32, value: &Value) {
-        let reads = scope.reads().unwrap();
-        if !reads.is_empty() {
-            *slot = Some(Self {
-                body,
-                value: value.clone(),
-                reads: core::mem::take(reads),
-            });
-        }
-    }
-
     /// A different branch may return the same value but read different cells.
     pub fn unchanged(
         &self,
-        forest: &Forest,
         p: &Plan,
         scope: &mut dyn Scope,
+        scratch: &mut exact_core_eval::Scratch,
         site: &SoleSite,
         item: &Value,
         index: usize,
     ) -> bool {
-        let Some(steps) = forest.bodies.borrow().steps(self.body).cloned() else {
-            return false;
-        };
         let Some(reads) = scope.reads() else {
             return false;
         };
@@ -445,11 +442,15 @@ impl RowStyle {
             track_owned: true,
             ..super::Item::row(scope, Some(site.region), item, index)
         };
-        let value = exact_core_eval::run(&steps, p, &mut frame);
+        let matched = self.checks.iter().all(|(steps, expected)| {
+            scratch
+                .run(steps, p, &mut frame)
+                .is_ok_and(|v| exact_core_eval::equivalent(expected, &v))
+        });
         let reads = scope.reads().unwrap();
-        let same = *reads == self.reads;
+        let same = matched && *reads == self.reads;
         *reads = earlier;
-        same && value.is_ok_and(|v| exact_core_eval::equivalent(&self.value, &v))
+        same
     }
 }
 
@@ -751,8 +752,16 @@ impl Forest {
         if !delivered::own(&p.code_at(p.regions[region as usize].key)) {
             return Ok(None);
         }
+        let mut budget = Budget(bytes);
         program
-            .append_keys(suffix, key, p, scope, region, kept, len, Budget(bytes))
+            .end_keys(suffix, key, p, scope, region, kept, len, &mut budget)
+            .map(|keyed| {
+                keyed.map(|keyed| Occurrences {
+                    len: len + suffix.len(),
+                    keyed,
+                    runs: (!suffix.is_empty()).then(|| vec![(0, 0, len)]),
+                })
+            })
             .map_err(|e| e.at(ReadSite::Region(region)))
     }
 

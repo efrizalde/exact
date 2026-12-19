@@ -89,16 +89,8 @@ impl SwiftHooks {
         self.in_app_abi = in_app_abi;
         self.in_app_styled = styled;
         self.route_split = !plan.route_splits.is_empty();
-        self.modal_sheets = navigation
-            && (self.resident
-                || dynamic_core
-                || plan.routes.iter().any(|r| {
-                    matches!(
-                        r.presentation,
-                        exact_plan::RoutePresentation::Sheet
-                            | exact_plan::RoutePresentation::ModalOnCompact
-                    )
-                }));
+        self.modal_sheets =
+            navigation && (self.resident || dynamic_core || crate::selection::route_sheets(plan));
         self.route_splits = window_hooks::route_split_specs(plan);
         self.route_detents = window_hooks::route_detent_specs(plan);
         self.window_split_acceptance = navigation && development && self.route_split;
@@ -216,11 +208,13 @@ pub(super) struct SwiftHooks {
     pub material: bool,
     pub box_shadow: bool,
     pub transform: bool,
+    pub uses_transform: bool,
     pub scroll_edge: bool,
     pub refresh: bool,
     pub motion: bool,
     pub native_tab_bar: bool,
     pub custom_fonts: bool,
+    pub app_fonts: Vec<String>,
     pub hover: bool,
     pub visual_effects: bool,
     pub snap: bool,
@@ -1277,11 +1271,7 @@ impl SwiftHooks {
                     "  @inline(__always) func allowsRetiredAlertHandler() -> Bool { false }\n",
                 );
             }
-            if self.dialog_access_fixture {
-                out.push_str("  func auditDialogDetached(_ host: SessionView) { auditDialogTree(\"detached\", host) }\n");
-                out.push_str("  func auditDialogInnerCover(_ content: SceneContent) { auditDialogTree(\"inner-cover\", content) }\n");
-                out.push_str("  func auditDialogFocus(_ phase: String, _ labels: [String]) { dialogAccessAudit(phase, labels) }\n");
-            } else {
+            if !self.dialog_access_fixture {
                 out.push_str(
                     "  @inline(__always) func auditDialogDetached(_ host: SessionView) {}\n",
                 );

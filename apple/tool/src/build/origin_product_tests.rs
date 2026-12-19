@@ -2,6 +2,25 @@ use super::*;
 use crate::selection::OriginCollection;
 
 #[test]
+fn origin_archives_have_distinct_directories_under_a_shared_target() {
+    use OriginCollection::{Flat, Projected};
+    let target = Path::new("shared");
+    let out = Path::new("product");
+    for (probe, timer, collection, name) in [
+        (false, false, Flat, "rust-origin"),
+        (false, false, Projected, "rust-origin-projected"),
+        (true, false, Flat, "rust-origin-probes"),
+        (true, false, Projected, "rust-origin-projected-probes"),
+        (false, true, Flat, "rust-origin-timer"),
+        (false, true, Projected, "rust-origin-projected-timer"),
+    ] {
+        let actual =
+            origin_product::archive_directory(out, Some(target), probe, (collection, timer));
+        assert_eq!(actual, target.join(name));
+    }
+}
+
+#[test]
 fn scroll_reports_use_the_origin_session_for_every_callback() {
     let (mut header, mut swift) = (String::new(), String::new());
     origin_product::startup(

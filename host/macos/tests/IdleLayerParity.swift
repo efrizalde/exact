@@ -160,6 +160,7 @@ func macWhitespaceWraps(_ w: UInt32) -> Bool { w != 1 }
 func macWhitespaceIsPre(_ w: UInt32) -> Bool { w == 2 }
 func macWhitespaceIsPreLine(_ w: UInt32) -> Bool { w == 3 }
 func macTextDecoration(_ d: UInt32) -> [NSAttributedString.Key: Any] { [:] }
+@MainActor func deferMacScrollText(_ view: NSView) -> Bool { false }
 @MainActor func appRowImage(
   _ view: NSView, _ label: MacLabel, _ ink: CGColor, _ scale: CGFloat, _ space: CGColorSpace,
   _ draw: () -> CGImage?

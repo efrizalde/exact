@@ -110,6 +110,7 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
         include_str!("../swift/MacDeferredWrites.swift"),
         &scroll,
         include_str!("../swift/StripReader.swift"),
+        include_str!("../swift/DeferredDisplays.swift"),
         include_str!("../swift/NoInspectorReader.swift"),
         include_str!("../swift/SectionHeaders.swift"),
         include_str!("../swift/Reveal.swift"),

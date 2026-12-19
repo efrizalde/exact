@@ -19,7 +19,7 @@ impl exact_core_regions::template::Sole for WindowReads<'_> {
     }
 
     fn row_style(&mut self, region: u32) -> Option<&mut Option<RowStyle>> {
-        (self.region == region && self.style.is_none()).then_some(&mut self.style)
+        (self.region == region).then_some(&mut self.style)
     }
 
     fn entered_fill(&self) {
@@ -94,9 +94,9 @@ impl RowFacts {
         &self,
         list: &List,
         index: usize,
-        program: &rows::Program<'_>,
         p: &Plan,
         scope: &mut dyn Scope,
+        scratch: &mut exact_core_eval::Scratch,
         changed: &BTreeSet<usize>,
     ) -> bool {
         let Some((only, style)) = &self.style else {
@@ -106,16 +106,42 @@ impl RowFacts {
         let Some(&cell) = dirty.next() else {
             return false;
         };
-
-        *only != cell
-            || dirty.next().is_some()
-            || !crate::links::forest(program.program).is_ok_and(|forest| {
-                style.unchanged(forest, p, scope, &list.site, &list.row(index).item, index)
+        (!self.reads.is_empty() && (*only != cell || dirty.next().is_some()))
+            || !list.with_row_inputs(p, scope, |scope| {
+                style.unchanged(p, scope, scratch, &list.site, &list.row(index).item, index)
             })
     }
 }
 
 impl List {
+    // A check can start reading the enclosing item even if its result stays equal.
+    // Record that dependency on the staged list for as long as measurements survive.
+    fn with_row_inputs<T>(
+        &self,
+        p: &Plan,
+        scope: &mut dyn Scope,
+        f: impl FnOnce(&mut dyn Scope) -> T,
+    ) -> T {
+        if self.site.frames.is_empty() || self.row_enclosing.get() {
+            return f(scope);
+        }
+        window_inputs(
+            &self.site.context,
+            scope,
+            &|read| {
+                if let WindowRead::Prop(id) = read {
+                    if self.site.context.component_prop(id).is_some()
+                        || self.site.literal_argument(p, id)
+                    {
+                        return;
+                    }
+                }
+                self.row_enclosing.set(true);
+            },
+            f,
+        )
+    }
+
     pub(super) fn render(
         &self,
         child: Child,
@@ -137,7 +163,7 @@ impl List {
         let (children, mut reads, bytes) = match child {
             Child::Space(..) => (vec![], Default::default(), 0),
             Child::Row(i) => {
-                let mut render = |scope: &mut dyn Scope| {
+                let result = self.with_row_inputs(p, scope, |scope| {
                     (program.links.occurrence)(
                         program.program,
                         p,
@@ -152,28 +178,7 @@ impl List {
                         i,
                         &mut Some(&mut window),
                     )
-                };
-                // A measurement can outlive its mounted row. Remember enclosing reads
-                // on the staged list even after the reading row leaves the window.
-                let result = if !self.site.frames.is_empty() && !self.row_enclosing.get() {
-                    window_inputs(
-                        &self.site.context,
-                        scope,
-                        &|read| match read {
-                            WindowRead::Prop(id) => {
-                                if self.site.context.component_prop(id).is_none()
-                                    && !self.site.literal_argument(p, id)
-                                {
-                                    self.row_enclosing.set(true);
-                                }
-                            }
-                            WindowRead::Enclosing => self.row_enclosing.set(true),
-                        },
-                        render,
-                    )
-                } else {
-                    render(scope)
-                };
+                });
                 if let Some(style) = &window.style {
                     scope.reads().unwrap().extend(&style.reads);
                 }
@@ -184,7 +189,7 @@ impl List {
                 (r.nodes, r.reads, r.bytes)
             }
         };
-        // Only an input read exclusively by the style can bypass the subtree.
+        // Only inputs read exclusively by captured checks can bypass the subtree.
         let style = window.style.and_then(|style| {
             let cell = style.reads.difference(&reads).next().copied();
             if !reads.is_empty() {

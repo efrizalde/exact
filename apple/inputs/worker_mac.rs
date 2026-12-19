@@ -858,7 +858,7 @@ pub(super) struct Frame {
     #[cfg(all(exact_host_appkit, exact_native))]
     column: exact_apple_session::ColumnRectC,
     #[cfg(all(exact_host_appkit, exact_native))]
-    scroll_targets: Vec<(ContentOwnerId, Option<SafeAreaInsets>)>,
+    scroll_targets: Vec<(ContentOwnerId, u8, Option<ScrollMeasurement>)>,
     #[cfg(exact_host_appkit)]
     list_placements: BTreeMap<u32, exact_apple_session::ListPlacement>,
     #[cfg(all(exact_core_product, exact_tier2_text))]
@@ -1367,16 +1367,19 @@ pub unsafe extern "C" fn exact_worker_next_scroll_geometry(
     raw: *mut c_void,
     cursor: *mut usize,
     out: *mut ContentOwnerId,
-    prior: *mut SafeAreaInsets,
+    fields: *mut u8,
+    prior: *mut ScrollMeasurement,
 ) -> i32 {
     let session = &*raw.cast::<WorkerSession>();
-    let Some((id, edges)) = session.frame_value(|f| f.scroll_targets.get(*cursor).copied()) else {
+    let Some((id, mask, sample)) = session.frame_value(|f| f.scroll_targets.get(*cursor).copied())
+    else {
         return 0;
     };
     *cursor += 1;
     out.write(id);
-    if let Some(insets) = edges {
-        prior.write(insets);
+    fields.write(mask);
+    if let Some(value) = sample {
+        prior.write(value);
         2
     } else {
         1
@@ -1391,10 +1394,10 @@ pub unsafe extern "C" fn exact_worker_update_scroll_geometry(
     raw: *mut c_void,
     revision: u64,
     id: ContentOwnerId,
-    adjusted: *const SafeAreaInsets,
+    sample: *const ScrollMeasurement,
 ) -> i32 {
     let session = &mut *raw.cast::<WorkerSession>();
     session.post_window("scroll geometry", (-1, -2), |worker| {
-        worker.update_scroll_geometry(revision, id, adjusted.as_ref().copied())
+        worker.update_scroll_geometry(revision, id, sample.as_ref().copied())
     })
 }
