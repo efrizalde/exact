@@ -1415,21 +1415,14 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     if let Some(columns) = links.selected_columns::<SELECT>() {
         (columns.admit)(p, &mut a);
     }
+    #[cfg(any(exact_native, not(exact_core_no_std)))]
+    let sheet_host = apple || host == AdmissionHost::AndroidCanvas;
     #[cfg(exact_native)]
     if let Some(native) = links.native.filter(|_| native_required != 0) {
-        native.admit(p, apple, &mut a);
+        native.admit(p, sheet_host, &mut a);
     }
     #[cfg(not(any(exact_native, exact_core_no_std)))]
-    if a.used.contains_key("prop.navigationDetent") || a.used.contains_key("prop.navigationGrabber")
-    {
-        for node in p.nodes.iter() {
-            for b in node.bindings.iter().map(|id| p.binding(id)) {
-                if b.kind == BindingKind::Prop {
-                    native_tables::check_sheet(p, &node, &b, apple, &mut a);
-                }
-            }
-        }
-    }
+    native_tables::check_sheet_bindings(p, sheet_host, &mut a);
     if DATA
         && !p.fetches.is_empty()
         && needs_failure_records(&a.used)
