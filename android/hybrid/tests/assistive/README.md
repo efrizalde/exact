@@ -22,7 +22,7 @@ for file in "$host"/*.kt; do
     [ "$file" = "$host/Tier2Shaper.kt" ] || set -- "$@" "$file"
 done
 kotlinc -jvm-target 17 -classpath "$sdk" -d "$out/test.jar" "$@" \
-    "$probe/CanvasProbe.kt" android/hybrid/tests/jvm/AccessibilityScrollTest.kt
+    "$host/dialogs/SheetDetentState.kt" "$probe/CanvasProbe.kt" android/hybrid/tests/jvm/AccessibilityScrollTest.kt
 java -cp "$out/test.jar:$sdk:$std" exact.android.AccessibilityScrollTest
 d8 --lib "$sdk" --min-api 29 --output "$out" "$out/test.jar" "$std"
 aapt2 link -I "$sdk" --manifest "$probe/AndroidManifest.xml" -o "$out/probe.apk"

@@ -38,6 +38,24 @@ impl FlightState {
 }
 
 impl Session {
+    #[cfg(exact_android_open_url)]
+    fn queue_urls(&mut self, shown: Option<Acknowledgement>) {
+        let commands = match shown {
+            Some(ack) => self.engine.take_acknowledged_host_commands(ack),
+            None => self.engine.take_host_commands(),
+        };
+        let (issued, urls) = &mut self.open_urls;
+        let epoch = self.engine.seen_auth_epoch();
+        if *issued != epoch {
+            urls.clear();
+            *issued = epoch;
+        }
+        urls.extend(commands.into_iter().filter_map(|command| match command {
+            exact_core_engine::HostCommand::OpenUrl(url) => Some(url),
+            _ => None,
+        }));
+    }
+
     /// Current publication flight state (`LLP 1247.000` D1).
     #[inline]
     pub fn flight_state(&self) -> FlightState {
@@ -130,6 +148,8 @@ impl Session {
             if self.engine.acknowledge(ack) != Verdict::Accepted {
                 return false;
             }
+            #[cfg(exact_android_open_url)]
+            self.queue_urls(Some(ack));
         }
         self.flight = FlightState::Idle;
         self.need_whole_delta = false;
@@ -276,7 +296,11 @@ impl Session {
                         chosen = Some(rev);
                         break;
                     }
-                    Ok(None) => break,
+                    Ok(None) => {
+                        #[cfg(exact_android_open_url)]
+                        self.queue_urls(None);
+                        break;
+                    }
                     Err(err) => {
                         self.error = err;
                         return None;
@@ -290,15 +314,7 @@ impl Session {
                 self.pending_theme_refresh = false;
                 let hdr = self.snapshot.header;
                 self.encode_whole_from_snapshot(hdr.revision, hdr.generation);
-                self.next_flight_seq += 1;
-                self.flight = FlightState::InFlight {
-                    flight_seq: self.next_flight_seq,
-                    session: hdr.session,
-                    revision: hdr.revision,
-                    generation: hdr.generation,
-                    whole: true,
-                    theme_only: true,
-                };
+                self.loan(true, true);
                 return Some(&self.delta_buf);
             }
             #[cfg(all(exact_native, exact_dialogs))]
@@ -312,15 +328,7 @@ impl Session {
                 if self.dialogs.pending_tail_sync {
                     let hdr = self.snapshot.header;
                     self.encode_dialog_tail_only(hdr.revision, hdr.generation);
-                    self.next_flight_seq += 1;
-                    self.flight = FlightState::InFlight {
-                        flight_seq: self.next_flight_seq,
-                        session: hdr.session,
-                        revision: hdr.revision,
-                        generation: hdr.generation,
-                        whole: false,
-                        theme_only: true,
-                    };
+                    self.loan(false, true);
                     return Some(&self.delta_buf);
                 }
             }
@@ -351,17 +359,22 @@ impl Session {
             let _ = self.engine.acknowledge(ack);
             self.need_whole_delta = false;
         } else {
-            self.next_flight_seq += 1;
-            self.flight = FlightState::InFlight {
-                flight_seq: self.next_flight_seq,
-                session: rev.header.session,
-                revision: rev.header.revision,
-                generation: rev.header.generation,
-                whole,
-                theme_only: false,
-            };
+            self.loan(whole, false);
         }
         Some(&self.delta_buf)
+    }
+
+    fn loan(&mut self, whole: bool, theme_only: bool) {
+        let hdr = self.snapshot.header;
+        self.next_flight_seq += 1;
+        self.flight = FlightState::InFlight {
+            flight_seq: self.next_flight_seq,
+            session: hdr.session,
+            revision: hdr.revision,
+            generation: hdr.generation,
+            whole,
+            theme_only,
+        };
     }
 
     /// Take the next pending delta AND immediately acknowledge it (hostless test helper).

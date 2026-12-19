@@ -23,6 +23,27 @@ fn plain_label_styles_agree_in_per_app_and_stamped_hosts() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn apple_tool_refusals_keep_the_status_and_both_streams() {
+    use std::os::unix::process::ExitStatusExt;
+    let output = |code| Output {
+        status: std::process::ExitStatus::from_raw(code << 8),
+        stdout: b" ready\n".to_vec(),
+        stderr: b"FAIL: changed selection\n".to_vec(),
+    };
+    let args = ["spawn", "device", "probe"];
+    assert_eq!(checked_output("simctl", &args, output(0)).unwrap(), "ready");
+    let error = checked_output("simctl", &args, output(2)).unwrap_err();
+    let Failure::Internal(message) = error else {
+        panic!("expected a tool refusal, got {error}");
+    };
+    assert_eq!(
+        message,
+        "simctl spawn device probe refused (exit status: 2):\n ready\n\nFAIL: changed selection\n"
+    );
+}
+
 #[test]
 fn apple_tools_directory_replaces_only_xcrun_and_codesign() {
     let cwd = Path::new("/work");

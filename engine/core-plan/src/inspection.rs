@@ -184,12 +184,12 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 let dormant_copy = copy && !writer;
                 let name = if copy && writer { "copyText" } else { name };
                 if !dormant_copy && (!controls() || name == support::ROOT_FONT_COMMAND) {
-                    // Apple hosts can open a URL but cannot yet send `opened`
+                    // The native openers cannot yet send `opened`
                     // or `failed` back to a named element.
                     if SELECT & HOST_COMMANDS != 0
                         && name == "openURL"
                         && i.second == 2
-                        && (host == AdmissionHost::AppKit || uikit)
+                        && (host == AdmissionHost::AppKit || uikit || android_opener(host))
                     {
                         record("command.openURL.reply", count);
                     } else {
@@ -984,22 +984,16 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
         arm_nodes += usize::from(n.arm.is_some());
         surface_nodes += usize::from(n.surface.is_some());
         if name == Some("Video") {
-            for b in n.bindings.iter().map(|id| p.binding(id)) {
-                if b.kind != BindingKind::Prop {
-                    continue;
-                }
-                if b.id == vocab::PropId::SemanticTag as u16
-                    && direct(&p.code_at(b.expr), Opcode::Str)
-                        .is_some_and(|s| p.str(exact_plan::StrId(s)) == "audio")
-                    && (host != AdmissionHost::UIKit || !native_tables::foreground_audio(p, &n))
-                {
-                    a.count_str("node.Audio", 1, true);
-                }
-                if host != AdmissionHost::UIKit
-                    && b.id == vocab::PropId::Controls as u16
-                    && literal_value(p, &b) != Some(exact_plan::Value::Bool(false))
-                {
-                    a.count_str("value.prop.controls", 1, true);
+            if native_tables::is_audio(p, &n)
+                && (host != AdmissionHost::UIKit || !native_tables::foreground_audio(p, &n))
+            {
+                a.count_str("node.Audio", 1, true);
+            }
+            if !matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) {
+                for id in n.bindings.iter() {
+                    if native_tables::requests_playback_controls(p, &p.binding(id)) {
+                        a.count_str("value.prop.controls", 1, true);
+                    }
                 }
             }
         }
@@ -1421,21 +1415,14 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     if let Some(columns) = links.selected_columns::<SELECT>() {
         (columns.admit)(p, &mut a);
     }
+    #[cfg(any(exact_native, not(exact_core_no_std)))]
+    let sheet_host = apple || host == AdmissionHost::AndroidCanvas;
     #[cfg(exact_native)]
     if let Some(native) = links.native.filter(|_| native_required != 0) {
-        native.admit(p, apple, &mut a);
+        native.admit(p, sheet_host, &mut a);
     }
     #[cfg(not(any(exact_native, exact_core_no_std)))]
-    if a.used.contains_key("prop.navigationDetent") || a.used.contains_key("prop.navigationGrabber")
-    {
-        for node in p.nodes.iter() {
-            for b in node.bindings.iter().map(|id| p.binding(id)) {
-                if b.kind == BindingKind::Prop {
-                    native_tables::check_sheet(p, &node, &b, apple, &mut a);
-                }
-            }
-        }
-    }
+    native_tables::check_sheet_bindings(p, sheet_host, &mut a);
     if DATA
         && !p.fetches.is_empty()
         && needs_failure_records(&a.used)

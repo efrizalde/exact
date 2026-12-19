@@ -43,10 +43,15 @@ where
             return Ok(());
         }
         for id in session.virtualized_list_slots() {
-            let preparation = self.session.as_ref().and_then(|s| s.window_preparation(id));
-            if let Some((offset, top)) = preparation {
-                self.scroll_window(id, WindowTarget::Prepare(top), offset, &mut Vec::new())?;
-            }
+            self.prepare_list_viewport(id)?;
+        }
+        Ok(())
+    }
+
+    fn prepare_list_viewport(&mut self, id: exact_core::SlotId) -> Result<(), Verdict> {
+        let preparation = self.session.as_ref().and_then(|s| s.window_preparation(id));
+        if let Some((offset, top)) = preparation {
+            self.scroll_window(id, WindowTarget::Prepare(top), offset, &mut Vec::new())?;
         }
         Ok(())
     }
@@ -69,29 +74,34 @@ where
         }
     }
 
-    /// Settle each list the planner holds at its end, then run every planner
-    /// before publication (LLP 1172.002.001). Returns whether a request moved
-    /// since the last projection, which then projects every node again.
+    /// Measure each viewport at its intended position before running the planner
+    /// (LLP 1172.002.001). A changed request needs a full projection.
     #[cfg(exact_native)]
-    pub(crate) fn place_lists(&mut self) -> bool {
+    pub(crate) fn place_lists(&mut self) -> Result<bool, Verdict> {
         if const { !exact_core_plan::PLACES || SELECT & exact_core_plan::WINDOWS == 0 } {
-            return false;
+            return Ok(false);
         }
         let (Some(session), Some(pixel)) = (self.session.as_ref(), self.view.places_lists) else {
-            return false;
+            // UIKit can leave the offset at zero even when no placement consumer is linked.
+            #[cfg(target_os = "ios")]
+            self.prepare_list_viewports()?;
+            return Ok(false);
         };
         for id in session.virtualized_list_slots() {
             if let Some(end) = self.session.as_ref().and_then(|s| s.list_end_pending(id)) {
                 // A refusal is recorded; the planner then waits for a measured end.
                 let _ = self.scroll_window(id, WindowTarget::PrepareEnd, end, &mut Vec::new());
+            } else {
+                self.prepare_list_viewport(id)?;
             }
             if let Some(session) = self.session.as_mut() {
                 session.place_list(id, pixel);
             }
         }
-        self.session
+        Ok(self
+            .session
             .as_mut()
-            .is_some_and(|session| session.take_moved_placements())
+            .is_some_and(|session| session.take_moved_placements()))
     }
 
     /// Apply placement requests to the session's windowed lists: the host consumes

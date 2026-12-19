@@ -316,6 +316,9 @@ extension SessionView: UITextFieldDelegate {
       || permitsEdit(node.flags)
   }
   func textInputDidBegin(_ input: TextInputView) {
+    #if SCROLL
+      KeyboardHost.revealFloating(input, in: self)
+    #endif
     beginTextInputChange(UInt32(clamping: input.tag), input)
     #if FIELD_KEYS
       (input.window as? KeyWindow)?.editing = input
@@ -377,6 +380,9 @@ extension SessionView: UITextFieldDelegate {
     textInputDidChangeSelection(field)
   }
   func textInputDidChangeSelection(_ field: TextInputView) {
+    #if SCROLL
+      KeyboardHost.revealFloating(field, in: self)
+    #endif
     let id = UInt32(clamping: field.tag)
     fieldCompletion(field, .selection)
     guard composingFields[id] != nil, views[id] === field, field.markedTextRange == nil else {

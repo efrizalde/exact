@@ -101,7 +101,7 @@ private func checkDrawing() {
     v.configure(
       site: v === b ? 2 : 1, store: store, currentLight: 0, currentDark: 0,
       hasCurrent: v !== live, label: "Circle"
-    ) { _, _ in color.map { ($0, dark) } }
+    ) { _, _, _ in color.map { ($0, dark) } }
   }
   func apply(_ v: MacGlyphTextView) {
     v.apply(wire: wire, lightInk: 0x1122_33ff, darkInk: 0xeeee_eeff, hasInk: true, host: host)

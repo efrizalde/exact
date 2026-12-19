@@ -203,6 +203,7 @@ where
                     && (matches!(name, "selectText" | "setRangeText")
                         || (name == "openURL" && n == 1)))
                 || (Self::HOST_REVEALS && name == "scrollBy" && n == 3)
+                || (exact_core_plan::ANDROID_URL_BRIDGE && name == "openURL" && n == 1)
                 || (Self::HOST_REVEALS && name == "scrollIntoView")
                 || (cfg!(exact_host_appkit) && exact_core_plan::appkit_command(name))
         });

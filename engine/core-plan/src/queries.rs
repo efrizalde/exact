@@ -21,6 +21,10 @@ pub fn any_command(plan: &Plan, mut pred: impl FnMut(&str, u64) -> bool) -> bool
     hit
 }
 
+pub fn open_url_required(plan: &Plan) -> bool {
+    any_command(plan, |name, n| name == "openURL" && n == 1)
+}
+
 /// Whether `plan` declares any native dialog / alertdialog / popover / commandfor bindings.
 /// Shared between `engine/core-engine` (dialog row projection) and `engine/core-link`
 /// (`--has-dialogs` product selection) (`P11`).

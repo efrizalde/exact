@@ -214,6 +214,10 @@ macro_rules! text_edit_call {
     };
 }
 
+fn style_candidate(old: &ComputedStyle, new: &ComputedStyle) -> bool {
+    old.width == new.width && (new.position != 2 || old.insets[0] == new.insets[0])
+}
+
 impl CoreLayoutDriver {
     /// Return the job and its driver records to a queue the closing host can poll.
     pub fn retire(mut self) -> LayoutReleases {
@@ -720,9 +724,9 @@ impl CoreLayoutDriver {
                 return Ok(pair);
             }
         }
-        // Reject distinct widths before comparing the entire style.
+        // Absolute rows often differ only in the top inset near the end of the style.
         let same = |(k, computed, _): &(LayoutKind, Rc<ComputedStyle>, _)| {
-            *k == kind && computed.width == style.width && **computed == *style
+            *k == kind && style_candidate(computed, style) && **computed == *style
         };
         if self.txn_active && self.styled_before.is_none() {
             self.styled_before = Some(self.styled.clone());

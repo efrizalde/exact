@@ -235,6 +235,16 @@ When the last live reader leaves a derive, retire its reverse subscriptions and 
 
 The keyed collection link unit maintains a **fixed-fanout counted order tree**, with fanout 32, over stable occurrence slots. Each internal entry carries logical occurrence count and rendered-child count. Leaves include zero-width filtered or conditional occurrences and the rendered widths of contributions that produce multiple children. Each rendered parent accounts for all its child contributions, including static and conditional siblings. A slot resolves to a leaf and its path by bounded-width parent references. Splitting or merging a node repairs at most one fixed-width block per level. When siblings merge or redistribute entries, only entries crossing the old boundary change their row locator or child block’s parent. A snapshot keeps sharing the locators of rows that stayed in their leaf. The turn journal retains the committed orders once. Each shared directory node and block is copied on its first write. Further edits to that path use its private storage. A refusal restores the journaled collection and mixed child order together. A standalone order edit retains its own root until all reservations succeed. A single leaf finds a slot among its at most 32 entries. The first split installs locators and gives each half its own entry buffer. The first directory node lives in the order’s shared arena. Further nodes use pages of one, two, four and up to 64 slots. A radix directory allocates only the branches that lead to those pages. Releasing the last node returns the page and its empty directory branches. Discarding a prepared extension restores the directory’s prior allocation even when the original order already spans several pages. An insertion descends once, recording each block and the widths before the row: while no block splits, each block above the leaf counts the row under the child it holds, and the row's rank is the width the descent read. A slot that has a locator is refused where its locator would be placed, with nothing changed, so an insertion into an order of several blocks reads the slot's place once. A whole reconcile whose wanted rows repeat the parent's keys in order compares each row with the one at its place and indexes no key, and an empty parent takes every row as an insertion. That comparison is one pass, which reads each held row once through the collection's counted accessor and charges each comparison where it is made, the pairs before a mismatch included: 1,000 rows whose last key alone changed count 2,999 comparisons to the mismatch and 3,000 for the matching by key that follows, and each row read twice. The parent of a declared tree keeps no index of its keys, which a receipt's matcher asks only of a source's rows. A turn's insertions that each begin where the one before ends are coalesced as one span of the parent's order.
 
+A leading deletion run can remove adjacent handles in a leaf together.
+Check each slot and generation before draining the span. Drop each
+locator, propagate the combined counts and rebalance an underfull
+leaf once. The mixed child order still requires each handle before
+the cut. A position binding needs the intermediate source order after
+each deletion, so only its mixed order can group the removals.
+Twelve adjacent removals that leave the first leaf of each two-level
+order full enough take four tree steps across both orders
+(`adjacent_deletions_share_the_rank_path_in_both_orders`).
+
 A new order keeps up to six occurrences and their rendered widths in
 one slice. The seventh insertion reserves an arena from the session
 pool and builds the first block before replacing the slice. A refused
@@ -259,6 +269,12 @@ edit can put another row at the same index. Publish bindings and children
 against the slots in edit order, even for two insertions at the front
 (`a_second_insert_at_the_front_keeps_each_binding_with_its_row`). A new
 collection also uses these slots for its first walk, in insertion order.
+A newly attached parent with one declared child can use that child
+as its complete insertion receipt. Check the lengths before opening
+the receipt. Borrow its label and identifier for the mount and keep
+the text owned by the scene. The identifier's presence bit distinguishes
+an empty name from an absent one
+(`a_fresh_child_only_copies_its_label_into_the_scene`).
 Creation starts with empty properties, so a row born without a test
 identifier needs no clear. Keep an explicit empty string distinct from
 absence, and clear the identifier when a retained row loses it
@@ -420,6 +436,12 @@ keep the row's own style. A refused turn restores the previous row and
 driver value together
 (`a_changed_box_keeps_one_computed_style_across_rollback`,
 `retaining_a_driver_copy_requires_the_complete_style`).
+
+When looking up a shared solver style, reject differing widths first.
+For absolute boxes also reject a differing top inset before comparing
+the complete style. Vertical lists often differ only there. A matching
+width and top still require checking every other field
+(`absolute_offset_misses_reject_vertical_origins_first`).
 
 For an absolute container whose only changes replace pixel offsets,
 the layout driver can copy its current solver style and change those
@@ -809,7 +831,9 @@ The following link cuts precede device byte qualification:
 Router/URL, HTTP/JSON, keyed and windowed collections, motion, timers, dialogs, native inputs, canvas/images and development provenance each require a **plan-selected link root**. Core crates have zero Cargo features. The compiler emits the selected registry and exactly one engine link root. A used scene table adds at most 2 KB of Rust beyond its domain logic under LLP 1185.000 D1. An unused one adds zero linked bytes, registrations or launch allocations under LLP 1172.006 E12.
 
 The router link supplies guard redirects, reset checks, window URL validation
-and split layout. Guard expressions use the data links selected for the
+and split layout. On a development reload, it converts retained visits into
+a router value. The launch checks validate that value before guards and
+tasks run. Guard expressions use the data links selected for the
 plan. A keyed region alone selects none of the router operations. Only a
 virtual list selects the window renderer through the row and whole-region
 hooks.
@@ -817,6 +841,10 @@ On arm64 macOS, `routes_and_window_rendering_follow_the_plan` reads live
 symbols in release link maps. Rows, State and Calls must hold zero bytes
 of either route crate or the window renderer. Notes must hold both route
 crates and the virtual list must hold the renderer.
+
+The evaluator exports the selected call steps. Its individual `en-US`
+formatters stay internal so their names add no entries to the product’s
+export table. The public `formatting` function handles locale selection.
 
 A host delivers a format-6 event to a mounted scene identity with its event kind and optional payload. The handler evaluates its bound arguments against committed state and appends the payload. Its action reads that same snapshot and publishes its validated writes in one turn. An absent target, unmatched event, invalid argument or failed write leaves the committed reader and subscriptions intact.
 

@@ -7,8 +7,8 @@
 //! `keyboardWillShowNotification`, `keyboardWillHideNotification`), handles the first-open
 //! `keyboardLayoutGuide` race via `laidOutMinY`, resizes `SessionView` for both
 //! `viewport-fit="cover"` and safe-area layouts, handles offset windows and wrapped views,
-//! restores full height on dismiss even when `keyboardLayoutGuide.layoutFrame` lags, ignores
-//! floating keyboards, avoids redundant relayout on duplicate notifications (`P1`), keeps
+//! restores full height on dismiss even when `keyboardLayoutGuide.layoutFrame` lags, reveals carets
+//! beside floating keyboards, avoids redundant relayout on duplicate notifications (`P1`), keeps
 //! `FoldHost.sampleKeyboardHeight` aligned with `ScreenController` (`P11`), releases without
 //! retain cycles, and leaves apps without `KeyboardHost.swift` at zero `KeyboardHost` symbols (`P9`).
 
@@ -938,7 +938,11 @@ struct KeyboardResizeMain {
       let body = SessionView(frame: panel.bounds, identity: 4)
       panel.addSubview(body)
       noteController.sessions = [body]
-      let list = UIScrollView(frame: panel.bounds)
+      final class NoteList: UIScrollView {
+        var simulatedDrag = false
+        override var isDragging: Bool { simulatedDrag }
+      }
+      let list = NoteList(frame: panel.bounds)
       list.contentInsetAdjustmentBehavior = .never
       list.contentSize = CGSize(width: 390, height: 1200)
       body.addSubview(list)
@@ -1012,6 +1016,56 @@ struct KeyboardResizeMain {
       revealResizedEditor(list, in: body)
       check(caretVisible() && list.contentInset == .zero,
         "a shorter port must reveal the caret without a second inset")
+      // An undocked keyboard can move over a stationary caret. Only the
+      // enclosing list should move, even without a settled-height listener.
+      postKeyboard(UIResponder.keyboardWillHideNotification, screenRect: nil)
+      list.frame = panel.bounds
+      list.contentOffset = .zero
+      list.contentInset = UIEdgeInsets(top: 12, left: 0, bottom: 14, right: 0)
+      let savedInsets = list.adjustedContentInset
+      func cursor() -> CGRect {
+        note.convert(note.caretRect(for: note.selectedTextRange!.end), to: panel)
+      }
+      func floatKeys(_ rect: CGRect) {
+        let screen = phone.screen.coordinateSpace.convert(rect, from: panel)
+        postKeyboard(UIResponder.keyboardWillChangeFrameNotification, screenRect: screen)
+        postKeyboard(UIResponder.keyboardDidChangeFrameNotification, screenRect: screen)
+      }
+      let initialCursor = cursor()
+      let keys = CGRect(x: initialCursor.minX - 20, y: initialCursor.minY - 8, width: 200, height: 112)
+      let count = body.resizeCount
+      floatKeys(keys.offsetBy(dx: 90, dy: 0))
+      check(cursor() == initialCursor, "a keyboard beside the insertion point moved the list")
+      floatKeys(keys)
+      check(abs(cursor().maxY - keys.minY) < 1 && caretVisible(),
+        "a floating keyboard covered the insertion point")
+      check(body.resizeCount == count && list.adjustedContentInset == savedInsets
+        && FoldHost.sampleKeyboardHeight(of: body) == 0,
+        "a floating rectangle changed the viewport or the safe area")
+      list.contentOffset = .zero
+      floatKeys(keys)
+      check(list.contentOffset == .zero, "duplicate floating frame reclaimed a manual scroll")
+      revealEditedCaret(note, in: body)
+      check(cursor().intersection(keys).isEmpty && caretVisible(), "an edit stayed under floating keys")
+      list.contentOffset.y = 160
+      let below = CGRect(x: cursor().minX - 20, y: cursor().maxY - 104, width: 200, height: 112)
+      list.simulatedDrag = true
+      floatKeys(below)
+      check(list.contentOffset.y == 160, "a floating keyboard interrupted a drag")
+      list.simulatedDrag = false
+      KeyboardHost.revealFloating(note, in: body)
+      check(abs(cursor().minY - below.maxY) < 1, "the closer opening below the keys was ignored")
+      // A horizontal port can expose the caret to the left without moving vertically.
+      list.contentSize = CGSize(width: 900, height: list.bounds.height - 26)
+      list.contentOffset = CGPoint(x: 0, y: -12)
+      let side = CGRect(x: cursor().minX - 4, y: cursor().minY - 38, width: 148, height: 120)
+      body.views[9] = nil
+      floatKeys(side.offsetBy(dx: -2, dy: 0))
+      check(list.contentOffset.x == 0, "a retired editor moved the strip")
+      body.views[9] = note
+      floatKeys(side)
+      check(abs(cursor().maxX - side.minX) < 1 && list.contentOffset.y == -12,
+        "the horizontal port failed to reveal its caret beside floating keys")
       phone.isHidden = true
       phone.rootViewController = nil
     #endif
@@ -1189,6 +1243,18 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     );
     assert_ne!(covered, kb_src);
     let covered_bin = compile_full(tmp.path(), &covered, "keyboard_covered_caret");
+    let stationary = kb_src.replace("Self.revealFloating(input, in: session)", "_ = session");
+    assert_ne!(stationary, kb_src);
+    let stationary_bin = compile_full(tmp.path(), &stationary, "floating_over_caret");
+    let vertical = kb_src.replace(
+        "guard abs(step) < best",
+        "guard !horizontal, abs(step) < best",
+    );
+    assert_ne!(vertical, kb_src);
+    let vertical_bin = compile_full(tmp.path(), &vertical, "floating_vertical_only");
+    let repeated = kb_src.replace("if moved, minY == nil", "if minY == nil");
+    assert_ne!(repeated, kb_src);
+    let repeated_bin = compile_full(tmp.path(), &repeated, "floating_repeated");
     let idle = kb_src.replace("KeyboardHost.reveal(area, in: scroll)", "return");
     assert_ne!(idle, kb_src);
     let idle_bin = compile_full(tmp.path(), &idle, "keyboard_idle_edit");
@@ -1335,6 +1401,18 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     );
 
     for (binary, failure) in [
+        (
+            &stationary_bin,
+            "a floating keyboard covered the insertion point",
+        ),
+        (
+            &vertical_bin,
+            "the horizontal port failed to reveal its caret",
+        ),
+        (
+            &repeated_bin,
+            "duplicate floating frame reclaimed a manual scroll",
+        ),
         (
             &resized_bin,
             "a shorter port must reveal the caret without a second inset",

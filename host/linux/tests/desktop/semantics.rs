@@ -958,3 +958,60 @@ fn seeded_pressable_click_keeps_its_generation() {
         assert!(rx.try_recv().is_err(), "duplicate activation");
     }
 }
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_bare_caption_shares_only_matching_runs_in_one_window() {
+    let plan = contract::compile(
+        r##"component App:
+  state picked = 0
+  action pick:
+    picked = picked + 1
+  view:
+    column:
+      button(appearance="none", display="flex", press=pick, width=240, height=40):
+        text("First", color="#ab0000", font-size=16)
+      button(appearance="none", display="flex", press=pick, width=240, height=40):
+        text("Later", color="#ab0000", font-size=16)
+      button(appearance="none", display="flex", press=pick, width=240, height=40):
+        text("Café", color="#006400", font-size=16)
+      button(appearance="none", display="flex", press=pick, width=240, height=40):
+        text("Cafés", color="#006400", font-size=16)
+"##,
+    )
+    .unwrap();
+    let host: Host = Host::boot(plan, "/", (), (), (260, 200)).unwrap();
+    let controls = replies(host, [Action::End]).remove(0).controls;
+    let mut sources = raster::Sources::default();
+    let bind = |c: &Control, sources: &mut raster::Sources| {
+        let mut button = Native::create(
+            c,
+            mpsc::channel().0,
+            Rc::default(),
+            &Default::default(),
+            #[cfg(feature = "providers")]
+            &Default::default(),
+        )
+        .unwrap();
+        button.apply(c, 0, sources);
+        let attrs = button.caption_attributes();
+        assert_eq!(attrs, text::attrs(c));
+        attrs
+    };
+    let rows: Vec<_> = controls
+        .iter()
+        .filter(|c| c.kind == Kind::Pressable)
+        .collect();
+    let attrs: Vec<_> = rows.iter().map(|c| bind(c, &mut sources)).collect();
+    assert_eq!(attrs.len(), 4);
+    assert_eq!(attrs[0].as_ptr(), attrs[1].as_ptr(), "rebuilt the same run");
+    assert_ne!(attrs[1], attrs[2]);
+    assert_ne!(attrs[2], attrs[3]);
+    assert_ne!(
+        attrs[3].as_ptr(),
+        bind(rows[3], &mut Default::default()).as_ptr()
+    );
+    for (attrs, row) in attrs.iter().zip(rows) {
+        assert_eq!(*attrs, text::attrs(row));
+    }
+}
