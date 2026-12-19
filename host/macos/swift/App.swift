@@ -14,11 +14,33 @@ public func exactMacBundledPlan(_ count: UnsafeMutablePointer<Int>) -> UnsafeRaw
   return bundledPlan?.bytes
 }
 
+extension ExactWindow {
+  static let headless = ProcessInfo.processInfo.arguments.contains("--exact-background")
+  private static let options =
+    Bundle.main.object(forInfoDictionaryKey: "ExactWindow") as? [String: Any] ?? [:]
+  static let openingRect = NSRect(
+    x: 0, y: 0, width: options["width"] as? Double ?? 900,
+    height: options["height"] as? Double ?? 640)
+  private static let minimumContentSize = NSSize(
+    width: options["minWidth"] as? Double ?? 320, height: options["minHeight"] as? Double ?? 240)
+
+  convenience init(title: String, contentRect: NSRect, style: StyleMask, named: Bool) {
+    self.init(contentRect: contentRect, styleMask: style, backing: .buffered, defer: Self.headless)
+    self.title = title
+    if named { contentMinSize = Self.minimumContentSize }
+    // Automatic restoration can stall scrolling on the window server.
+    isRestorable = false
+    // ARC owns the window and the session builds its key-view loop on demand.
+    isReleasedWhenClosed = false
+    autorecalculatesKeyViewLoop = false
+    center()
+  }
+}
+
 @main
 final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
   private var window: ExactWindow?
   private var sessionView: SessionView?
-  private let headless = ProcessInfo.processInfo.arguments.contains("--exact-background")
   private(set) var started = false
   private var launchParts = MacLaunchParts()
   var retiringSessions: [ObjectIdentifier: SessionView] = [:]
@@ -33,10 +55,9 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     let app = NSApplication.shared
     let delegate = ExactMacAppDelegate()
     app.delegate = delegate
-    let headless = delegate.headless
-    app.setActivationPolicy(headless || macAccessory ? .accessory : .regular)
+    app.setActivationPolicy(ExactWindow.headless || macAccessory ? .accessory : .regular)
     withExtendedLifetime(delegate) {
-      if headless {
+      if ExactWindow.headless {
         // Offscreen sessions use timers and the main queue. AppKit's event
         // loop can wait on the login session's text services before either.
         delegate.startIfNeeded()
@@ -87,16 +108,9 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     let title =
       (info["CFBundleDisplayName"] as? String) ?? (info["CFBundleName"] as? String) ?? "Exact"
     let startURL = incoming ?? macLaunchLocation(self, (info["ExactStartURL"] as? String) ?? "/")
-    let winDict = info["ExactWindow"] as? [String: Any] ?? [:]
-    let width = (winDict["width"] as? NSNumber)?.doubleValue ?? 900
-    let height = (winDict["height"] as? NSNumber)?.doubleValue ?? 640
-    let minWidth = (winDict["minWidth"] as? NSNumber)?.doubleValue ?? 320
-    let minHeight = (winDict["minHeight"] as? NSNumber)?.doubleValue ?? 240
-
-    let contentRect = NSRect(x: 0, y: 0, width: width, height: height)
     func makeView() -> SessionView {
       SessionView(
-        planData: planData, startURL: startURL, frame: contentRect,
+        planData: planData, startURL: startURL, frame: ExactWindow.openingRect,
         appHandle: appHandle, sessionId: 1, isPrimary: true, rooted: true)
     }
     // The store can open while AppKit builds the window. The engine needs
@@ -107,12 +121,8 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
       return
     }
     let win = ExactWindow(
-      contentRect: contentRect,
-      styleMask: [.titled, .closable, .miniaturizable, .resizable],
-      backing: .buffered,
-      defer: headless)
-    win.title = title
-    win.minSize = NSSize(width: minWidth, height: minHeight)
+      title: title, contentRect: ExactWindow.openingRect,
+      style: [.titled, .closable, .miniaturizable, .resizable], named: true)
     // Optional `--exact-appearance light|dark` flag so automated screenshots can verify both
     // `light-dark(...)` colour schemes cleanly.
     let cliArgs = ProcessInfo.processInfo.arguments
@@ -123,14 +133,6 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
       default: break
       }
     }
-    // Opt out of AppKit automatic restoration unless configured; avoids scroll-time window-server stalls (`D3.4`).
-    win.isRestorable = false
-    // Prevent AppKit from over-releasing ARC-owned NSWindow on close (`Exact2 Trap 27`).
-    win.isReleasedWhenClosed = false
-    // Disable AppKit automatic whole-tree key-view-loop recalculation (`D3.1`).
-    win.autorecalculatesKeyViewLoop = false
-    win.center()
-
     let view = earlyView ?? makeView()
     view.autoresizingMask = [.width, .height]
     if let explicitAppearance = win.appearance {
@@ -145,7 +147,7 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     installMacWorkspace(win, view)
 
     view.bootIfNeeded()
-    if headless || macAccessory || keptWindow.active {
+    if ExactWindow.headless || macAccessory || keptWindow.active {
       // Ordering even a background window can clamp its size to the screen.
       win.layoutIfNeeded()
     } else {
@@ -245,7 +247,7 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
 
 @MainActor func showMacWindow(_ window: ExactWindow) {
   clearMacReopen(window)
-  guard !ProcessInfo.processInfo.arguments.contains("--exact-background") else { return }
+  guard !ExactWindow.headless else { return }
   if window.isMiniaturized { window.deminiaturize(nil) }
   window.makeKeyAndOrderFront(nil)
   if #available(macOS 14, *) {

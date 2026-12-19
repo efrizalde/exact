@@ -220,11 +220,12 @@ Exact 3 runtimes do not yet execute all of them:
   currently implement `frame` and `measure` only, and `formatTime`, `formatDate`,
   `formatNumber`, and `formatDay` currently accept the default `en-US` locale only.
 - **Static web compiler (`web/`)** — For expressions that run in the browser,
-  the compiler refuses `sin`, `cos`, `depth`, `params`, `formatNumber`,
+  the compiler refuses `sin`, `cos`, `depth`, `params`,
   `formatDecimal`, `calendarDiff`, `t`, `elementFromPoint`,
   `elementsFromPoint`, and `sharedFiles`.
-  `formatTime`, `formatDate`, and `formatDay` require the
-  default `en-US` format locale.
+  Live `formatNumber` calls support only `formatNumber(n, "decimal")` without
+  a digit count. This form requires the default `en-US` format locale, as do
+  `formatTime`, `formatDate`, and `formatDay`.
 
 ### Formatting by locale
 

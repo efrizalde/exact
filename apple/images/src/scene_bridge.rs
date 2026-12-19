@@ -404,12 +404,6 @@ fn map_kind(kind: u32) -> u32 {
         .map_or(kind, |k| k as u32)
 }
 
-fn map_role(role: u32) -> u32 {
-    exact_core_scene::Role::of(role)
-        .and_then(|r| scene::Role::named(r.name()))
-        .map_or(role, |r| r as u32)
-}
-
 fn convert_tables(
     core: exact_core_scene::Tables,
     images: &[exact_apple_session::ImageNodeRow],
@@ -426,9 +420,8 @@ fn convert_tables(
         }
     }
     let mut sides: scene::Sides = serde_json::from_value(base).map_err(|e| e.to_string())?;
-    for (authored, _) in sides.roles.values_mut() {
-        authored.role = map_role(authored.role);
-        if !accessible {
+    if !accessible {
+        for (authored, _) in sides.roles.values_mut() {
             authored.state = 0;
             authored.value = 0;
         }

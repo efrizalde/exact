@@ -573,10 +573,11 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         timers::init::<DATA>(p, lower, &mut state, &questions)?;
     }
     let mut links = links;
+    let headers = crate::baked::sheet_headers::<SELECT>(session.styles.as_deref());
     let publish_row = crate::field::repeated::<SELECT>(
         p,
         links.selected_columns::<SELECT>(),
-        session.styles.as_ref().and_then(|s| s.paint()),
+        session.styles.as_deref(),
         links.regions.and_then(|r| r.descriptions),
     );
     let mut region = if let Some((parent, cut)) = marker {
@@ -764,6 +765,9 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 .then(|| crate::sites::literal_prop(p, &node, crate::vocab::PropId::Type))
                 .flatten();
             mounted.mount(p, site, id, control)?;
+            if let Some(style) = headers.and_then(|lookup| lookup(id.0)) {
+                turn.set_layout_style(site, style)?;
+            }
             for (field, value, patched_body, reads, forms, binding) in bindings.drain(..) {
                 let target = if let Some(forms) = forms {
                     let view = index as u32 + 1;
@@ -885,6 +889,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 kept_links: region_links.kept,
                 #[cfg(not(exact_core_product))]
                 hostless_lists: region_links.hostless_lists,
+                uikit: crate::AdmissionHost::CURRENT.uikit_viewport(links.style_column),
                 live,
                 program,
                 position: RegionPosition { parent, cut },

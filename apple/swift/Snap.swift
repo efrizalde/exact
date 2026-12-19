@@ -24,8 +24,9 @@ extension SessionView {
       width: max(0, size.width - inset.left - inset.right - credit.left - credit.right),
       height: max(0, size.height - inset.top - inset.bottom - credit.top - credit.bottom))
     target.pointee = s.snapAreas.target(id, port, target.pointee, range: range, visible: visible)
-    armDeleteDismissal(self, scroll, target.pointee.x)
+    finishDeleteSwipe(self, scroll, &target.pointee.x)
   }
 }
 
-@inline(__always) private func armDeleteDismissal<T: UIView>(_: T, _: UIScrollView, _: CGFloat) {}
+@inline(__always)
+private func finishDeleteSwipe<T: UIView>(_: T, _: UIScrollView, _: inout CGFloat) {}

@@ -1219,6 +1219,7 @@ fn seeded_restore_uses_the_logical_width_even_with_a_fixed_clip() -> Result<()> 
 #[test]
 #[ignore = "needs an interactive Windows desktop with TSF"]
 fn seeded_visible_edit_does_not_wait_for_an_offscreen_paragraph() -> Result<()> {
+    let _desktop = isolated::enter()?;
     let window = window()?;
     let hwnd = window.0;
     show(hwnd)?;
@@ -1385,6 +1386,7 @@ fn seeded_movement_can_enter_an_unmeasured_neighbor() -> Result<()> {
 #[ignore = "needs an interactive Windows desktop"]
 fn seeded_queued_keys_load_only_the_neighbor_they_enter() -> Result<()> {
     use Motion::*;
+    let _desktop = isolated::enter()?;
     let window = window()?;
     let hwnd = window.0;
     show(hwnd)?;

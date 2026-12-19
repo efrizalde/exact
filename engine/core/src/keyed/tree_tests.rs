@@ -257,13 +257,57 @@ fn small_order_and_keyed_rows_promote_and_preserve_ranks_and_isolation() {
 }
 
 #[test]
+fn seeded_bound_field_capacity_excludes_text_and_test_id() {
+    use crate::scene_delta::StringProperty;
+    for width in [0, 1, 10] {
+        let mut fields = vec![
+            (Field::Text, 50),
+            (Field::String(StringProperty::TestId), 51),
+        ];
+        fields.extend((0..width).map(|i| (Field::HostStyle(i), i)));
+        let rows = [(9, &[(Field::Text, 52)][..]), (2, &fields[..]), (5, &[])];
+        let mut nodes = Declarations::default();
+        for (id, row) in rows {
+            nodes
+                .resolve(
+                    id,
+                    |out| {
+                        out.extend_from_slice(row);
+                        Ok(LayoutKind::Container)
+                    },
+                    |binding| Ok::<_, ()>(u32::from(binding)),
+                )
+                .unwrap();
+        }
+        for (id, row) in rows {
+            let entry = nodes.resolve(id, |_| Err(()), |_| Err(())).unwrap();
+            assert!(nodes
+                .fields(entry)
+                .iter()
+                .map(|f| (f.field, f.binding))
+                .eq(row.iter().copied()));
+        }
+        let entry = nodes.resolve(2, |_| Err(()), |_| Err(())).unwrap();
+        let node = nodes
+            .evaluate(entry, 2, String::from("k"), |f| Ok::<_, ()>(Some(f.body)))
+            .unwrap();
+        assert_eq!((node.row.text, node.row.test_id), (Some(50), Some(51)));
+        assert_eq!(node.fields.len(), usize::from(width));
+        assert_eq!(node.fields.capacity(), node.fields.len());
+        for (i, pair) in node.fields.into_iter().enumerate() {
+            assert_eq!(pair, (Field::HostStyle(i as u16), Some(i as u32)));
+        }
+    }
+}
+
+#[test]
 fn a_second_insert_at_the_front_keeps_each_binding_with_its_row() {
     let mut session = CoreSession::new(1);
     session.set_layout_driver(Some(Box::new(
         crate::layout_seam::tests::MockDriver::default(),
     )));
-    let insert = |key: &str| Placed::Insert {
-        at: 0,
+    let insert = |at, key: &str| Placed::Insert {
+        at,
         node: Node {
             row: Row {
                 key: key.into(),
@@ -290,19 +334,25 @@ fn a_second_insert_at_the_front_keeps_each_binding_with_its_row() {
             let ids = place(
                 turn,
                 parent,
-                vec![insert("first"), insert("second")],
+                vec![insert(0, "first"), insert(1, "next"), insert(0, "second")],
                 &Instances::default(),
                 &mut live,
                 String::as_str,
                 String::eq,
                 |_, _, _, _| Ok(()),
             )?;
+            let batch = turn.session.scratch.splices.last().unwrap();
+            assert_eq!(batch.parent, parent);
+            assert_eq!(batch.edits.len(), 2);
+            for (edit, run) in batch.edits.iter().zip([&ids[..2], &ids[2..]]) {
+                assert!(matches!(edit, SpliceEdit::Replace { index: 0, remove: 0, insert } if insert == run));
+            }
             Ok((parent, ids))
         })
         .unwrap();
     let order: Vec<_> = session.collection(parent).unwrap().iter().collect();
-    assert_eq!(ids, [order[1], order[0]]);
-    for (id, key) in ids.into_iter().zip(["first", "second"]) {
+    assert_eq!(ids, [order[1], order[2], order[0]]);
+    for (id, key) in ids.into_iter().zip(["first", "next", "second"]) {
         assert_eq!(live.fields(id), &[(Field::Role, Some(String::from(key)))]);
     }
 }

@@ -706,7 +706,7 @@ pub struct ChildSplice {
 pub(crate) struct SpliceBatch {
     pub base: SceneBase,
     pub parent: SlotId,
-    pub edits: Vec<SpliceEdit>,
+    pub edits: crate::splices::StagedEdits,
 }
 #[derive(Clone)]
 struct EditRecord {

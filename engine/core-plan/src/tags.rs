@@ -222,3 +222,93 @@ pub(super) fn defaults<const REGIONAL: bool>(p: &Plan, n: &NodesRow, rules: &mut
         _ => {}
     }
 }
+
+/// Only a lone heading at the top of a sheet gets the platform layout. A
+/// branch or component beside the heading can introduce another child later.
+pub(crate) fn sheet_headers(p: &Plan) -> alloc::collections::BTreeSet<u32> {
+    use crate::sites::literal_prop;
+    let word = |node: &NodesRow, prop| literal_prop(p, node, prop).map(|id| p.str(id));
+    let plain = |node: &NodesRow| {
+        !node.bindings.iter().any(|id| {
+            let b = p.binding(id);
+            b.written
+                && (b.kind == BindingKind::Style
+                    || b.kind == BindingKind::Prop && b.id == PropId::FontShorthand as u16)
+        })
+    };
+    let mut headers = alloc::collections::BTreeSet::new();
+    for title in p.nodes.iter() {
+        let Some(id) = title.parent else { continue };
+        if title.order != 0
+            || title.node_type != NodeType::Text as u8
+            || word(&title, PropId::AccessibilityRole) != Some("heading")
+        {
+            continue;
+        }
+        let header = p.node(id);
+        let Some(parent) = header.parent else {
+            continue;
+        };
+        if header.order != 0
+            || word(&header, PropId::SemanticTag) != Some("header")
+            || !plain(&header)
+            || !plain(&title)
+        {
+            continue;
+        }
+        if crate::native_tables::sheet_dialog(p, &p.node(parent)) {
+            headers.insert(id.0);
+        }
+    }
+    if !headers.is_empty() {
+        for parent in p
+            .nodes
+            .iter()
+            .filter(|n| n.order != 0)
+            .filter_map(|n| n.parent)
+            .chain(p.regions.iter().filter_map(|r| r.parent))
+            .chain(p.component_uses.iter().filter_map(|u| u.parent))
+            .chain(p.component_slots.iter().filter_map(|s| s.parent))
+        {
+            headers.remove(&parent.0);
+        }
+    }
+    headers
+}
+
+pub(crate) type SheetHeaders = dyn Fn(u32) -> Option<StyleSite>;
+pub(crate) type PrepareHeaders = fn(&Plan) -> Option<Box<SheetHeaders>>;
+
+pub(crate) fn prepare_headers(p: &Plan) -> Option<Box<SheetHeaders>> {
+    use exact_core::style_ir::{Align, Display};
+    let declarations = sheet_headers(p);
+    if declarations.is_empty() {
+        return None;
+    }
+    const JUSTIFY_CENTER: V = V::Keyword(3);
+    const TEXT_CENTER: V = V::Keyword(2);
+    const BORDER_BOX: V = V::Keyword(1);
+    // Keep the heading clear of the corners when it wraps past the minimum height.
+    let rules = [
+        (P::DISPLAY, V::Display(Display::Flex)),
+        (P::ALIGN, V::Align(Align::Center)),
+        (P::JUSTIFY, JUSTIFY_CENTER),
+        (P::TEXT_ALIGN, TEXT_CENTER),
+        (P::BOX_SIZING, BORDER_BOX),
+        (P::MIN_HEIGHT, V::Length(56 * 64)),
+        (P::PAD_LEFT, V::Length(20 * 64)),
+        (P::PAD_RIGHT, V::Length(20 * 64)),
+        (P::PAD_TOP, V::Length(12 * 64)),
+        (P::PAD_BOTTOM, V::Length(12 * 64)),
+    ]
+    .map(|(property, value)| StyleRule {
+        property,
+        // UIKit needs the alignment in the text row to centre wrapped lines.
+        operand: StyleOperand::binding(value, property == P::TEXT_ALIGN),
+        ..StyleRule::initial_content_box()
+    });
+    let style = StyleSite::new(StyleIr::compile(&rules).expect("sheet header defaults"));
+    Some(Box::new(move |id| {
+        declarations.contains(&id).then(|| style.clone())
+    }))
+}

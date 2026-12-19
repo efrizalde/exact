@@ -11,10 +11,20 @@ use exact_core::style_ir::{
 };
 use exact_plan::{BindingKind, BindingsRow, Plan, Value};
 
+impl Links {
+    pub(crate) fn sheet_headers(self, p: &Plan) -> Option<Box<crate::tags::SheetHeaders>> {
+        if !self.admission_host().uikit_viewport(self.style_column) {
+            return None;
+        }
+        (self.native?.sheet_headers?)(p)
+    }
+}
+
 /// A plan without retained style operands carries only the absent pointer.
 pub(crate) struct Mounted {
     pub(crate) plan: PlanRef,
     pub(crate) paint: Option<crate::paint::PaintRows>,
+    sheet_headers: Option<Box<crate::tags::SheetHeaders>>,
     pub(crate) values: Option<Box<dyn Baked>>,
     pub(crate) dynamic: Option<(
         &'static crate::StyleUnit,
@@ -22,10 +32,23 @@ pub(crate) struct Mounted {
     )>,
 }
 pub(crate) trait Operands {
+    fn sheet_headers(&self) -> Option<&crate::tags::SheetHeaders>;
     fn paint(&self) -> Option<&crate::paint::PaintRows>;
     fn values(&self) -> Option<&dyn Baked>;
 }
+pub(crate) fn sheet_headers<const SELECT: u32>(
+    styles: Option<&dyn Operands>,
+) -> Option<&crate::tags::SheetHeaders> {
+    if SELECT & crate::MOUNTED_STYLE == 0 {
+        return None;
+    }
+    styles.and_then(|s| s.sheet_headers())
+}
+
 impl Operands for Mounted {
+    fn sheet_headers(&self) -> Option<&crate::tags::SheetHeaders> {
+        self.sheet_headers.as_deref()
+    }
     fn paint(&self) -> Option<&crate::paint::PaintRows> {
         self.paint.as_ref()
     }
@@ -143,14 +166,18 @@ pub(crate) fn mount_operands(
         }
         dynamic = (!map.is_empty()).then_some((unit, map));
     }
-    (paint.is_some() || values.is_some() || dynamic.is_some()).then(|| {
-        Box::new(Mounted {
-            plan: p.clone(),
-            paint,
-            values,
-            dynamic,
-        }) as _
-    })
+    let sheet_headers = links.sheet_headers(p);
+    (paint.is_some() || values.is_some() || dynamic.is_some() || sheet_headers.is_some()).then(
+        || {
+            Box::new(Mounted {
+                plan: p.clone(),
+                sheet_headers,
+                paint,
+                values,
+                dynamic,
+            }) as _
+        },
+    )
 }
 
 pub type Prepare = fn(&Plan, Links) -> Option<Box<dyn Baked>>;

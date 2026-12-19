@@ -55,6 +55,13 @@ enum Kind {
     Fork(Rope, Rope),
 }
 impl Rope {
+    fn children_span(ids: &[SlotId], len: u32) -> Self {
+        Self::leaf(Span {
+            source: Source::Children(Rc::from(ids)),
+            start: 0,
+            len,
+        })
+    }
     fn leaf(span: Span) -> Self {
         if span.len == 0 {
             return Self::default();
@@ -362,6 +369,69 @@ pub enum SpliceEdit {
         dest_after_removal: u32,
     },
 }
+// A parent often has a single edit. Keep that edit in the turn's reusable
+// batch buffer until an additional edit needs a separate slice.
+pub(crate) enum StagedEdits {
+    One(SpliceEdit),
+    Many(Vec<SpliceEdit>),
+}
+impl StagedEdits {
+    pub(crate) fn append<const N: usize>(
+        &mut self,
+        edits: [SpliceEdit; N],
+    ) -> Result<(), CoreFault> {
+        match self {
+            Self::Many(v) if v.is_empty() && N == 1 => {
+                *self = Self::One(edits.into_iter().next().unwrap());
+            }
+            Self::Many(v) => {
+                v.try_reserve(N)?;
+                v.extend(edits);
+            }
+            Self::One(_) => {
+                let mut all = Vec::new();
+                all.try_reserve(1 + N)?;
+                let Self::One(first) = core::mem::replace(self, Self::Many(Vec::new())) else {
+                    unreachable!()
+                };
+                all.push(first);
+                all.extend(edits);
+                *self = Self::Many(all);
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn last_mut(&mut self) -> Option<&mut SpliceEdit> {
+        match self {
+            Self::One(edit) => Some(edit),
+            Self::Many(v) => v.last_mut(),
+        }
+    }
+    pub(crate) fn truncate(&mut self, len: usize) {
+        match self {
+            Self::One(_) if len == 0 => *self = Self::Many(Vec::new()),
+            Self::One(_) => {}
+            Self::Many(v) => v.truncate(len),
+        }
+    }
+}
+impl core::ops::Deref for StagedEdits {
+    type Target = [SpliceEdit];
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::One(edit) => core::slice::from_ref(edit),
+            Self::Many(v) => v,
+        }
+    }
+}
+#[cfg(test)]
+impl<'a> IntoIterator for &'a StagedEdits {
+    type Item = &'a SpliceEdit;
+    type IntoIter = core::slice::Iter<'a, SpliceEdit>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
 pub struct TurnSplices<'a> {
     pub base: SceneBase,
     pub parent: SlotId,
@@ -376,15 +446,36 @@ pub struct D2Splice {
     pub remove_count: u32,
     pub inserted_slice: Vec<SlotId>,
 }
+// Keep a uniform origin inline until an edit needs to split it.
+#[derive(Clone)]
+enum Origins {
+    Base,
+    Inserted,
+    Edited(Rope),
+    // Preserve original identities while base spans are temporarily out of order.
+    Moved { spans: Rope, originals: Rope },
+}
+impl Origins {
+    fn span(&self, len: u32) -> Span {
+        let source = match self {
+            Self::Base => Source::Base,
+            Self::Inserted => Source::Insert,
+            Self::Edited(_) | Self::Moved { .. } => unreachable!(),
+        };
+        Span {
+            source,
+            start: 0,
+            len,
+        }
+    }
+}
 #[derive(Clone)]
 pub struct PendingSplices {
     pub(crate) base: SceneBase,
     parent: SlotId,
     base_len: u32,
     order: ChildOrder,
-    spans: Rope,
-    // Preserve original identities while base spans are temporarily out of order.
-    moved: Option<Rope>,
+    origins: Origins,
     /// Seeds a list taken at its own head (`1190/splice-replay`).
     #[cfg(test)]
     pub(crate) replays: bool,
@@ -395,9 +486,13 @@ pub struct PendingSplices {
 impl PendingSplices {
     pub(crate) async fn drop_async(self) {
         self.order.drop_async().await;
-        self.spans.drop_async().await;
-        if let Some(moved) = self.moved {
-            moved.drop_async().await;
+        match self.origins {
+            Origins::Base | Origins::Inserted => {}
+            Origins::Edited(spans) => spans.drop_async().await,
+            Origins::Moved { spans, originals } => {
+                spans.drop_async().await;
+                originals.drop_async().await;
+            }
         }
     }
     pub fn new(base: SceneBase, parent: SlotId, order: ChildOrder) -> Self {
@@ -406,13 +501,8 @@ impl PendingSplices {
             base,
             parent,
             base_len,
-            moved: None,
             order,
-            spans: Rope::leaf(Span {
-                source: Source::Base,
-                start: 0,
-                len: base_len,
-            }),
+            origins: Origins::Base,
             #[cfg(test)]
             replays: false,
             #[cfg(test)]
@@ -422,12 +512,28 @@ impl PendingSplices {
     pub fn order(&self) -> &ChildOrder {
         &self.order
     }
+    fn visit_spans(&self, f: &mut impl FnMut(&Span, u32, u32)) {
+        let len = self.order.len();
+        if let Origins::Edited(spans) | Origins::Moved { spans, .. } = &self.origins {
+            spans.visit(0, len, f);
+        } else if len != 0 {
+            f(&self.origins.span(len), 0, len);
+        }
+    }
     pub fn encoded_len(&self) -> usize {
-        let Some(n) = &self.spans.0 else {
+        let spans = match &self.origins {
+            Origins::Base => return 0,
+            Origins::Inserted => {
+                let len = self.order.len() as usize;
+                return usize::from(self.base_len > 0 || len > 0) * 21 + len * 8;
+            }
+            Origins::Edited(spans) | Origins::Moved { spans, .. } => spans,
+        };
+        let Some(n) = &spans.0 else {
             return usize::from(self.base_len > 0) * 21;
         };
-        let first = self.spans.end(false).unwrap();
-        let last = self.spans.end(true).unwrap();
+        let first = spans.end(false).unwrap();
+        let last = spans.end(true).unwrap();
         let head = matches!(first.source, Source::Base) && first.start == 0;
         let tail = matches!(last.source, Source::Base) && last.start + last.len == self.base_len;
         let records = n.retains + 1 - u32::from(head) - u32::from(tail);
@@ -441,7 +547,7 @@ impl PendingSplices {
             return false;
         }
         let (mut at, mut same) = (0, true);
-        self.spans.visit(0, self.spans.len(), &mut |s, i, len| {
+        self.visit_spans(&mut |s, i, len| {
             same &= match s.source {
                 Source::Base => s.start + i == at,
                 _ => (at..at + len).all(|k| {
@@ -472,7 +578,7 @@ impl PendingSplices {
                 });
             }
         };
-        self.spans.visit(0, self.spans.len(), &mut |s, _, len| {
+        self.visit_spans(&mut |s, _, len| {
             if matches!(s.source, Source::Base) {
                 emit(kept, pos, s.start - old);
                 old = s.start + len;
@@ -513,6 +619,32 @@ pub fn coalesce_splices(
         return Err(CoreFault::StaleBase);
     }
     let mut p = pending.clone();
+    p.base.head = turn.head;
+    // A whole replacement retains no origin, even after a move. Keep the
+    // acknowledged length so the records still remove the original children.
+    if let [SpliceEdit::Replace {
+        index: 0,
+        remove,
+        insert,
+    }] = turn.edits
+    {
+        if *remove == p.order.len() {
+            let len = u32::try_from(insert.len()).map_err(|_| CoreFault::IntegerOverflow)?;
+            p.order = ChildOrder(match insert.as_slice() {
+                [] => OrderRepr::Empty,
+                [id] => OrderRepr::One(*id),
+                [a, b] => OrderRepr::Two([*a, *b]),
+                ids => OrderRepr::Rope(Rope::children_span(ids, len)),
+            });
+            p.origins = Origins::Inserted;
+            return Ok(p);
+        }
+    }
+    let (mut spans, mut moved) = match p.origins {
+        Origins::Edited(spans) => (spans, None),
+        Origins::Moved { spans, originals } => (spans, Some(originals)),
+        whole => (Rope::leaf(whole.span(p.order.len())), None),
+    };
     let mut order_rope = p.order.to_rope();
     let mut next = 0;
     while let Some(edit) = turn.edits.get(next) {
@@ -573,21 +705,16 @@ pub fn coalesce_splices(
                 (order_rope.len() - count)
                     .checked_add(len)
                     .ok_or(CoreFault::IntegerOverflow)?;
-                let new = Rope::leaf(Span {
-                    source: Source::Children(Rc::from(insert)),
-                    start: 0,
-                    len,
-                });
-                order_rope.replace(index, count, new);
+                order_rope.replace(index, count, Rope::children_span(insert, len));
                 let insertion = Rope::leaf(Span {
                     source: Source::Insert,
                     start: 0,
                     len,
                 });
-                if let Some(origins) = &mut p.moved {
+                if let Some(origins) = &mut moved {
                     origins.replace(index, count, insertion.clone());
                 }
-                p.spans.replace(index, count, insertion);
+                spans.replace(index, count, insertion);
             }
             SpliceEdit::Move {
                 dest_after_removal: dest,
@@ -599,13 +726,13 @@ pub fn coalesce_splices(
                 if *dest == index || count == 0 {
                     continue;
                 }
-                let origins = p.moved.get_or_insert_with(|| p.spans.clone());
+                let origins = moved.get_or_insert_with(|| spans.clone());
                 let carried = origins.replace(index, count, Rope::default());
                 origins.replace(*dest, 0, carried);
                 let cut = order_rope.replace(index, count, Rope::default());
                 order_rope.replace(*dest, 0, cut);
-                p.spans.replace(index, count, Rope::default());
-                p.spans.replace(
+                spans.replace(index, count, Rope::default());
+                spans.replace(
                     *dest,
                     0,
                     Rope::leaf(Span {
@@ -618,12 +745,13 @@ pub fn coalesce_splices(
         }
     }
     p.order = ChildOrder::from_rope(order_rope);
-    if p.moved
-        .as_ref()
-        .is_some_and(|r| r.0.as_ref().is_none_or(|n| n.monotone))
-    {
-        p.spans = p.moved.take().unwrap();
-    }
-    p.base.head = turn.head;
+    p.origins = match moved {
+        Some(r) if r.0.as_ref().is_some_and(|n| !n.monotone) => Origins::Moved {
+            spans,
+            originals: r,
+        },
+        Some(r) => Origins::Edited(r),
+        None => Origins::Edited(spans),
+    };
     Ok(p)
 }

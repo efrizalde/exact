@@ -35,6 +35,8 @@ impl IosAdmissionRefusal {
 
 const ROTATION_HINT: &str = "On macOS, use a literal rotation around z. On iOS, use one rotate declaration with a literal angle or a Boolean choice between literal angles. If the guard reads a component prop, rotate a wrapper in the caller. Give the dataset literal keys and vary only their values. On a gesture node, rotate around the z axis. Move nonzero rotations off the transformDragFor handle and its ancestors.";
 
+const TRANSITION_HINT: &str = "Use a literal transition list or `none`. On iOS, you can choose among literal lists with the same properties and delay per property. Vary only duration and supported easing, such as `linear` or `ease-out`.";
+
 const SCALE_ORIGIN_HINT: &str = "Remove `transform-origin` from this node. For a scale pivot on iOS or macOS, put `scale` and a literal `transform-origin` on a wrapper. Keep rotation, translation, gestures and layout transitions on the child.";
 
 pub const CONTROL_SIZE_HINT: &str = "Choose small, regular or large for a plain, bordered or bordered-prominent button. With host.ios.minimumOS of 26.0 or later, you can also use glass, prominent-glass, clear-glass or prominent-clear-glass.";
@@ -42,6 +44,7 @@ pub const CONTROL_SIZE_HINT: &str = "Choose small, regular or large for a plain,
 /// Maps well-known refused admission keys to concrete author guidance (`LLP 1258.003` D4.3).
 pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
     for (key, hint) in [
+        ("value.style.transition", TRANSITION_HINT),
         ("value.style.rotate_axis", ROTATION_HINT),
         ("value.style.rotate", ROTATION_HINT),
         ("value.style.transform_origin", SCALE_ORIGIN_HINT),
@@ -50,7 +53,9 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
         ("value.style.resize", "use literal `resize=\"none\"` on a textarea or omit `resize` to leave sizing to layout"),
         ("style.backdrop_filter", "use `backgroundMaterial=\"thin\"` (or `\"regular\"` / `\"thick\"` / `\"ultra-thin\"`) for a system material or its translucent fallback"),
         ("list.window-insets", "put padding and gap on the row wrapper inside the virtualized `<list>` rather than `padding`/`gap` directly on `<list>`"),
+        ("handlers.event.intersect", "For paging, put `reachend=` on a `list virtualized=true` with one direct keyed `for`. The action receives no visibility record. To read offsets, put `scroll=` on the scroller."),
         ("handlers.event.transformgeometry", r#"If you only need the release, remove `transformDragFor` and `transformgeometry`. Put `gesture="photo-transform()"` and `transformrelease=` on the moving element."#),
+        ("handlers.scrolldragstart-target", "attach `scrolldragstart=` to a `scroll` or `list`"),
         ("handlers.refresh-target", "attach `refresh=` only on `<scroll>` or `<list>` nodes"),
         ("value.prop.navigationDetent", "use ascending space-separated sheet heights such as `medium large`, `45% large`, `300 large` or `fit-content large` in every branch"),
         ("value.prop.navigationGrabber", "choose `visible`, `hidden` or `auto` in every branch"),
@@ -287,8 +292,8 @@ pub fn check_ios_plan(
     }
     for r in crate::selection::kind_refusals(plan, canvas || has_world) {
         refusals.push(IosAdmissionRefusal {
+            message: r.message(),
             key: Some(r.key),
-            message: format!("UIKit cannot present {}. {}", r.description, r.guidance),
             guidance: Some(r.guidance),
             nodes: r.nodes,
             binding: None,
@@ -332,6 +337,8 @@ pub fn check_ios_plan(
                 format!("Remove {attr} from this node or use a product without a Canvas drawer.")
             } else if matches!(name, "rotate" | "rotate_axis") {
                 ROTATION_HINT.into()
+            } else if name == "transition" {
+                TRANSITION_HINT.into()
             } else if name == "transform_origin" {
                 SCALE_ORIGIN_HINT.into()
             } else {

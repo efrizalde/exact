@@ -170,6 +170,68 @@ fn core_engine_carries_authored_accessibility_state_directly() {
     assert_eq!(held.role(named(&held, "Details")), Some(Role::Tab));
 }
 
+#[cfg(exact_vectors)]
+#[test]
+fn an_svg_changes_its_name_and_becomes_decorative_in_place() {
+    let plan = contract::compile(
+        r#"component App:
+  state label = "Food"
+  action change:
+    label = (label == "Food" ? "Lunch" : (label == "Lunch" ? "" : "Food"))
+  view:
+    column:
+      for food in ["First", "Second"] key=food:
+        svg width=30 height=30 viewBox="0 0 30 30" aria-label=(food == "First" ? label : food):
+          circle cx=15 cy=15 r=10 fill="red"
+      button "Change" press=change
+"#,
+    )
+    .unwrap();
+    let mut s =
+        Session::boot::<true>(&plan.encode(), 1, 390., 800., 17., Box::new(Measured)).unwrap();
+    let mut held = Snapshot::default();
+    presented(&mut s, &mut held);
+    let chart = named(&held, "Food");
+    let other = named(&held, "Second");
+    let key = held.item(chart).unwrap().node.key();
+    assert_eq!(held.role(chart), Some(Role::Image));
+    for (name, role) in [
+        ("Lunch", Role::Image),
+        ("", Role::None),
+        ("Food", Role::Image),
+    ] {
+        let delta = press(&mut s, &mut held, "Change");
+        assert!(delta.vectors.is_empty());
+        assert_eq!(held.item(chart).unwrap().node.key(), key);
+        assert_eq!(held.name(chart).as_deref(), Some(name));
+        assert_eq!(held.role(chart), Some(role));
+        assert_eq!(held.name(other).as_deref(), Some("Second"));
+        assert_eq!(held.role(other), Some(Role::Image));
+    }
+}
+
+#[test]
+fn labelled_artwork_has_one_authored_image_role_without_an_image_node() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column role="img" aria-label="Chart":
+      text "Example"
+"#,
+    )
+    .unwrap();
+    let mut s =
+        Session::boot::<true>(&plan.encode(), 1, 390., 800., 17., Box::new(Measured)).unwrap();
+    let mut held = Snapshot::default();
+    presented(&mut s, &mut held);
+    let chart = named(&held, "Chart");
+    assert_eq!(held.role(chart).unwrap().name(), "image");
+    let item = held.item(chart).unwrap();
+    assert_eq!(item.node.kind, exact_scene::Kind::Box as u32);
+    assert_eq!(item.children.len(), 1);
+    assert_eq!(held.name(item.children[0]).as_deref(), Some("Example"));
+}
+
 #[test]
 fn checked_buttons_present_on_uikit_and_toggle_in_place() {
     for (name, role) in [("switch", Role::Switch), ("checkbox", Role::Checkbox)] {

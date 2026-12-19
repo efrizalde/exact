@@ -1083,3 +1083,51 @@ fn markdown_labels_select_paragraph_styles_without_font_declarations() {
     assert!(!uses_styles(r#"markup="none""#));
     assert!(!uses_styles(""));
 }
+
+#[test]
+fn transition_choices_preserve_properties_and_delays() {
+    let source = |other: &str| {
+        format!(
+            r#"component App:
+  state on = false
+  view:
+    view transition=(on ? "opacity 1s linear 50ms, scale 300ms" : "{other}")
+"#
+        )
+    };
+    for (other, allowed) in [
+        (
+            "scale 200ms, opacity 100ms, opacity 500ms ease-out 50ms",
+            true,
+        ),
+        ("opacity 1s linear 50ms, scale 300ms", true),
+        ("none", true),
+        ("opacity 1s linear 50ms", false),
+        ("scale 1s, opacity 1s", false),
+        ("scale 1s steps(2, end), opacity 1s 50ms", false),
+    ] {
+        let plan = contract::compile(&source(other)).unwrap();
+        assert_eq!(style_refusals(&plan).is_empty(), allowed, "{other}");
+        assert_eq!(
+            exact_core_link::emit_uikit(&plan, false, false, true, true).is_ok(),
+            allowed,
+            "{other}"
+        );
+    }
+    let open = contract::compile(
+        r#"component App:
+  state timing = "opacity 200ms"
+  action change:
+    timing = timing + " "
+  view:
+    button "Change" press=change transition=timing
+"#,
+    )
+    .unwrap();
+    assert_eq!(style_refusals(&open), vec![(0, "transition")]);
+    let (_, hint) = crate::admit::format_refusal_guidance("value.style.transition");
+    let hint = hint.unwrap();
+    for limit in ["literal", "properties", "delay", "none"] {
+        assert!(hint.contains(limit));
+    }
+}

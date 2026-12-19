@@ -492,7 +492,7 @@ where
     }
 
     #[cfg(exact_native)]
-    pub(super) fn validate_refresh_input(
+    pub(super) fn validate_scroll_action(
         &self,
         target: Option<Target>,
         request: u64,
@@ -511,14 +511,15 @@ where
     }
 
     #[cfg(exact_native)]
-    pub(super) fn dispatch_native_refresh(
+    pub(super) fn dispatch_scroll_action(
         &mut self,
         target: Target,
+        event: EventKind,
         request: u64,
         value: &str,
         writes: &mut Vec<Write>,
     ) -> Verdict {
-        if let Some(verdict) = self.validate_refresh_input(Some(target), request, value) {
+        if let Some(verdict) = self.validate_scroll_action(Some(target), request, value) {
             return verdict;
         }
         let Some(id) = self.live_native_slot(target, true) else {
@@ -529,12 +530,12 @@ where
                 .sites
                 .site(s.core(), id)
                 .is_some_and(|(k, _)| k == Kind::Scroll)
-                && s.handler(id, exact_plan::EventKind::Refresh).is_some()
+                && s.handler(id, event).is_some()
         });
         if !accepts {
             return Verdict::Dropped;
         }
-        self.deliver_action(id, exact_plan::EventKind::Refresh, None, writes)
+        self.deliver_action(id, event, None, writes)
     }
 
     /// Dispatch an input already checked against a companion scene publisher.
@@ -586,9 +587,12 @@ where
                 {
                     return Verdict::AppRefused;
                 }
-                if *kind == exact_scene::NativeEvent::Refresh {
+                if matches!(
+                    kind,
+                    exact_scene::NativeEvent::Refresh | exact_scene::NativeEvent::ScrollDragStart
+                ) {
                     if let Some(verdict) =
-                        self.validate_refresh_input(Some(target), *request, value)
+                        self.validate_scroll_action(Some(target), *request, value)
                     {
                         return verdict;
                     }
@@ -641,11 +645,11 @@ where
             }
             #[cfg(exact_native)]
             Event::Native {
-                kind: exact_scene::NativeEvent::Refresh,
+                kind: exact_scene::NativeEvent::Refresh | exact_scene::NativeEvent::ScrollDragStart,
                 request,
                 ref value,
                 ..
-            } if self.validate_refresh_input(None, request, value).is_some() => {
+            } if self.validate_scroll_action(None, request, value).is_some() => {
                 return Verdict::AppRefused;
             }
             Event::Observed { record, .. } => {
@@ -693,14 +697,13 @@ where
             }
             if let Event::Native {
                 target,
-                kind: exact_scene::NativeEvent::Refresh,
+                kind:
+                    kind @ (exact_scene::NativeEvent::Refresh
+                    | exact_scene::NativeEvent::ScrollDragStart),
                 ..
             } = &event
             {
-                if self
-                    .navigable(*target, exact_scene::NativeEvent::Refresh)
-                    .is_none()
-                {
+                if self.navigable(*target, *kind).is_none() {
                     return Err(Verdict::Dropped);
                 }
             }
@@ -748,49 +751,7 @@ where
                 {
                     return Err(Verdict::AppRefused);
                 }
-                let allowed = matches!(
-                    kind,
-                    exact_scene::NativeEvent::Navigate
-                        | exact_scene::NativeEvent::Activate
-                        | exact_scene::NativeEvent::Close
-                        | exact_scene::NativeEvent::RequestClose
-                        | exact_scene::NativeEvent::Focus
-                        | exact_scene::NativeEvent::Blur
-                        | exact_scene::NativeEvent::Key
-                        | exact_scene::NativeEvent::HoverEnter
-                        | exact_scene::NativeEvent::HoverLeave
-                        | exact_scene::NativeEvent::SwipeRight
-                        | exact_scene::NativeEvent::SwipeLeft
-                        | exact_scene::NativeEvent::PointerDown
-                        | exact_scene::NativeEvent::PointerMove
-                        | exact_scene::NativeEvent::PointerUp
-                        | exact_scene::NativeEvent::DetentRelease
-                        | exact_scene::NativeEvent::HeightRelease
-                        | exact_scene::NativeEvent::TransformRelease
-                        | exact_scene::NativeEvent::TransformGeometry
-                        | exact_scene::NativeEvent::DoubleTap
-                        | exact_scene::NativeEvent::LongPress
-                        | exact_scene::NativeEvent::Pan
-                        | exact_scene::NativeEvent::PanCancel
-                        | exact_scene::NativeEvent::PanRelease
-                        | exact_scene::NativeEvent::ReorderDrop
-                        | exact_scene::NativeEvent::Contextmenu
-                        | exact_scene::NativeEvent::DragStart
-                        | exact_scene::NativeEvent::DragEnd
-                        | exact_scene::NativeEvent::LocalDrop
-                        | exact_scene::NativeEvent::LocalDropPreviewed
-                        | exact_scene::NativeEvent::LocalEnter
-                        | exact_scene::NativeEvent::LocalOver
-                        | exact_scene::NativeEvent::LocalLeave
-                        | exact_scene::NativeEvent::ControlInput
-                        | exact_scene::NativeEvent::ControlChange
-                        | exact_scene::NativeEvent::Load
-                        | exact_scene::NativeEvent::ImageError
-                        | exact_scene::NativeEvent::Message
-                        | exact_scene::NativeEvent::Submit
-                        | exact_scene::NativeEvent::Refresh
-                ) || field_event(kind);
-                if revision != target.revision || generation != target.generation || !allowed {
+                if revision != target.revision || generation != target.generation {
                     return Err(Verdict::Dropped);
                 }
                 if self.navigable(target, kind).is_some() {
@@ -917,17 +878,6 @@ where
         }
         self.deliver_action(id, EventKind::Submit, None, writes)
     }
-}
-
-#[cfg(exact_native)]
-fn field_event(_kind: exact_scene::NativeEvent) -> bool {
-    #[cfg(exact_canvas_field_events)]
-    return matches!(
-        _kind,
-        exact_scene::NativeEvent::Focus | exact_scene::NativeEvent::Blur
-    );
-    #[cfg(not(exact_canvas_field_events))]
-    false
 }
 
 #[cfg(all(test, any(exact_native, not(exact_core_product))))]

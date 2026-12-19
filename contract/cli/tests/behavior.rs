@@ -29,6 +29,13 @@ mod action_bodies;
 mod duo_lab;
 
 #[test]
+fn watch_buttons_can_disable_reset_at_zero() {
+    let source = include_str!("../../../host/trials/watchos/Counter.contract");
+    let counter = contract_syntax::parse(source).unwrap();
+    contract::watch::check(&counter).unwrap();
+}
+
+#[test]
 fn conditional_description_uses_the_runner_region_links() {
     use exact_engine_api::{Engine, Viewport};
     let plan = contract::compile(
@@ -63,3 +70,78 @@ fn conditional_description_uses_the_runner_region_links() {
 
 #[path = "it/app_json.rs"]
 mod app_json;
+
+#[test]
+fn notification_targets_admit_only_bound_operations() {
+    let path = std::path::Path::new("tests/fixtures/standard_modules/reminders.contract");
+    let mut admitted = Vec::new();
+    for (imports, action) in [
+        (
+            "scheduleLocal",
+            r#"  action notify:
+    scheduleLocal(id="note", title="Review note")"#,
+        ),
+        (
+            "PushSubscription, subscribePush",
+            "  mutation registered as shape PushSubscription
+  action notify:
+    send registered = subscribePush()",
+        ),
+        (
+            "unsubscribePush",
+            "  action notify:
+    unsubscribePush()",
+        ),
+    ] {
+        let source = format!(
+            r#"use {imports} from "@exact/notifications"
+component App:
+{action}
+  view:
+    button "Notify" press=notify
+"#
+        );
+        let (plan, map) = contract::compile_path_source_mapped(path, &source).unwrap();
+        for target in ["web", "windows", "macos", "linux"] {
+            match contract::check_plan_target(&plan, target, Some(&map), path) {
+                Ok(()) => admitted.push((target, imports)),
+                Err(errors) => {
+                    assert_eq!(errors.len(), 1, "{errors:?}");
+                    let error = &errors[0];
+                    assert_eq!(error.id, "contract-module-target-unsupported");
+                    assert!(error.message.contains(target), "{error}");
+                    if target == "web" {
+                        assert!(error.message.contains("Remote push"), "{error}");
+                        assert!(error.message.contains("scheduleLocal"), "{error}");
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(admitted, [("web", "scheduleLocal")]);
+}
+
+#[test]
+fn the_scene_runner_needs_a_presenter_for_computed_outlines() {
+    let plan = contract::compile(
+        r#"component App:
+  state quiet = true
+  action toggle:
+    quiet = !quiet
+  view:
+    column:
+      input aria-label="Title" testId="title" outline-style=(quiet ? "none" : none)
+      button "Toggle" press=toggle testId="toggle"
+"#,
+    )
+    .unwrap();
+    let viewport = exact_engine_api::Viewport {
+        width: 200.,
+        height: 100.,
+        font: 16.,
+    };
+    let error = exact_runner::from_plan_viewport(plan, 1, viewport)
+        .err()
+        .unwrap();
+    assert!(error.contains("value.style.outline_style"), "{error}");
+}

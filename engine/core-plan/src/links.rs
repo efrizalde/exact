@@ -444,7 +444,7 @@ pub const CONTROLS: u32 = 1 << 21;
 pub const HOST_COMMANDS: u32 = 1 << 22;
 /// A session that can override the host's root font size.
 pub const ROOT_FONT: u32 = 1 << 30;
-/// Send a changed native scroll position to an authored action.
+/// Publish listeners for scroll position, completion and drag start.
 pub const SCROLL_ACTIONS: u32 = 1 << 31;
 /// Admission-only bit in `Links::property_mask` for a literal-colour target (LLP 1252 D2.2).
 /// The product's selection obtains this position from its column link.

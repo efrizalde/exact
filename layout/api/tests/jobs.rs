@@ -685,3 +685,45 @@ fn a_large_reply_is_checked_across_slices_before_it_can_be_reused() {
         }
     }
 }
+
+#[test]
+fn configured_questions_bypass_only_their_own_solver_pool() {
+    struct Counter(i32);
+    impl SolverFrame for Counter {
+        fn prepare_for_pool(&mut self) -> bool {
+            assert_ne!(self.0, 42, "configured solver entered the pool");
+            true
+        }
+
+        fn recycle(&mut self, _: NodeKey, _: &QuestionKind) -> bool {
+            self.0 += 1;
+            true
+        }
+
+        fn step(&mut self, ctx: &mut StepContext<'_>, _: &mut Budget) -> FrameStep {
+            let mut fragment = Fragment {
+                node: ctx.node,
+                key: ctx.key.unwrap(),
+                ..Default::default()
+            };
+            fragment.size.width = raw(self.0);
+            FrameStep::Finish(FrameAnswer::Layout(ctx.arena.insert(fragment)))
+        }
+    }
+    let mut tree = SimpleTree::default();
+    let [first, special, last] = [(); 3].map(|_| tree.insert(None, BoxStyle::default()));
+    let registry =
+        SolverRegistry::new(|_, _| Ok(Box::new(Counter(1)))).with_configured_factory(move |q| {
+            if q.node == special {
+                Some(Ok(Box::new(Counter(42))))
+            } else {
+                None
+            }
+        });
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry);
+    for (key, value) in [(first, 1), (special, 42), (last, 2)] {
+        start(&mut job, key);
+        let root = run(&mut job).root;
+        assert_eq!(job.arena().get(root).size.width, raw(value));
+    }
+}

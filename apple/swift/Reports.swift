@@ -152,14 +152,15 @@ extension SessionView: UIScrollViewDelegate {
     (scroll as? CompletionScroll)?.requestedAnimation = false
     reports.scrollingToTop.remove(id)
     if reports.pending[id]?.completed == true {
+      let generation = snapshot?.node(id)?.generation
       flushReports(finishedOnly: true)
-      guard views[id] === scroll else { return }
+      guard views[id] === scroll, snapshot?.node(id)?.generation == generation else { return }
     }
     reports.settleWork.removeValue(forKey: id)?.cancel()
     beginListGestureHook(self, scroll)
     let axis = mainAxis(scroll)
-    guard axis.valid else { return }
-    reports.lastOffset[id] = axis.origins
+    if axis.valid { reports.lastOffset[id] = axis.origins }
+    scrollDragStartHook(self, id)
   }
   func scrollViewDidScroll(_ scroll: UIScrollView) {
     let id = UInt32(clamping: scroll.tag)
@@ -440,6 +441,8 @@ private func checkRowRasterPendingScroll<T: UIView>(_: T, _: UIScrollView) {}
 private func startNearbyImagesHook<T: UIView>(_: T, _: UIScrollView, _: Double) {}
 @inline(__always)
 private func rebalanceImagePriorities<T: UIView>(_: T) {}
+@inline(__always)
+private func scrollDragStartHook<T: UIView>(_: T, _: UInt32) {}
 @inline(__always)
 private func beginListGestureHook<T: UIView>(_: T, _: UIScrollView) {}
 @inline(__always)

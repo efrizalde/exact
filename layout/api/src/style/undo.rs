@@ -259,11 +259,49 @@ impl SimpleTree {
         style: alloc::rc::Rc<BoxStyle>,
         crossed: &mut Vec<NodeKey>,
     ) -> NodeKey {
+        self.insert_box(parent, computed(style), Some(crossed))
+    }
+
+    pub(crate) fn clear_shared_dependencies(&mut self) {
+        self.shared_deps.clear();
+    }
+
+    // Only a scan that succeeded with an empty table can populate this cache.
+    // Every calculated length reads its entry, so adding entries cannot change a hit.
+    fn known_dimensions(&self, style: &alloc::rc::Rc<BoxStyle>) -> Option<SubtreeDeps> {
+        self.shared_deps
+            .iter()
+            .rev()
+            .find(|(key, _)| key.as_ptr() == alloc::rc::Rc::as_ptr(style))
+            .map(|(_, deps)| *deps)
+    }
+
+    fn dimensions(&mut self, style: &alloc::rc::Rc<BoxStyle>) -> SubtreeDeps {
+        use alloc::rc::Rc;
+        if Rc::strong_count(style) == 1 || !self.calc.expressions.is_empty() {
+            return style.dependencies(&self.calc);
+        }
+        if let Some(deps) = self.known_dimensions(style) {
+            return deps;
+        }
+        let deps = style.dependencies(&self.calc);
+        if self.shared_deps.len() == 8 {
+            self.shared_deps.remove(0);
+        }
+        self.shared_deps.push((Rc::downgrade(style), deps));
+        deps
+    }
+
+    pub(super) fn insert_box(
+        &mut self,
+        parent: Option<NodeKey>,
+        style: alloc::rc::Rc<BoxStyle>,
+        crossed: Option<&mut Vec<NodeKey>>,
+    ) -> NodeKey {
         if let Some(p) = parent {
             self.node(p);
         }
-        let style = computed(style);
-        let deps = style.dependencies(&self.calc);
+        let deps = self.dimensions(&style);
         let mut hints = Self::style_hints(&style, &self.calc, &deps);
         hints.node_flags = Self::compute_node_flags(&style, &self.plain_text, &self.calc, &deps);
         let refusal = style.admission(&self.plain_text, None);
@@ -306,15 +344,26 @@ impl SimpleTree {
                 KeywordUses::default(),
                 self.node(key).keyword_uses(),
             );
-            self.adjust_crossed(
-                Some(p),
-                SubtreeDeps::default(),
-                deps,
-                SubtreeHints::default(),
-                hints,
-                crossed,
-            );
-            self.touch_local(p);
+            if let Some(crossed) = crossed {
+                self.adjust_crossed(
+                    Some(p),
+                    SubtreeDeps::default(),
+                    deps,
+                    SubtreeHints::default(),
+                    hints,
+                    crossed,
+                );
+                self.touch_local(p);
+            } else {
+                self.adjust(
+                    Some(p),
+                    SubtreeDeps::default(),
+                    deps,
+                    SubtreeHints::default(),
+                    hints,
+                );
+                self.touch(p);
+            }
         }
         self.bump_natural_gen();
         key
@@ -337,7 +386,7 @@ impl SimpleTree {
     ) -> StyleChangeKind {
         let style = computed(style);
         let old = self.previous_box_deps(k);
-        let new = style.dependencies(&self.calc);
+        let new = self.dimensions(&style);
         if old == new {
             if let Some(p) = self.parent(k) {
                 let old_s = self.style(k);
@@ -747,7 +796,8 @@ impl SimpleTree {
             deps.available_block -= u32::from(n.has_leaf);
             return deps;
         }
-        n.style.dependencies(&self.calc)
+        self.known_dimensions(&n.style)
+            .unwrap_or_else(|| n.style.dependencies(&self.calc))
     }
 
     pub(crate) fn refresh_node_flags(&mut self, k: NodeKey, known: Option<SubtreeDeps>) {

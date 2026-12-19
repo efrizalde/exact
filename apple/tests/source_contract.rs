@@ -113,7 +113,7 @@ fn before_ios_17_identifier_containers_leave_the_voiceover_projection_alone() {
     assert!(!projection(&seed));
     assert!(identifiers.contains("view.accessibilityIdentifier = identifier"));
     let access = include_str!("../swift/Accessibility.swift");
-    assert!(access.contains("return [element] + (role.control ? [] : children())"));
+    assert!(access.contains("return [element] + (role.hidesChildren ? [] : children())"));
 }
 
 #[test]
@@ -552,8 +552,8 @@ fn chat_list_recycling_ime_keyboard_and_live_region_guards_hold() {
     for (name, src, needle) in [
         ("RowRecycle.swift", recycle, "resetRecycledVector("),
         ("RowRecycle.swift", recycle, "resetRecycledInput("),
-        ("RowRecycle.swift", recycle, "enqueueRecycledArchetype("),
-        ("RowRecycle.swift", recycle, "dequeueRecycledArchetype("),
+        ("RowRecycle.swift", recycle, "poolRemovedView("),
+        ("RowRecycle.swift", recycle, "takePooledView("),
         ("Host.swift", vectors, "func resetRecycledVector("),
         ("Field.swift", field, "func resetRecycledInput("),
         ("Field.swift", field, "markedTextRange != nil"),

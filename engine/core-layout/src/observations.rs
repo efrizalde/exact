@@ -142,10 +142,12 @@ impl CoreLayoutDriver {
         } else {
             state.containers.remove(&id);
         }
-        if let Some(report) = owner {
-            state.owners.insert(id, report);
-        } else {
-            state.owners.remove(&id);
+        let changed_space = match owner {
+            Some(report) => state.owners.insert(id, report).is_none(),
+            None => state.owners.remove(&id).is_some(),
+        };
+        if changed_space {
+            self.releafed.push(id);
         }
     }
 
@@ -285,7 +287,7 @@ impl CoreLayoutDriver {
     }
 
     pub(super) fn placed_box_offset(&self, slot: SlotId, meta: &NodeMeta) -> LayoutPoint {
-        let mut pos = self.dom_offset(meta);
+        let mut pos = self.dom_offset(slot, meta);
         if let Some(e) = self
             .observations
             .as_ref()

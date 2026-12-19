@@ -327,7 +327,7 @@ fn compile_loaded_lowered_with_holes(
     file: File,
     mut sources: sources::Sources,
     (capture, surfaces, profile, port, tier): Target,
-    warned: Option<&mut Vec<CompileError>>,
+    mut warned: Option<&mut Vec<CompileError>>,
     holes_out: Option<&mut TypedHoles>,
     refused: &mut sources::Refused,
 ) -> Result<(LoweredPlan, Option<SourceMap>), Vec<CompileError>> {
@@ -513,7 +513,7 @@ fn compile_loaded_lowered_with_holes(
         &serde_json::Value::Null
     };
     let assets = (Some(app_root.as_path()), Some(json));
-    let compiled = match warned {
+    let compiled = match warned.as_deref_mut() {
         Some(warned) => {
             let mut own = grants::check(&file, &app_root, strings.as_deref());
             own.extend(shortcut_warnings_with_manifest(
@@ -570,6 +570,9 @@ fn compile_loaded_lowered_with_holes(
     let lowered = match lowered {
         LoweredPlan::Ordinary(mut plan) => {
             finish(&mut plan)?;
+            if let (Some(warnings), Some(grants)) = (warned, &sources.fetch_grants) {
+                warnings.extend(grants.warning(&file, &plan, &app_root));
+            }
             LoweredPlan::Ordinary(plan)
         }
         LoweredPlan::Collection(collection, envelope)

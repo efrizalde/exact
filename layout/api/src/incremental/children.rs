@@ -1,7 +1,7 @@
 //! A solver may resume the placements it proved independent in its last layout.
 //! The bookmark owns no fragment. The accepted observation must still own that
 //! exact answer. Independent scroll rows can follow a change of port
-//! height or vertical padding without answering new layout questions.
+//! height or padding that preserves the width available to each row.
 use super::ObservedNode;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
@@ -121,7 +121,7 @@ impl Bookmarks {
             table.overlay(node, child)
         }
     }
-    // Only a vertical padding edit may carry the scroll proof into a
+    // Only a fixed padding edit may carry the scroll proof into a
     // new style epoch. Child edits still invalidate the saved run.
     pub fn restyle(
         &mut self,
@@ -134,7 +134,7 @@ impl Bookmarks {
             return;
         };
         if let Some(rows) = &mut mark.scroll {
-            if rows.epoch == tree.epoch(key) && only_vertical_padding(tree.style(key), next) {
+            if rows.epoch == tree.epoch(key) && only_fixed_padding(tree.style(key), next) {
                 rows.epoch = tree.turn();
                 return;
             }
@@ -156,9 +156,12 @@ impl Bookmarks {
     }
 }
 
-fn only_vertical_padding(old: &BoxStyle, next: &BoxStyle) -> bool {
+fn only_fixed_padding(old: &BoxStyle, next: &BoxStyle) -> bool {
     let mut prior = old.clone();
-    for edge in [0, 2] {
+    for edge in 0..4 {
+        if (edge == 1 || edge == 3) && old.padding[edge] == next.padding[edge] {
+            continue;
+        }
         for length in [old.padding[edge], next.padding[edge]] {
             if !matches!(length, LengthValue::Px(px) if px.is_finite() && px >= 0.) {
                 return false;
@@ -283,7 +286,7 @@ pub struct SavedChildren<'a> {
 }
 
 impl SavedChildren<'_> {
-    /// Only the fixed height, its percentage basis and vertical padding can change.
+    /// Only the fixed height, its percentage basis and padding can change.
     /// The solver proved that no child depends on that basis when it saved the rows.
     pub fn resized_scroll(&self) -> Option<(ChildList, Baselines, ScrollContent)> {
         let mark = self.mark;
@@ -293,10 +296,13 @@ impl SavedChildren<'_> {
             epoch,
         } = mark.scroll.as_deref()?;
         let obs = self.state.caches.observation(&self.node)?;
+        // A parent may keep its placement while this port publishes new rows.
+        // The replacement can supply the next move only if it owns this bookmark.
+        let replacement = self.state.patched_live.get(&self.node);
         if obs.accepted() != Some(mark.fragment)
             || obs.run_serial != mark.serial
             || obs.has_patched_descendant
-            || self.state.patched_live.contains_key(&self.node)
+            || replacement.is_some_and(|(live, _)| *live != mark.fragment)
             || mark.first != usize::MAX
             || !mark.overlays.is_empty()
         {
@@ -327,15 +333,22 @@ impl SavedChildren<'_> {
         })?;
         if changed {
             let style = self.tree.style(self.node);
-            let [top, _, bottom, _] = resolve_signed_edges(
+            let [top, right, bottom, left] = resolve_nonneg_edges(
                 &style.padding,
                 next.percent_basis[0],
                 self.tree.calc_table(),
             )
             .ok()?;
+            // Compare resolved deltas, since adding the two sides can saturate.
+            // Each row stays inside the content width. Its trailing flow edge
+            // includes the opposite padding, so its horizontal range is unchanged.
+            let dx = left - padding.left;
+            if dx != padding.right - right {
+                return None;
+            }
             let dy = top - padding.top;
             content.adjust_vertical_padding(dy, bottom - padding.bottom)?;
-            children.shift_y_from(arena, 0, dy);
+            children.shift_from(arena, 0, LayoutPoint { x: dx, y: dy });
             baselines.first = baselines.first.map(|y| y + dy);
             baselines.last = baselines.last.map(|y| y + dy);
         }

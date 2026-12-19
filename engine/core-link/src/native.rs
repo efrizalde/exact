@@ -224,17 +224,6 @@ fn capped_bodies(
     Ok(())
 }
 
-#[test]
-fn capped_bodies_check_jump_targets_after_selecting_the_handlers() {
-    let mut code = exact_plan::asm::Asm::new();
-    let start = code.label();
-    code.place(start).jump(start);
-    let wire = code.finish();
-    let bodies = BTreeSet::from([exact_plan::CodeSlice::borrowed(&wire)]);
-    let err = capped_bodies(&mut String::new(), bodies).unwrap_err();
-    assert!(err.contains("backward jump"), "{err}");
-}
-
 pub(super) fn clipboard_admission_link(plan: &Plan) -> &'static str {
     if plan
         .modules
@@ -426,41 +415,19 @@ pub fn android_style_refusals(p: &Plan) -> impl Iterator<Item = AndroidStyleRefu
     })
 }
 
-#[test]
-fn android_links_refuse_missing_canvas_effects() {
-    let canvas = Some(NativeTarget {
-        host: AdmissionHost::AndroidCanvas,
-        scene_admission: None,
-    });
-    for (style, reason) in [
-        (r#"transition="translate -exact-spring()""#, "translate"),
-        (r#"transition="all 1s, translate 0s""#, "opacity"),
-        (r#"transition=(on ? "opacity 2s" : "none")"#, "opacity"),
-        ("transition=timing", "literal"),
-        (r#"border-right-style="dashed""#, "solid"),
-    ] {
-        let plan = contract::compile(&format!(
-            r#"component App:
-  state on = false
-  state timing = "none"
-  action update(value: string):
-    timing = value
-  view:
-    view {style}
-"#
-        ))
-        .unwrap();
-        let message = require_presenters(&plan, canvas).expect_err(style);
-        assert!(message.contains(reason), "{style} received {message}");
-    }
-}
-
 /// Check that the selected native target can present every admitted style and control.
 pub(super) fn require_presenters(
     p: &Plan,
     native_target: Option<NativeTarget>,
 ) -> Result<(), String> {
     let scene = native_target.and_then(|target| target.scene_admission);
+    if scene.is_none()
+        && p.handlers
+            .iter()
+            .any(|h| h.event == exact_plan::EventKind::Scrolldragstart)
+    {
+        return Err("scrolldragstart requires the native UIKit scroll delegate".into());
+    }
     if scene.is_none() && exact_core_plan::uses_text_selection(p) {
         return Err("selectable paragraphs require a native Apple text presenter".into());
     }
@@ -528,3 +495,7 @@ pub(super) fn provider_mask(host: AdmissionHost, plan: &Plan) -> u32 {
     }
     mask
 }
+
+#[cfg(test)]
+#[path = "native_tests.rs"]
+mod tests;

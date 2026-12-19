@@ -419,6 +419,22 @@ fn page_list_call(plan: &Plan, f: Stdlib, args: &[Entry]) -> Checked<Entry> {
     Ok(value)
 }
 
+/// The compiler supplies an empty string for the default locale and omitted digits.
+pub(crate) fn check_format<'a>(f: Stdlib, text: impl Fn(usize) -> Option<&'a str>) -> Checked<()> {
+    if !f.localized() {
+        return Ok(());
+    }
+    let default_locale = text(f.arity() - 1) == Some("");
+    if f == Stdlib::FormatNumber {
+        if !default_locale || text(1) != Some("decimal") || text(2) != Some("") {
+            return Err(r#"For changing numbers on the web, use formatNumber(n, "decimal") with the default en-US locale"#.into());
+        }
+    } else if !default_locale {
+        return Err(format!("{f:?} in a format locale's table"));
+    }
+    Ok(())
+}
+
 /// A standard call, folded where its arguments are constant, else printed by its disposition.
 pub(super) fn call(
     plan: &Plan,
@@ -470,11 +486,7 @@ pub(super) fn call(
             });
         }
     }
-    if f.localized() && args.last().and_then(|a| a.value.as_ref()?.as_str()) != Some("") {
-        return Err(format!(
-            "resource standard function:{f:?} in a format locale's table"
-        ));
-    }
+    check_format(f, |i| args[i].value.as_ref()?.as_str())?;
     let lists = [
         Stdlib::Concat,
         Stdlib::Flat,

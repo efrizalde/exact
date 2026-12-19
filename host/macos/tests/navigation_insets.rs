@@ -130,20 +130,23 @@ fn appkit_frame_wakes_follow_the_active_display_link() {
 
 #[cfg(target_os = "macos")]
 fn run_appkit(parts: &[&str]) {
+    run_swift(&parts.join("\n"), None);
+}
+
+#[cfg(target_os = "macos")]
+fn run_swift(source: &str, header: Option<&str>) {
     use std::{fs, process::Command};
-    let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("main.swift");
-    fs::write(&source, parts.join("\n")).unwrap();
-    let output = Command::new("xcrun")
-        .arg("swift")
-        .arg(source)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("main.swift"), source).unwrap();
+    let mut compile = Command::new("xcrun");
+    compile.current_dir(dir).args(["swiftc", "main.swift"]);
+    if let Some(text) = header {
+        fs::write(dir.join("Scene.h"), text).unwrap();
+        compile.args(["-import-objc-header", "Scene.h"]);
+    }
+    assert!(compile.status().unwrap().success());
+    assert!(Command::new(dir.join("main")).status().unwrap().success());
 }
 
 #[test]
@@ -230,10 +233,7 @@ fn image_extension_follows_the_local_title_bar_with_one_bitmap() {
             !edges.is_empty()
         );
     }
-    let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("main.swift");
-    std::fs::write(
-        &source,
+    run_swift(
         concat!(
             include_str!("../../../apple/image-pipeline/ImagePixels.swift"),
             include_str!("../swift/IdentifiedView.swift"),
@@ -245,20 +245,7 @@ fn image_extension_follows_the_local_title_bar_with_one_bitmap() {
             include_str!("../swift/ImageEvents.swift"),
             include_str!("ImageResults.swift"),
         ),
-    )
-    .unwrap();
-    let header = dir.path().join("Scene.h");
-    std::fs::write(&header, exact_scene_images::C_HEADER).unwrap();
-    let output = std::process::Command::new("xcrun")
-        .args(["swift", "-import-objc-header"])
-        .arg(header)
-        .arg(source)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+        Some(exact_scene_images::C_HEADER),
     );
 }
 

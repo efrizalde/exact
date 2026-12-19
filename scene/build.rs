@@ -512,6 +512,11 @@ fn colour_roles(table: &Value, kernel: &Value, rust: &mut String) {
         Some(format!(\"{{reader}} does not present platform colour role `{{prefix}}{{name}}` for {{property}} (node {{}}); select a reader for that role\", self.node))\n}}\n}}\n");
 }
 
+fn swift_traits(v: &Value) -> String {
+    let names = v.as_array().into_iter().flatten().map(|t| format!(".{}", s(t)));
+    format!("[{}]", names.collect::<Vec<_>>().join(", "))
+}
+
 /// The accessibility state an `Authored` row carries, and the UIKit presentation of the roles
 /// and states the accessibility source presents, compiled only into an app that uses one.
 fn access(table: &Value, rust: &mut String) -> String {
@@ -525,19 +530,15 @@ fn access(table: &Value, rust: &mut String) -> String {
         format!("    static let {}: UInt32 = 1 << {i}", s(st))
     });
     w!(swift, "enum SceneState {{\n{bits}}}\n");
-    let traits = |v: &Value| {
-        let t = v.as_array().map_or(vec![], |t| t.iter().map(|t| format!(".{}", s(t))).collect());
-        format!("[{}]", t.join(", "))
-    };
     let roles = list(&table["roles"]);
     let mapped = roles.iter().filter(|r| r["uikit"]["feature"] == "accessibility");
     let access = lines(mapped, |r| {
         let u = &r["uikit"];
         let flag = |k: &str| u[k].as_bool().unwrap_or(false);
-        let base_traits = traits(&u["traits"]);
+        let base_traits = swift_traits(&u["traits"]);
         let (prep, traits_expr) = match u["ios17_traits"].as_array().filter(|t| !t.is_empty()) {
             Some(_) => {
-                let extra = traits(&u["ios17_traits"]);
+                let extra = swift_traits(&u["ios17_traits"]);
                 (
                     format!(
                         "\n            var t: UIAccessibilityTraits = {base_traits}\n            if #available(iOS 17.0, *) {{ t.formUnion({extra}) }}\n           "
@@ -913,7 +914,7 @@ fn generate_vector_headers(source: &Value, flavor: u64, suffix: &str) {
     if env!("CARGO_PKG_NAME") == "exact-scene"
         && env::var_os("CARGO_FEATURE_NATIVE_HEADERS").is_some()
     {
-        // Match the core publisher's image-free table after promoting the SVG role.
+        // Match the core publisher's image-free table.
         omit_images(&mut table);
         generate(&table, suffix.strip_prefix("-images").unwrap());
     }
@@ -926,7 +927,7 @@ fn generate_pair(mut table: Value, suffix: &str) {
 }
 
 fn omit_images(table: &mut Value) {
-    omit(table, &["roles", "kinds", "tables", "records", "observations"], "images");
+    omit(table, &["kinds", "tables", "records", "observations"], "images");
 }
 
 fn omit(table: &mut Value, keys: &[&str], feature: &str) {
@@ -1111,10 +1112,12 @@ fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
     });
     let aliases = aliases.collect::<String>();
     let hosts = list(&table["hosts"]);
+    let implicit = |r: &Value| list(&table["kinds"]).iter().any(|k| k["role"] == r["name"]);
     let presented = roles.iter().flat_map(|r| hosts.iter().map(move |h| (r, h)));
     let presented = lines(presented, |(r, h)| {
         let on = match s(&h["roles"]) {
             "every" => true,
+            column if r[column] == "implicit" => implicit(r),
             column => {
                 let present_own = !r[column].is_null();
                 let present_base = host_inherits(h).is_some_and(|base| !r[base].is_null());
@@ -1149,6 +1152,10 @@ fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
     );
     // A role UIKit does not present has no trait: the host refuses it before it is read.
     let trait_of = |r: &Value| {
+        // An implicit role must work even when no authored role selects the presenter.
+        if r["uikit"]["implicit"] == true && implicit(r) {
+            return swift_traits(&r["uikit"]["traits"]);
+        }
         let Some(base) = r["uikit"].as_str().filter(|t| !t.is_empty()) else {
             return "[]".into();
         };

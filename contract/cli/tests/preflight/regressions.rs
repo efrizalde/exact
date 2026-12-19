@@ -880,8 +880,12 @@ fn distinct_plans_contend_for_each_shared_bundle_file() {
             path.file_name().unwrap().to_str().unwrap()
         )))
         .unwrap();
-        lock.try_lock().unwrap();
+        // The first call locks the receipt before it reaches the bundle.
+        // A child forked by another test can keep that lock until exec.
+        lock.lock().unwrap();
         let error = publish().unwrap_err();
+        assert_eq!(error.id, "contract-output-write");
+        assert!(error.message.contains("another writer holds"), "{error:?}");
         assert_eq!(error.file.as_deref(), Some(path.as_path()));
         assert_eq!(std::fs::read(&bundle).unwrap(), b"old bundle");
         assert_eq!(std::fs::read(&receipt).unwrap(), b"old receipt");

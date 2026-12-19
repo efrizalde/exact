@@ -105,11 +105,11 @@ where
             }
             #[cfg(exact_native)]
             Event::Native {
-                kind: exact_scene::NativeEvent::Refresh,
+                kind: exact_scene::NativeEvent::Refresh | exact_scene::NativeEvent::ScrollDragStart,
                 request,
                 value,
                 ..
-            } => self.validate_refresh_input(None, *request, value),
+            } => self.validate_scroll_action(None, *request, value),
             #[cfg(exact_native)]
             Event::Submit { .. } => Some(Verdict::AppRefused),
             _ => None,
@@ -717,7 +717,14 @@ where
                 self.deliver_action(id, event_kind, payload, writes)
             }
             NativeEvent::IntrinsicSize => self.dispatch_native_size(target, request, value),
-            NativeEvent::Refresh => self.dispatch_native_refresh(target, request, value, writes),
+            NativeEvent::Refresh | NativeEvent::ScrollDragStart => {
+                let event = if kind == NativeEvent::Refresh {
+                    EventKind::Refresh
+                } else {
+                    EventKind::Scrolldragstart
+                };
+                self.dispatch_scroll_action(target, event, request, value, writes)
+            }
             NativeEvent::ControlInput | NativeEvent::ControlChange => {
                 let Some(id) = self.live_native_slot(target, true) else {
                     return Verdict::Dropped;

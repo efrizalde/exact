@@ -30,26 +30,29 @@ impl Collections {
         self.parents.get_mut(p.bits()).unwrap()
     }
 }
+fn cut(index: u32, remove: u32) -> SpliceEdit {
+    SpliceEdit::Replace {
+        index,
+        remove,
+        insert: Vec::new(),
+    }
+}
 impl CoreSession {
-    fn stage_children(
+    fn stage_children<const N: usize>(
         &mut self,
         p: SlotId,
-        edits: impl IntoIterator<Item = SpliceEdit>,
+        edits: [SpliceEdit; N],
     ) -> Result<(), CoreFault> {
         if self.scratch.splices.last().is_none_or(|b| b.parent != p) {
             self.scratch.splices.try_reserve(1)?;
             self.scratch.splices.push(SpliceBatch {
                 base: self.scene_base(),
                 parent: p,
-                edits: Vec::new(),
+                edits: crate::splices::StagedEdits::Many(Vec::new()),
             });
         }
         let batch = self.scratch.splices.last_mut().unwrap();
-        for edit in edits {
-            batch.edits.try_reserve(1)?;
-            batch.edits.push(edit);
-        }
-        Ok(())
+        batch.edits.append(edits)
     }
     /// Whether the turn's splices leave some parent's child order other than the reader's,
     /// each parent's batches composed from the order the turn began with
@@ -132,6 +135,24 @@ impl CoreSession {
                 &mut self.layout_links.driver,
             )?;
         }
+        let previous = self
+            .scratch
+            .splices
+            .last_mut()
+            .filter(|b| b.parent == p)
+            .and_then(|b| b.edits.last_mut());
+        if let Some(SpliceEdit::Replace {
+            index: start,
+            remove: 0,
+            insert,
+        }) = previous
+        {
+            if index.checked_sub(*start) == Some(insert.len() as u32) {
+                insert.try_reserve(1)?;
+                insert.push(id);
+                return Ok(());
+            }
+        }
         self.stage_children(
             p,
             [SpliceEdit::Replace {
@@ -196,11 +217,6 @@ impl CoreSession {
         if !matches!(edits, [KeyedEdit::Delete(_), KeyedEdit::Delete(_), ..]) {
             return Ok(0);
         }
-        let cut = |index, remove| SpliceEdit::Replace {
-            index,
-            remove,
-            insert: Vec::new(),
-        };
         let mut detached = 0;
         let (mut start, mut len) = (0, 0);
         for edit in edits {
@@ -254,29 +270,58 @@ impl CoreSession {
                 p,
                 [
                     SpliceEdit::Require { index, handle: id },
-                    SpliceEdit::Replace {
-                        index,
-                        remove,
-                        insert: Vec::new(),
-                    },
+                    cut(index, remove),
                 ],
             )?;
         }
         if let Some(order) = self.keyed.parents.get(id.bits()) {
             let remove = order.rendered_len();
             if remove > 0 {
-                self.stage_children(
-                    id,
-                    [SpliceEdit::Replace {
-                        index: 0,
-                        remove,
-                        insert: Vec::new(),
-                    }],
-                )?
+                self.stage_children(id, [cut(0, remove)])?
             }
             self.keyed.parents.remove(id.bits());
             self.keyed.items.remove(id.bits());
         }
         Ok(())
     }
+}
+
+#[test]
+fn a_lone_child_edit_stays_in_the_turn_buffer() {
+    let mut s = CoreSession::new(1);
+    let parent = SlotId::initial(7);
+    let child = SlotId::initial(13);
+    let start = s.scratch.mark();
+    let one = || SpliceEdit::Replace {
+        index: 0,
+        remove: 0,
+        insert: vec![child],
+    };
+    s.stage_children(parent, [one()]).unwrap();
+    let first = s.scratch.mark();
+    let batch = &s.scratch.splices[0];
+    assert!(core::slice::from_ref(batch)
+        .as_ptr_range()
+        .contains(&batch.edits.as_ptr().cast()));
+    let require = SpliceEdit::Require {
+        index: 0,
+        handle: child,
+    };
+    s.stage_children(parent, [require, cut(0, 1)]).unwrap();
+    let batch = &s.scratch.splices[0];
+    assert!(matches!(&batch.edits[..], [
+        SpliceEdit::Replace { insert, .. },
+        SpliceEdit::Require { handle, .. },
+        SpliceEdit::Replace { remove: 1, .. }
+    ] if insert == &[child] && *handle == child));
+    s.stage_children(child, [cut(0, 2)]).unwrap();
+    s.scratch.reset(first);
+    assert_eq!(s.scratch.splices.len(), 1);
+    assert!(matches!(&s.scratch.splices[0].edits[..], [
+        SpliceEdit::Replace { insert, .. }
+    ] if insert == &[child]));
+    s.stage_children(child, [cut(0, 2)]).unwrap();
+    assert!(!s.scratch.reset_step(start, 1));
+    assert!((0..5).any(|_| s.scratch.reset_step(start, 1)));
+    assert!(s.scratch.splices.is_empty());
 }

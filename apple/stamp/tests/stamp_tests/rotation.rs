@@ -17,6 +17,7 @@ fn seeded_stamp_uses_uikit_admission_for_diary_styles() {
       text "Diary entry" user-select="text"
       button "Save" -exact-press-haptic="impact-light"
 "#;
+    let outlined = source.replace("column rotate", r#"column outline="none" rotate"#);
     let choice = source
         .replace("  view:", "  state turned = false\n  view:")
         .replace(
@@ -37,13 +38,17 @@ fn seeded_stamp_uses_uikit_admission_for_diary_styles() {
                 part_pin: None,
             }),
         };
-        for valid in [source, &choice] {
+        for valid in [source, &choice, &outlined] {
             fs::write(&path, valid).unwrap();
             let result = classify(&req).unwrap();
             assert!(result.stampable, "{sdk:?}: {:?}", result.native_reasons);
         }
 
         for (refused, style) in [
+            (
+                outlined.replace("column outline", "column tabindex=0 outline"),
+                "outline_style",
+            ),
             (
                 choice.replace("column rotate", r#"column transform-origin="left" rotate"#),
                 "transform_origin",

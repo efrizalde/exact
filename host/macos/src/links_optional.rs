@@ -326,31 +326,11 @@ func macTabContainer(_ snapshot: Snapshot, _ id: UInt32) -> Bool {{
 "#);
     }
     emit_scroll_and_recycle_links(selected, swift);
-    if selected.hover {
-        let scrolling = if selected.scroll {
-            "if let scroll = view as? SceneScrollView, scroll.isLiveScrolling { return nil }"
-        } else {
-            ""
-        };
-        swift.push_str(&format!(
-            r#"func appHoverTarget(_ hit: NSView?, _ host: SessionView) -> UInt32? {{
-  var candidate = hit
-  var target: UInt32?
-  while let view = candidate, view !== host {{
-    {scrolling}
-    if target == nil, let box = view as? SceneBoxView, box.listensHover,
-      !box.isDisabled, !box.pointerEventsNone {{
-      target = box.nodeId
-    }}
-    candidate = view.superview
-  }}
-  return target
-}}
-"#
-        ));
+    swift.push_str(if selected.hover {
+        include_str!("../swift/Hover.swift")
     } else {
-        swift.push_str("@inline(__always) func appHoverTarget(_ hit: NSView?, _ host: SessionView) -> UInt32? { nil }\n");
-    }
+        "extension SessionView { @inline(__always) func updateHover(_ hit: NSView?) {} }\n"
+    });
     emit_router_and_href_links(selected, header, swift);
     emit_dialog_and_menu_links(selected, swift);
     emit_chrome_material_and_scope_links(selected, swift);
@@ -522,7 +502,8 @@ struct MacSectionHeaders {
     }
     if selected.scroll {
         swift.push_str(
-            r#"func isMacScrollView(_ view: NSView) -> Bool { view is SceneScrollView }
+            r#"@MainActor func macScrollIsLive(_ view: NSView) -> Bool { (view as? SceneScrollView)?.isLiveScrolling == true }
+func isMacScrollView(_ view: NSView) -> Bool { view is SceneScrollView }
 @MainActor func appDefersRestingPointer(_ hit: NSView?) -> Bool {
   (hit?.enclosingScrollView as? SceneScrollView)?.isLiveScrolling == true
 }
@@ -648,7 +629,8 @@ func adoptAppRecycledViews(_ host: SessionView, _ detached: MacRecycledViews) {
         );
     } else {
         swift.push_str(
-            r#"@inline(__always) func isMacScrollView(_ view: NSView) -> Bool { false }
+            r#"@inline(__always) func macScrollIsLive(_ view: NSView) -> Bool { false }
+@inline(__always) func isMacScrollView(_ view: NSView) -> Bool { false }
 @inline(__always) func appDefersRestingPointer(_ hit: NSView?) -> Bool { false }
 @inline(__always) func makeMacScrollView(_ id: UInt32, host: SessionView) -> NSView { SceneBoxView(nodeId: id, frame: .zero) }
 @inline(__always) func macScrollDocumentContainer(_ view: NSView) -> NSView? { nil }

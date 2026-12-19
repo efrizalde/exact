@@ -92,11 +92,8 @@ fn route_parameter_walk_is_linear() {
 fn seeded_quadratic_route_parameter_walk_is_refused() {
     let comparisons = measure(|spec, comparisons| {
         let mut seen = Vec::new();
-        for param in spec.routes.iter().flat_map(|r| &r.path_params) {
-            let name = ParameterName {
-                text: &param.name,
-                comparisons,
-            };
+        for text in spec.routes.iter().flat_map(|r| r.path_params()) {
+            let name = ParameterName { text, comparisons };
             if !seen.contains(&name) {
                 seen.push(name);
             }

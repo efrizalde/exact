@@ -745,6 +745,7 @@ fn lint_components(
                                 && a.name != "delete"
                                 && a.name != "slot"
                                 && a.name != crate::row_look::ROW_LOOK
+                                && a.name != crate::grouped::CARD_INSET
                                 && !native::leftover(tag, a)
                                 && !native::declared(cx, tag, a)
                                 && !names.imported.contains(&a.name.as_str())

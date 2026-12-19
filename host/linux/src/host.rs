@@ -575,6 +575,7 @@ where
                     &self.snapshot,
                     &companion,
                     self.engine.selected_tab_orders(),
+                    Default::default(),
                 );
                 if (navigation.visit, &navigation.panels)
                     != (self.navigation.visit, &self.navigation.panels)

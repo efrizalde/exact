@@ -1261,6 +1261,7 @@ pub(super) fn publish_overflow<const SELECT: u32>(
     sides: &mut exact_scene::Sides,
     host: &exact_core::scene_names::HostRow,
     clips: bool,
+    drag_start: bool,
     extended: Option<exact_core::layout_seam::Extended>,
     item: &exact_scene::Node,
     style: Option<&exact_core::style_ir::ComputedStyle>,
@@ -1324,13 +1325,19 @@ pub(super) fn publish_overflow<const SELECT: u32>(
     } else {
         2
     };
-    if !clips || host.children.is_empty() {
-        if dismissal != 0 || report_axis != 0 {
-            side(
-                sides,
-                exact_scene::ScrollExtent::new(node, 0., 0., dismissal, report_axis),
-            );
+    let publish = |sides: &mut exact_scene::Sides, width, height| {
+        if dismissal != 0 || report_axis != 0 || drag_start || width > 0. || height > 0. {
+            let row = exact_scene::ScrollExtent::new(node, width, height, dismissal, report_axis);
+            #[cfg(exact_native)]
+            let row = exact_scene::ScrollExtent {
+                drag_start: drag_start.into(),
+                ..row
+            };
+            side(sides, row);
         }
+    };
+    if !clips || host.children.is_empty() {
+        publish(sides, 0., 0.);
         return Ok(());
     }
     let p = row
@@ -1363,17 +1370,6 @@ pub(super) fn publish_overflow<const SELECT: u32>(
     } else {
         span(height, p.maximum)
     };
-    if dismissal != 0 || report_axis != 0 || content_width > 0. || content_height > 0. {
-        side(
-            sides,
-            exact_scene::ScrollExtent::new(
-                node,
-                content_width,
-                content_height,
-                dismissal,
-                report_axis,
-            ),
-        );
-    }
+    publish(sides, content_width, content_height);
     Ok(())
 }

@@ -63,3 +63,23 @@ leaves the same gap. Returning to the run loop for 50 ms lets the next
 window install and closes it. Reporting sooner cannot guarantee a reply
 in the same turn. With 54 rows at the opening (LLP 1270.005), all four
 sequences have full coverage and identical immediate and settled images.
+
+## Fast returns inside loaded rows
+
+A dense AppKit list reporting each movement can spend up to 4.2
+viewports outside the current clip. A directional lead of 3.2 leaves
+only one viewport for a return. A 1,500 point movement of a 728 point
+clip exceeds that return margin even though a step in either direction
+fits the total reserve. In a 36 point list with four points of top
+padding, an offset of 2,600 needs rows 72 through 92. A mounted range
+from 3,352 through 7,168 can cover a position of 4,100 while missing
+every row of the return.
+
+When two forward movements exceed 3.2 viewports plus one estimated
+row and two movements fit 4.2 viewports, bound the split to reserve
+one movement each way. Do not change the clip, its position, the
+jump test or the cap. This does not promise coverage for a larger
+following step. Verify both signs and partial rows with
+`mac_fast_step_can_return_to_the_previous_clip`. Verify continued
+travel at pitches 30, 36 and 44 with
+`mac_fast_return_preserves_two_forward_steps_when_available`.
