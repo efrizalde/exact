@@ -130,10 +130,9 @@ pub(super) fn rust_inputs(deps: &Path, root: &Path, started: SystemTime) -> Opti
     let mut hash = super::Sha256::new();
     // A source edited during Cargo validation must not get a fresh stamp.
     let cutoff = started.duration_since(UNIX_EPOCH).ok()?.as_secs();
-    let mut source = |path: &Path| (stamp(&mut hash, path)? < cutoff as i64).then_some(());
-    let data = visit_inputs(deps, root, &mut source)?;
-    hash.update(data.as_bytes());
-    Some(hash)
+    let source = |path: &Path| (stamp(&mut hash, path)? < cutoff as i64).then_some(());
+    let data = visit_inputs(deps, root, source)?;
+    Some(hash.chain_update(data))
 }
 
 #[cfg(any(target_os = "macos", all(test, unix)))]
