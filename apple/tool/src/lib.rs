@@ -7,6 +7,7 @@ pub mod launch;
 pub mod ledger;
 pub mod ratchets;
 pub mod selection;
+pub mod sign;
 pub mod simulator;
 
 pub use admit::{admit_ios_plan, IosAdmissionRefusal};

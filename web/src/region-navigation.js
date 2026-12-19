@@ -16,14 +16,17 @@ async function regionPrepare(raw,owner,signal,fetchCode){
       traversing='link';
       turn=body=>{edits=[];body();next=nav;writes=edits;};
       routeInput(raw,owner);
+    }catch(error){
+      // Refuse the authored turn without retrying it as a document load.
+      return {apply(){throw error;}};
     }finally{turn=run;nav=base;edits=previous;traversing=mode;}
-    if(!next)return {url:base.stack.at(-1)[2],apply:()=>{}};
+    if(!next)return {apply:()=>{}};
     const load=regionLoad(next.stack.at(-1)[1],fetchCode);
     if(load){
       await load;
       signal.throwIfAborted();
       if(nav!==base||read().some((value,i)=>!Object.is(value,slots[i])))continue;
     }
-    return {url:next.stack.at(-1)[2],apply:()=>{nav=next;edits=writes;}};
+    return {apply:()=>{nav=next;edits=writes;}};
   }
 }

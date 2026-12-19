@@ -935,9 +935,7 @@ impl LayoutJob {
             });
             self.state.txn.removed_on_commit.push(key);
         } else {
-            self.state.caches.remove(&key);
-            self.state.leaf_memos.remove(&key);
-            self.state.arena.clear_natural(&key);
+            self.discard_node_caches(key);
             if let Some(mut obs) = observed {
                 obs.release_all(&self.state.arena);
             }
@@ -950,6 +948,16 @@ impl LayoutJob {
             self.state.txn.mark_dirty(anc);
         }
         true
+    }
+
+    fn discard_node_caches(&mut self, key: NodeKey) {
+        self.state.leaf_memos.remove(&key);
+        // A flex or grid item's anonymous text box has no removal record of its own.
+        for node in [key, key.anonymous_text()] {
+            self.state.caches.remove(&node);
+            self.state.inline_cache.evict_node(node, &self.state.arena);
+            self.state.arena.clear_natural(&node);
+        }
     }
 
     pub fn mark_dirty(&mut self, key: NodeKey) {

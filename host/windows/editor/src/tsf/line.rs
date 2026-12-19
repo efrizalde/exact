@@ -54,19 +54,11 @@ fn extent(right: i32, bottom: i32) -> RECT {
     }
 }
 
-unsafe fn copy(source: HDC, dest: HDC, rect: RECT) -> Result<()> {
+unsafe fn copy(source: HDC, dest: HDC, rect: RECT, (sx, sy): (i32, i32)) -> Result<()> {
     let (x, y) = (rect.left, rect.top);
-    BitBlt(
-        dest,
-        x,
-        y,
-        rect.right - x,
-        rect.bottom - y,
-        Some(source),
-        x,
-        y,
-        SRCCOPY,
-    )
+    let width = rect.right - x;
+    let height = rect.bottom - y;
+    BitBlt(dest, x, y, width, height, Some(source), sx, sy, SRCCOPY)
 }
 
 struct Ink {
@@ -328,7 +320,7 @@ impl Line {
         let size = dc.GetSize()?;
         let field = extent(size.cx, size.cy);
         let copy_to = self.layer(field)?;
-        copy(dc.GetMemoryDC(), copy_to.GetMemoryDC(), field)?;
+        copy(dc.GetMemoryDC(), copy_to.GetMemoryDC(), field, (0, 0))?;
         if flush {
             GdiFlush().ok()?;
         }
@@ -356,7 +348,7 @@ impl Line {
             .iter()
             .position(|(layout, _)| layout.upgrade().is_some_and(|l| view.same_ink(&l)));
         let previous = hit.map(|i| self.bitmap.replace(saved.swap_remove(i).1));
-        if save && old.can_save(view, None) {
+        if save && old.can_save(view, history.reserved(old)) {
             if saved.len() == 2 {
                 // Protect the starting width or undo view during a drag.
                 let keep = history.saved[0].as_ref();
@@ -540,7 +532,7 @@ impl Line {
             Some(Reuse::Layers {
                 normal: base,
                 highlight,
-            }) if copy(base.GetMemoryDC(), memory, field).is_ok() => {
+            }) if copy(base.GetMemoryDC(), memory, field, (0, 0)).is_ok() => {
                 normal = Some(base);
                 if frame.selected.as_ref().is_none_or(|s| {
                     s.foreground == highlight.foreground && s.background == highlight.background
@@ -588,7 +580,7 @@ impl Line {
                     result?;
                 }
                 for b in boxes {
-                    copy(source, memory, b)?;
+                    copy(source, memory, b, (b.left, b.top))?;
                 }
             }
         }
@@ -728,7 +720,7 @@ impl Line {
             if before_edit && view.caret(store.active_end(&selection))?.is_some() {
                 // Retain the full view for undo. The outstanding paint keeps
                 // pointer hits and text services from reading its coordinates.
-                self.keep_layout(store, &view);
+                self.keep_layout(store, &view, false);
                 store.ready_rows.replace(Some(view.clone()));
                 return Ok((view.shaped, false));
             }
@@ -770,6 +762,7 @@ impl Line {
             };
             let old = previous.and_then(|ink| Some((ink.layout.upgrade()?, ink)));
             let field = extent(width, height);
+            let mut save = false;
             let mut restored = false;
             let empty = [RECT::default(); 2];
             let all = [field, RECT::default()];
@@ -800,7 +793,7 @@ impl Line {
                             .is_some_and(|l| Rc::ptr_eq(l, &old)) =>
                 {
                     frame.saved = ink.saved;
-                    let save = ink.colored && matches!(ink.reuse, Some(Reuse::Plain));
+                    save = ink.colored && matches!(ink.reuse, Some(Reuse::Plain));
                     restored = self.revisit(store, &old, &view, &mut frame, save);
                     if restored {
                         frame.colored = true;
@@ -851,17 +844,7 @@ impl Line {
                 // window has an empty clip. Keep the bitmap for first show.
                 let result = match GetClipBox(dc, &mut RECT::default()) {
                     NULLREGION => Ok(()),
-                    _ => BitBlt(
-                        dc,
-                        rect.left,
-                        rect.top,
-                        width,
-                        height,
-                        Some(self.bitmap.borrow().GetMemoryDC()),
-                        0,
-                        0,
-                        SRCCOPY,
-                    ),
+                    _ => copy(self.bitmap.borrow().GetMemoryDC(), dc, rect, (0, 0)),
                 }
                 .and_then(|_| GdiFlush().ok());
                 ReleaseDC(Some(store.hwnd), dc);
@@ -870,7 +853,7 @@ impl Line {
             store.reveal.set(pin);
             let resumed = store.waiting.take();
             store.moved.set(false);
-            let previous = self.keep_layout(store, &view);
+            let previous = self.keep_layout(store, &view, save);
             if resumed || previous.is_none_or(|old| view.changed(&old)) {
                 if let Some(sink) = store
                     .subscription()
@@ -883,9 +866,12 @@ impl Line {
         }
     }
 
-    fn keep_layout(&self, store: &Store, view: &Rc<Layout>) -> Option<Rc<Layout>> {
+    fn keep_layout(&self, store: &Store, view: &Rc<Layout>, save: bool) -> Option<Rc<Layout>> {
         let previous = store.layout.replace(Some(view.clone()));
-        if let Some(old) = previous.as_ref().filter(|_| self.prepare.is_some()) {
+        if let Some(old) = previous
+            .as_ref()
+            .filter(|old| self.prepare.is_some() && (save || !view.scrolled_from(old)))
+        {
             if let Some(history) = store.history.borrow_mut().as_mut() {
                 history.remember(old, view);
             }

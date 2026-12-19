@@ -13,6 +13,21 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
   class ViewportScroll: ViewportScrollBase {
     fileprivate weak var insetOwner: SessionView?
 
+    // During a fold UITextField can still request its old width. UIKit
+    // will animate past the document edge even after the new frame fits.
+    override func scrollRectToVisible(_ rect: CGRect, animated: Bool) {
+      let width = contentSize.width
+      let inset = adjustedContentInset
+      var target = rect
+      if !rect.isEmpty, width > 0, width + inset.left + inset.right <= bounds.width,
+        rect.minX < 0 || rect.maxX > width
+      {
+        target.origin.x = 0
+        target.size.width = width
+      }
+      super.scrollRectToVisible(target, animated: animated)
+    }
+
     // The document keeps the safe width. Only the native window on it widens.
     fileprivate(set) var stripInsets = UIEdgeInsets.zero
 
@@ -191,9 +206,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
     }
   }
 
-  @inline(__always) private func scrollPolicyHook<T: UIView>(_: T, _: UInt32)
-    -> ViewportScrollInsets.Policy?
-  { nil }
+  private func scrollPolicyHook(_: some UIView, _: UInt32) -> ViewportScrollInsets.Policy? { nil }
 
   struct ViewportScrollInsets {
     var cover = false
@@ -999,8 +1012,7 @@ extension SessionView {
 
 // Default zero-cost viewport sample hooks when `FoldHost.swift` is not linked (`P9`).
 // Plans that select fold/env/regions emit concrete `SessionView` overrides in `Links.swift`.
-@inline(__always)
-private func prepareFoldHost<T: UIView>(_: T) {}
+private func prepareFoldHost(_: some UIView) {}
 
 @inline(__always)
 private func sendViewportSample<T: UIView>(
@@ -1017,25 +1029,19 @@ private func sendViewportSample<T: UIView>(
 }
 
 @inline(__always) func refreshScrollTerms<T: UIView>(_: T, within: UIView? = nil) {}
-@inline(__always) private func usesScrollTerms<T: UIView>(_: T) -> Bool { false }
-@inline(__always) private func scrollTermsHook<T: UIView>(
-  _: T, _: UInt64, _: UInt32
-) -> ExactScrollTerms? { nil }
-@inline(__always) private func revealEditor<T: UIView>(
-  _: T, _: UIScrollView, _: CGFloat?, _: CGFloat
-) {}
-@inline(__always) private func takeSearchOrigin<T: UIView>(
-  _: T, _: UInt32, _: UIScrollView
-) -> CGFloat? { nil }
-@inline(__always) private func setHeaderCredit<T: UIScrollView>(_: T, _: CGFloat) {}
+private func usesScrollTerms(_: some UIView) -> Bool { false }
+private func scrollTermsHook(_: some UIView, _: UInt64, _: UInt32) -> ExactScrollTerms? { nil }
+private func revealEditor(_: some UIView, _: UIScrollView, _: CGFloat?, _: CGFloat) {}
+private func takeSearchOrigin(_: some UIView, _: UInt32, _: UIScrollView) -> CGFloat? { nil }
+private func setHeaderCredit(_: some UIScrollView, _: CGFloat) {}
 @inline(__always) func usesScrollPadding<T: UIView>(_: T) -> Bool { false }
-@inline(__always) private func scrollPaddingHook<T: UIView>(
-  _: T, _: UInt64, _: UInt32
-) -> ExactScrollClearance? { nil }
+private func scrollPaddingHook(_: some UIView, _: UInt64, _: UInt32) -> ExactScrollClearance? {
+  nil
+}
 
-@inline(__always) private func searchScrollRoute<T: UIView>(_ view: T) -> UInt32? { nil }
+private func searchScrollRoute<T: UIView>(_ view: T) -> UInt32? { nil }
 
-@inline(__always) private func sampleViewGeometry<T: UIView>(_: T) -> Bool { false }
+private func sampleViewGeometry(_: some UIView) -> Bool { false }
 
 @MainActor
 func isFixedCoverViewport(_ session: SessionView) -> Bool {

@@ -12,6 +12,7 @@ use exact_num::Piece;
 use exact_plan::Value;
 use std::fmt;
 use std::ops::{Index, IndexMut};
+use std::sync::Arc;
 
 pub use crate::parse::{parse, Error};
 
@@ -64,7 +65,7 @@ pub fn encode(v: &Value, shape: &Shape) -> Result<Json, String> {
             }
             let mut members = Vec::with_capacity(fields.len());
             for ((name, shape), value) in fields.iter().zip(values.iter()) {
-                members.push((name.clone(), encode(value, shape)?));
+                members.push((Arc::new(name.clone()), encode(value, shape)?));
             }
             Json::Object(Object::of(members))
         }
@@ -108,8 +109,8 @@ pub enum Number {
 }
 
 /// An object: members sorted by key, each key once.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Object(Vec<(String, Json)>);
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Object(Vec<(Arc<String>, Json)>);
 
 static NULL: Json = Json::Null;
 
@@ -138,26 +139,26 @@ impl Object {
             Err(i) => {
                 #[cfg(test)]
                 INSERT_SHIFTS.with(|shifts| shifts.set(shifts.get() + (self.0.len() - i)));
-                self.0.insert(i, (key, value));
+                self.0.insert(i, (Arc::new(key), value));
                 None
             }
         }
     }
 
-    /// An object of `members` in any order; of equal keys, the last value
-    /// stays. One sort, where an insert per member would move every later
-    /// member and make keys arriving in descending order quadratic.
-    pub(crate) fn of(mut members: Vec<(String, Json)>) -> Self {
-        // Stable, so equal keys keep their arrival order and the last of a
-        // run is the value that stays.
-        members.sort_by(|(a, _), (b, _)| a.cmp(b));
-        members.dedup_by(|later, kept| {
-            let equal = later.0 == kept.0;
-            if equal {
+    /// A stable sort keeps equal keys in arrival order. Keep their last
+    /// value without shifting later members on each insertion.
+    pub(crate) fn of(mut members: Vec<(Arc<String>, Json)>) -> Self {
+        if !members.is_sorted_by(|a, b| a.0 < b.0) {
+            members.sort_by(|a, b| a.0.cmp(&b.0));
+            members.dedup_by(|later, kept| {
+                if later.0 != kept.0 {
+                    return false;
+                }
                 std::mem::swap(&mut later.1, &mut kept.1);
-            }
-            equal
-        });
+                true
+            });
+            members.shrink_to_fit();
+        }
         Object(members)
     }
 
@@ -178,19 +179,23 @@ impl Object {
 
     /// Members in key order.
     pub fn iter(&self) -> impl Iterator<Item = (&String, &Json)> {
-        self.0.iter().map(|(k, v)| (k, v))
+        self.0.iter().map(|(k, v)| (k.as_ref(), v))
     }
 
     /// Keys in order.
     pub fn keys(&self) -> impl Iterator<Item = &String> {
-        self.0.iter().map(|(k, _)| k)
+        self.0.iter().map(|(k, _)| k.as_ref())
     }
 }
 
 impl FromIterator<(String, Json)> for Object {
     /// Of equal keys, the last value stays.
     fn from_iter<I: IntoIterator<Item = (String, Json)>>(iter: I) -> Self {
-        Object::of(iter.into_iter().collect())
+        Object::of(
+            iter.into_iter()
+                .map(|(key, value)| (Arc::new(key), value))
+                .collect(),
+        )
     }
 }
 
@@ -205,7 +210,7 @@ fn object_of(members: &mut [(&str, Json)]) -> Json {
     Json::Object(Object::of(
         members
             .iter_mut()
-            .map(|(key, value)| ((*key).to_owned(), std::mem::take(value)))
+            .map(|(key, value)| (Arc::new((*key).to_owned()), std::mem::take(value)))
             .collect(),
     ))
 }
@@ -415,7 +420,7 @@ impl IndexMut<&str> for Json {
         let i = match object.find(key) {
             Ok(i) => i,
             Err(i) => {
-                object.0.insert(i, (key.to_owned(), Json::Null));
+                object.0.insert(i, (Arc::new(key.to_owned()), Json::Null));
                 i
             }
         };
@@ -541,7 +546,10 @@ impl From<Json> for serde_json::Value {
                 object
                     .0
                     .into_iter()
-                    .map(|(k, v)| (k, serde_json::Value::from(v)))
+                    .map(|(k, v)| {
+                        let k = Arc::try_unwrap(k).unwrap_or_else(|arc| (*arc).clone());
+                        (k, serde_json::Value::from(v))
+                    })
                     .collect(),
             ),
         }

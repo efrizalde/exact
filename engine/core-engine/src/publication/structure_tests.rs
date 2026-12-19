@@ -1,13 +1,22 @@
 use super::*;
 
 #[test]
-fn created_rows_do_not_reserve_a_set_of_side_tables_per_node() {
+fn structural_rows_do_not_reserve_side_tables_per_node() {
     use core::mem::size_of;
     let payload = size_of::<(SlotId, Item)>();
     let reserved = size_of::<Fresh>();
     assert!(
         reserved <= payload,
         "a fresh node reserves {reserved} bytes for {payload} bytes of identity and item"
+    );
+    fn stride<T>(_: &[T]) -> usize {
+        size_of::<T>()
+    }
+    let rebuilt = stride(&Built::default().rebuilt);
+    let payload = size_of::<(usize, u32, Node, Option<Vec<u32>>)>();
+    assert!(
+        rebuilt <= payload,
+        "a rebuilt node reserves {rebuilt} bytes for {payload} bytes of data"
     );
 }
 
@@ -28,7 +37,7 @@ fn structural_rows_keep_their_storage_through_native_publication() {
     let copy = rows.clone();
     assert_ne!(copy.texts[&2].1.as_ptr(), address);
     built.retain_native_rows(rows);
-    assert_eq!(built.fresh_rows.unwrap().texts[&2].1.as_ptr(), address);
+    assert_eq!(built.rows.texts[&2].1.as_ptr(), address);
 }
 
 #[test]

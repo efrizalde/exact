@@ -71,6 +71,7 @@ pub enum HostCommand<Id = u32, Target = u32> {
     FocusWindow,
     HideWindow,
     SetWindowOpacity(u32),
+    SetPageZoom(u64),
     ExitFullscreen,
     /// Top, right, bottom and left in layout units for the following aligned reveal.
     RevealInsets(Target, [i32; 4]),
@@ -135,6 +136,14 @@ pub(super) struct WindowState {
 }
 
 impl WindowState {
+    // An element reveal can cancel a measured end without changing the scene.
+    #[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
+    pub(super) fn reveals_element(&self) -> bool {
+        self.pending_host_commands
+            .iter()
+            .any(|command| matches!(command, HostCommand::Reveal(RevealTarget::Element(_), _)))
+    }
+
     pub(super) fn new(viewport: Constraints, body: BodyFont, points: Option<[f32; 2]>) -> Self {
         Self {
             viewport,

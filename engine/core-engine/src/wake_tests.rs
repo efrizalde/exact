@@ -561,9 +561,9 @@ component App
   view
     column
       button "Show" press=show testId="show"
-      button "Hide" press=hide testId="hide"
       dialog id="player"
         column wakelock="screen"
+          button "Hide" press=hide testId="hide"
           text "playing"
 "#,
         );
@@ -691,11 +691,11 @@ component App
   view
     column
       button "Show" press=show testId="show"
-      button "Hide" press=hide testId="hide"
-      button "Rename" press=rename testId="rename"
       text label
       dialog id="player"
         column
+          button "Hide" press=hide testId="hide"
+          button "Rename" press=rename testId="rename"
           for i in range(3) key=i
             column wakelock="screen" height=1
 "#,

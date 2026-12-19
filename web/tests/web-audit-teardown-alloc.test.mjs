@@ -57,13 +57,13 @@ function instantiateAuth({
     'BroadcastChannel',
     'addEventListener',
     'crypto',
-    `${src}
+    `const read=()=>[],restore=()=>{},release=()=>{},navigator={locks:{request:()=>new Promise(()=>{})}};
+     ${src}
      return {
        getHold: () => accountHold,
        getChannel: () => accountChannel,
        getPendingLeaves: () => accountPendingLeaves,
        accountHeard,
-       accountLeave,
        accountSeen,
        accountCommit,
        accountFence,

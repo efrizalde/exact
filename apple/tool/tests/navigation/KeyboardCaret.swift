@@ -1,5 +1,60 @@
 #if SCROLL
   extension KeyboardResizeMain {
+    static func checkGuides(_ root: FakeRootView, openRect: CGRect) {
+      let sheet = UIView(frame: CGRect(x: 20, y: 120, width: 280, height: 410))
+      root.addSubview(sheet)
+      postKeyboard(UIResponder.keyboardWillHideNotification, screenRect: nil)
+      check(
+        KeyboardHost.keyboardGuide(in: sheet)?.0 == 1,
+        "resting guide must ignore the home indicator")
+      postKeyboard(UIResponder.keyboardWillChangeFrameNotification, screenRect: openRect)
+      let docked = KeyboardHost.keyboardGuide(in: sheet)
+      check(
+        docked?.0 == 2 && docked?.1 == openRect.offsetBy(dx: -20, dy: -120),
+        "a nested guide retains the portion below the sheet")
+      let prior = root.fakeKeyboard.overrideFrame
+      let floated = CGRect(x: 40, y: 310, width: 290, height: 220)
+      root.fakeKeyboard.overrideFrame = floated
+      postKeyboard(UIResponder.keyboardDidChangeFrameNotification, screenRect: floated)
+      check(
+        KeyboardHost.keyboardGuide(in: sheet)?.0 == 3 && openKeyboardMinY(in: root) == nil,
+        "a settled floating guide inherited the old docked height")
+      postKeyboard(UIResponder.keyboardWillChangeFrameNotification, screenRect: floated)
+      postKeyboard(UIResponder.keyboardWillHideNotification, screenRect: floated)
+      postKeyboard(UIResponder.keyboardDidChangeFrameNotification, screenRect: floated)
+      check(
+        KeyboardHost.keyboardGuide(in: sheet)?.1 == floated.offsetBy(dx: -20, dy: -120),
+        "the first pinch hid an on-screen floating guide")
+      postKeyboard(
+        UIResponder.keyboardWillHideNotification,
+        screenRect: floated.offsetBy(dx: 0, dy: root.bounds.height))
+      check(KeyboardHost.keyboardGuide(in: sheet)?.0 == 1, "offscreen dismissal left a stale guide")
+      root.fakeKeyboard.overrideFrame = prior
+      for x: CGFloat in [-90, 70] {
+        let rect = CGRect(x: x, y: 604, width: 320, height: 240)
+        postKeyboard(UIResponder.keyboardWillChangeFrameNotification, screenRect: rect)
+        let guide = KeyboardHost.keyboardGuide(in: sheet)
+        check(
+          guide?.0 == 3 && guide?.1 == rect.offsetBy(dx: -20, dy: -120),
+          "floating guide must follow motion outside the sheet")
+      }
+      // A pinch can report the resting bottom line before the end notification.
+      let line = CGRect(x: 0, y: root.bounds.maxY, width: root.bounds.width, height: 0)
+      for x: CGFloat in [80, 30] {
+        let live = CGRect(x: x, y: 240, width: 240, height: 210)
+        root.fakeKeyboard.overrideFrame = live
+        postKeyboard(UIResponder.keyboardWillChangeFrameNotification, screenRect: line)
+        check(
+          KeyboardHost.keyboardGuide(in: sheet)?.1 == live.offsetBy(dx: -20, dy: -120),
+          "a resting line masked a floating keyboard guide")
+      }
+      postKeyboard(UIResponder.keyboardWillHideNotification, screenRect: nil)
+      check(KeyboardHost.keyboardGuide(in: sheet)?.1 == .zero, "dismissal must clear the guide")
+      root.fakeKeyboard.overrideFrame = prior
+      sheet.removeFromSuperview()
+      check(KeyboardHost.keyboardGuide(in: sheet) == nil, "detached guide must be absent")
+    }
+
     static func checkCarets(_ root: FakeRootView, openRect: CGRect) {
       // A tall editor can straddle both edges. UIKit owns the insertion point.
       let noteController = ScreenController()
@@ -12,8 +67,16 @@
       let body = SessionView(frame: panel.bounds, identity: 4)
       panel.addSubview(body)
       noteController.sessions = [body]
+      checkGuides(panel, openRect: openRect)
+      final class ActiveNote: UITextView {
+        var selecting = false
+        override var isTracking: Bool { selecting || super.isTracking }
+        override var isFirstResponder: Bool { true }
+      }
       final class NoteList: UIScrollView {
         var simulatedDrag = false
+        var simulatedDeceleration = false
+        override var isDecelerating: Bool { simulatedDeceleration }
         override var isDragging: Bool { simulatedDrag }
       }
       let list = NoteList(frame: panel.bounds)
@@ -71,6 +134,45 @@
       phone.current = true
       KeyboardHost.revealInsertionPoint(note, in: body)
       check(caretVisible(), "typing below the keyboard left the last line covered")
+      list.contentOffset = before
+      // Both the viewport and the selection can request a reveal while
+      // UIKit is still moving a different scroll view on the editor's path.
+      let page = NoteList(frame: panel.bounds)
+      page.contentInsetAdjustmentBehavior = .never
+      page.contentSize = list.frame.size
+      page.contentInset.bottom = 662
+      body.addSubview(page)
+      page.addSubview(list)
+      page.tag = 10
+      body.views[10] = page
+      body.scrollInsets.applied[10] = .init()
+      let offset = page.contentOffset
+      func unchanged() -> Bool {
+        list.contentOffset == before && page.contentOffset == offset
+      }
+      page.simulatedDrag = true
+      KeyboardHost.revealInsertionPoint(note, in: body)
+      check(unchanged(), "the docked editor moved during its parent's drag")
+      KeyboardHost.revealCaret(in: list, owner: body, previous: 336, clearance: 662)
+      check(unchanged(), "a keyboard resize interrupted the parent's drag")
+      page.simulatedDrag = false
+      body.scrollInsets.applied[8] = nil
+      list.simulatedDeceleration = true
+      KeyboardHost.revealInsertionPoint(note, in: body)
+      check(unchanged(), "a selection moved the page during inner deceleration")
+      KeyboardHost.revealCaret(in: page, owner: body, previous: nil, clearance: 662)
+      check(unchanged(), "a keyboard resize interrupted inner deceleration")
+      list.simulatedDeceleration = false
+      KeyboardHost.revealCaret(in: page, owner: body, previous: nil, clearance: 662)
+      check(page.contentOffset != offset, "the outer list failed to resume")
+      page.contentOffset = offset
+      body.scrollInsets.applied[8] = .init()
+      KeyboardHost.revealInsertionPoint(note, in: body)
+      check(caretVisible() && page.contentOffset == offset, "the inner list failed to resume")
+      body.addSubview(list)
+      page.removeFromSuperview()
+      body.views[10] = nil
+      body.scrollInsets.applied[10] = nil
       // Tapping a partly visible line changes only the selection. The
       // enclosing list can still expose the full caret above the keyboard.
       note.selectedRange = NSRange(location: 9, length: 0)
@@ -82,7 +184,9 @@
       KeyboardHost.revealInsertionPoint(note, in: body)
       check(list.contentOffset == manual, "a selection interrupted the reader's drag")
       list.simulatedDrag = false
+      note.selecting = true
       KeyboardHost.revealInsertionPoint(note, in: body)
+      note.selecting = false
       check(caretVisible(), "a selection stayed behind the docked keyboard until typing")
       check(note.selectedRange == NSRange(location: 9, length: 0), "reveal moved the selection")
       note.selectedRange = NSRange(location: note.text.utf16.count, length: 0)

@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn a_named_span_needs_an_anchor_to_count_matching_lines() {
+    use GridLine::*;
+    let (_, lines) = GridLineNames::split_template("[x] 30px [x] 40px [x] 50px").unwrap();
+    for span in ["span 2 x", "span x 2", "2 x span", "x 2 span"] {
+        assert_eq!(
+            lines.resolve_pair(["1", span], 3, true),
+            Ok([Line(1), Span(2)])
+        );
+        assert_eq!(
+            lines.resolve_pair(["auto", span], 3, true),
+            Ok([Auto, Span(1)])
+        );
+        assert_eq!(
+            lines.resolve_pair([span, "span 3"], 3, true),
+            Ok([Span(1), Auto])
+        );
+    }
+}
+
+#[test]
 fn repeated_names_follow_the_count_before_collapse() {
     let mut style = source(vec![length(10.), length(10.)], vec![]);
     style.grid_container.auto_repeat[0] = Some(GridAutoRepeat {

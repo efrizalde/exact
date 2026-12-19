@@ -868,7 +868,7 @@ fn p2_auth_js_expires_stale_leave_fence_and_caps_commit_refused_retries() {
 import { readFileSync } from "node:fs";
 
 const authJs = readFileSync("./web/src/auth.js", "utf8");
-function makeAuth({ turnResult = "Accepted" } = {}) {
+function makeAuth({ turnResult = "Accepted", seed = [] } = {}) {
   const timers = [];
   let nextTimer = 1;
   const setTimer = (fn, ms) => {
@@ -892,15 +892,22 @@ function makeAuth({ turnResult = "Accepted" } = {}) {
     .replace("/*account.rows*/[]", "[0]")
     .replace("/*account.scoped*/[]", "[]")
     .replace("/*account.sign-in*/-1", "0")
-    .replace("/*account.sign-out*/-1", "1");
+    .replace("/*account.sign-out*/-1", "1")
+    .replace(seed[0] ?? "/*no seed*/", seed[1]);
+  if (seed.length && authJs.split(seed[0]).length !== 2) throw new Error("the seed's anchor");
   let curResult = turnResult;
   let turnCalls = 0;
   const env = new Function(
     "r", "resources", "mutations", "forced", "turn", "land", "fetch",
     "BroadcastChannel", "addEventListener", "crypto", "setTimeout", "clearTimeout",
-    `${src}
+    `let held=0,retired=0;
+     const read=()=>[],restore=()=>{},release=()=>{retired++;};
+     const navigator={locks:{request:async(name,options,run)=>{held++;await run();held--;}}};
+     ${src}
      return {
        getHold: () => accountHold,
+       getHeld: () => held,
+       getRetired: () => retired,
        getPendingLeaves: () => accountPendingLeaves,
        accountHeard,
        accountSeen,
@@ -918,7 +925,7 @@ function makeAuth({ turnResult = "Accepted" } = {}) {
     clearTimer,
   );
   return {
-    env, timers, forced,
+    env, timers, forced, resources,
     getTurnCalls: () => turnCalls,
     setTurnResult: (r) => { curResult = r; },
     getFetchCount: () => fetchCount,
@@ -974,8 +981,116 @@ b.env.accountCommit("CommitRefused");
 if (b.timers.length !== beforeResetRetry + 1) {
   throw new Error("refusal counter did not reset after Accepted commit");
 }
+
+// 3. A peer's account POST fences this tab even when the fence turn cannot commit: the tab
+// yields its lock so the POST can leave, retires its requests and reports an error. Each
+// seed restores a fence that needs its turn to commit.
+const yielded = async (seed) => {
+  const c = makeAuth({ turnResult: "CommitRefused", seed });
+  const lock = c.env.getHeld(), before = c.env.getRetired();
+  c.env.accountHeard({ tab: "peer", subject: "", sure: false });
+  await null;
+  await null;
+  return [lock, c.env.getHeld(), c.env.getRetired() > before, c.resources[0].value.state].join();
+};
+if (await yielded([]) !== "1,0,true,error") throw new Error("a refused fence kept its lock or its requests: " + await yielded([]));
+for (const seed of [
+  ["if(result!=='CommitRefused')return result;", "return result;"],
+  ["    accountFenceTurn();\n    accountRelease();", "    if(accountFenceTurn()==='Accepted')accountRelease();"],
+]) {
+  if (await yielded(seed) === "1,0,true,error") throw new Error("seed not refused: " + seed[0]);
+}
 "#;
     run_bun(script);
+}
+
+/// A press that sends an account POST fences before its turn ends. When the turn is refused
+/// the POST never leaves, so the tab fences again as for a new login and reads the session,
+/// or reports an error. A POST that left stays outstanding. The check runs the request
+/// runtime of a published page, and each seed removes one part of the recovery.
+#[test]
+fn p2_auth_refused_account_press_reads_the_session_again() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/auth-cookie");
+    let app = temp.path().join("app");
+    fs::create_dir(&app).unwrap();
+    fs::copy(fixture.join("app.json"), app.join("app.json")).unwrap();
+    let source = fs::read_to_string(fixture.join("app.contract")).unwrap();
+    let action = "  action signIn:\n";
+    let button = "      button \"Ping\" press=pingNow testId=\"ping\"\n";
+    assert!(source.contains(action) && source.contains(button));
+    let source = source
+        .replace(
+            action,
+            &format!("  state draft = \"\"\n  action keep:\n    draft = \"kept\"\n{action}"),
+        )
+        .replace(
+            button,
+            &format!("{button}      button draft press=keep testId=\"draft\"\n"),
+        );
+    write(&app, "app.contract", &source);
+    let request = Build {
+        app,
+        out: temp.path().join("site"),
+        development: false,
+        fragment: None,
+    };
+    let result = build(&request);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let page = fs::read_to_string(request.out.join("index.html")).unwrap();
+    let runtime = &page[page.find("let s0=").unwrap()..page.find("function patch(").unwrap()];
+    let script = r#"
+// Presses sign-out on a signed-in page with a draft while the next `refusals` turns cannot
+// commit, and reports the press's verdict and what the page holds once it settles.
+const pressed = async (refusals, seed = []) => {
+  const requests = [], notices = [];
+  let refuse = 0;
+  if (seed.length && RUNTIME.split(seed[0]).length !== 2) throw new Error("the seed's anchor: " + seed[0]);
+  const node = id => "view()[0].children.find(node=>node.attrs['data-testid']==='" + id + "')";
+  const page = new Function("r", "location", "addEventListener", "BroadcastChannel", "navigator", "fetch", "setTimeout", "patch", "console",
+    RUNTIME.replace(seed[0] ?? "/*no seed*/", seed[1]) + `;return {
+      press(id){${node("'+id+'")}.press({stopPropagation(){}});},
+      seen(user,login){accountCommit(turn(()=>accountSeen(user,login)));},
+      state:()=>[verdict,accountHold,accountTell,resources[accountRows[0]].value[0],${node("draft")}.children[0].text]};`)(
+    {}, new URL("http://127.0.0.1:8787/"), () => {},
+    class { postMessage(message) { notices.push(message); } },
+    { locks: { request: async (name, options, run) => (run || options)() } },
+    (url, options) => {
+      requests.push(options.method + " " + new URL(url, "http://127.0.0.1:8787/").pathname);
+      return new Promise(() => {});
+    },
+    () => 0,
+    () => { if (refuse-- > 0) throw Error("refused"); },
+    { error() {} },
+  );
+  page.seen({ state: "signed-in", subject: "one", error: "" }, "a".repeat(24));
+  page.press("draft");
+  if (page.state().join() !== "Accepted,false,false,signed-in,kept") throw new Error("setup: " + page.state());
+  requests.length = notices.length = 0;
+  refuse = refusals;
+  page.press("sign-out");
+  const verdict = page.state()[0];
+  await null;
+  await null;
+  return [verdict, ...page.state().slice(1), requests.join("+"), notices.length].join();
+};
+const settled = async seed => [await pressed(0, seed), await pressed(1, seed), await pressed(2, seed), await pressed(Infinity, seed)].join(";");
+// Each account reader asks for the session.
+const asked = "GET /auth/session+GET /auth/session";
+const expected = [
+  "Accepted,true,true,signed-out,,POST /auth/sign-out,1",
+  "CommitRefused,true,false,signed-out,," + asked + ",0",
+  "CommitRefused,true,false,error,," + asked + ",0",
+  "CommitRefused,true,false,error,,,0",
+].join(";");
+if (await settled() !== expected) throw new Error("account press: " + await settled());
+const recovery = "if(mutations.some(m=>m.active.some(e=>e.request===request)))return;";
+const reset = "accountHold=accountTell=false;";
+for (const seed of [[recovery, "return;"], [recovery, ""], [reset, "accountTell=false;"], [reset, "accountHold=false;"]]) {
+  if (await settled(seed) === expected) throw new Error("seed not refused: " + seed);
+}
+"#;
+    run_bun(&script.replace("RUNTIME", &format!("{runtime:?}")));
 }
 
 #[test]

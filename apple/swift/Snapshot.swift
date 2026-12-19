@@ -2,11 +2,13 @@ import Foundation
 
 extension Snapshot {
   func apply(_ revision: Revision) throws { try applyRows(revision) }
-  var nodes: [ExactSceneNode] { all.compactMap { node($0) } }
+  var nodes: [ExactSceneNode] {
+    sceneNodes({ exact_snapshot_all(raw, $0) }, { exact_snapshot_node(raw, $0) })
+  }
   #if APPEARANCE
     func tier(_ n: ExactSceneNode) -> SceneTier {
-      if n.flags & SceneFlag.stickyTopHeader != 0 { return .view }
-      let base = baseTier(n)
+      if n.flags & SceneFlag.stickyTopHeader != 0 || n.tier == .view { return .view }
+      let base = baseTier(n, liveTables)
       if base != .view, n.kind == SceneKind.box.rawValue, let container = node(parent(n.node)),
         container.flags & SceneFlag.scrolls != 0
       {

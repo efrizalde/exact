@@ -280,11 +280,18 @@ pub(super) fn capture(plan: &Plan) -> Result<String, String> {
     if let Some(pattern) = &private {
         script.push_str(&format!("const privateKey={pattern};"));
     }
-    let capture = select_template(
-        include_str!("region-capture.js"),
-        "scroll",
-        !kinds.is_empty(),
+    let nodes = crate::route_scroll::capture_nodes(
+        plan,
+        &kinds,
+        "r.inert||r.hidden?[]:r.querySelectorAll(regionScrollers)",
+        "[routePath(n),n.scrollLeft,n.scrollTop,null]",
+        false,
     );
+    let capture = crate::control_emission::parts(
+        include_str!("region-capture.js"),
+        &[("capture-nodes", &nodes)],
+    )?;
+    let capture = select_template(&capture, "scroll", !kinds.is_empty());
     let capture = select_template(&capture, "private", private.is_some());
     let capture = crate::events::replace_once(
         &capture,
@@ -464,7 +471,7 @@ pub(super) fn dynamic(
     page.deferred_href = document.deferred_href;
     crate::routes::script(&cold_plan, &mut page, &mut local)?;
     crate::control::activate(&cold_plan, &mut page)?;
-    projection::nodes::runtime(&cold_plan, &mut page.activation, false)?;
+    projection::nodes::runtime(&cold_plan, &mut page.activation)?;
     crate::markup::row::finish(&mut local, &mut page);
     if census.literal_regions && !local.refusals.is_empty() {
         return Err("A literal cold region did not emit".into());

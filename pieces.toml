@@ -1373,7 +1373,13 @@ grow = [
   [41, "Follow UIKit overflow selection and expose one Back control at the active stack depth (LLP 1172.007 E7)."],
   [16, "Keep the outgoing tab visible during a native crossfade of the shared navigation stack (LLP 1172.007 E7)."],
   [53, "Pin requested scroll identities and prior clip readings to the displayed AppKit worker frame (LLP 1263.000 D5)."],
+  [64, "Observe native scroll guides, ignore motion for size reads and request layout for a tab bar covering its container (LLP 1263.000 D5)."],
+  [15, "Constrain a stale editor reveal to a fitting document during a fold (LLP 1263.002 D2)."],
+  [97, "Measure the visible navigation beside a UIKit controller for bar readers (LLP 1263.000 D5)."],
+  [95, "Track the keyboard guide’s physical edges and retain confirmed floating frames through a pinch (LLP 1263.000 D5)."],
+  [92, "Report the keyboard guide in each UIKit allocation and follow undocked movement without resizing (LLP 1263.000 D5)."],
   [79, "Read the preferred vertical bar edge with its UIKit owner and omit the hierarchy walk for edge-only readers (LLP 1263.000 D5)."],
+  [40, "Read sidebar availability on request and coalesce changes with the mounted UIKit page report (LLP 1263.000 D5)."],
   [131, "Read requested margin regions and guide frames from mounted UIKit views (LLP 1263.000 D5)."],
   [81, "Apply native view margins on demand and restore original inputs on reuse (LLP 1263.000 D5.2)."],
   [9, "Select UIKit view sampling and mounting for local margin and readable styles (LLP 1263.000 D2)."],
@@ -1406,6 +1412,7 @@ grow = [
   [8, "Keep the active UIKit caret inside nested clipping views and adjusted scroll bounds (LLP 1263.002 D2)."],
   [34, "Read the undocked UIKit keyboard guide on empty frame notifications and preserve its position through edits (LLP 1263.002 D2)."],
   [20, "Keep local keyboard depth independent of the indicator tracks and reveal inline editors inside credited scroll edges (LLP 1263.000 D5.1 and LLP 1263.002 D2)."],
+  [9, "Respect UIKit gestures along the editor’s scroll path before revealing a docked caret (LLP 1263.002 D2)."],
   [174, "Emit opt-in pre-scene AppDelegate BGTaskScheduler slot registration hooks and physical slot tables in exact-apple-tool while refusing prebuilt hosts (LLP 1266.003)."],
   [233, "Link ExactBackgroundAdapter and apple/background/BackgroundHost.swift, validate declared handlers and bundled app.ibc exports against compiled Contract app sources, and report refused BGTaskScheduler slot registration (LLP 1266.003)."],
 ]
@@ -2184,7 +2191,12 @@ grow = [
   [47, "Publish the signed scroll policy as a native scene row on reactive changes (LLP 1263.000 D5)."],
   [15, "Share the validated pre-mount reading across admission, fixed answers and web publication (LLP 1263.000 D5)."],
   [30, "Project scroll readings with the frame and admit revision-bound updates through the existing worker queue (LLP 1263.000 D5)."],
+  [74, "Share one mounted measurement of the native scroll adjustment and guide rectangles across readers (LLP 1263.000 D5)."],
+  [34, "Carry the adjacent physical bar in the existing allocation sample (LLP 1263.000 D5)."],
+  [25, "Validate and project independent near and away states with the measured keyboard (LLP 1263.000 D5)."],
+  [84, "Separate keyboard docking, occupancy, guide and local floating overlap in geometry readers (LLP 1263.000 D5)."],
   [39, "Keep the measured controller edge separate from document preference and physical layout (LLP 1263.000 D5)."],
+  [30, "Keep sidebar availability independent of the bar edge and omit unmeasured chrome fields (LLP 1263.000 D5)."],
   [190, "Share native view measurements across geometry readers and retire stale mounts (LLP 1263.000 D5)."],
   [24, "Publish physical and directional margins together with the two UIKit inheritance settings (LLP 1263.000 D5.2)."],
   [190, "Share mounted view measurements with local style readers and commit changed edges together (LLP 1263.000 D2)."],
@@ -3415,6 +3427,7 @@ seeded = "cargo test -p exact-android"
 interface = "engine/api/src/lib.rs"
 ceiling = 1400
 grow = [
+  [151, "Publish measured list ranges and placement requests and return gesture epochs, scroll reports and answers through JNI (LLP 1172.002.001)."],
   [-3, "Consolidate Android window entry points for app-owned previews and products (LLP 1172.008.003 D4)."],
   [4, "Carry native view measurements through the current layout and motion paths (LLP 1172.008.003 D4)."],
   [750, "Publish Android widgets and deliver native events and single-use replies through the session (LLP 1172.008.003 D4–D5)."],
@@ -3479,6 +3492,7 @@ grow = [
   [211, "Seed and refresh standalone Android exactTime wall clock, UTC offset, time zone, and locale behind P9 exact_wall_clock (LLP 1027.000.000)."],
   [15, "Carry the sizing bit in Android field hints and reject growing textareas when the editor is absent (LLP 1245.001 D3)."],
   [37, "Release URL commands after a successful frame acknowledgement or a command-only turn (LLP 1247.000 D2)."],
+  [92, "Send the active gradient ramp to Android when the gradient or its colour scheme changes (LLP 1066)."],
 ]
 
 [[piece]]
@@ -4412,6 +4426,7 @@ grow = [
   [91, "Observe sheet window, presenter and session measurements for hierarchy readers (LLP 1263.000 D6)."],
   [78, "Apply authored scroll margins and keep AppKit track endpoints independent of document clearance (LLP 1263.000 D5)."],
   [110, "Observe only requested AppKit clips after layout and retry changed readings after queue pressure (LLP 1263.000 D5)."],
+  [26, "Read AppKit bounds and document frames with the clip adjustment on both engines (LLP 1263.000 D5)."],
   [2, "Reuse one AppKit frame and safe area per distinct view in a hierarchy sample (LLP 1263.000 D6)."],
   [4, "Select resting pointer deferral only with the AppKit scroll host (LLP 1252 D3)."],
   [4, "Preserve covered AppKit edges when negative content margins shorten clip insets (LLP 1263.000 D5.1)."],
@@ -4421,6 +4436,7 @@ grow = [
   [66, "Use the lines from the Apple snapshot reader to draw Markdown runs alone and inside paragraphs (LLP 1186.005 D1)."],
   [91, "Select a standalone AppKit wake reader and share one display assertion across visible windows (LLP 1172.008.001 D2)."],
   [5, "Preserve inspector reading distance across local changes to either vertical inset (LLP 1263.001 D1)."],
+  [53, "Apply AppKit list placements from the scene and send gesture notices and answers before scroll reports (LLP 1172.002.001 D2, D3)."],
 ]
 
 [[piece]]

@@ -1755,6 +1755,17 @@
     {
       "name": "Site",
       "rows": "sites",
+      "geometry_fields": [
+        ["resize", "u32", [0, 1]],
+        ["intersect", "u32", [0, 1]],
+        ["observer_root", "u32", [0, 1]],
+        ["margin_percent", "u32", [0, 15]],
+        ["margin", "f32", {"repeat": 4}],
+        ["content_x", "f32"],
+        ["content_y", "f32"],
+        ["content_width", "f32"],
+        ["content_height", "f32"]
+      ],
       "native_fields": [
         [
           "grouped_edges",
@@ -2397,6 +2408,15 @@
             7
           ],
           "LLP 1253.000 D3. Disable smart quotes (1), smart dashes (2) or text replacement (4)."
+        ],
+        [
+          "search",
+          "u32",
+          [
+            0,
+            1
+          ],
+          "An authored search input (`input type=\"search\"`), independent of keyboard or return-key overrides."
         ],
         [
           "secure",
@@ -5422,8 +5442,8 @@
     ]
   },
   "audio_version_bit": 65536,
-  "native_version": 245,
-  "admission_version": 246,
+  "native_version": 263,
+  "admission_version": 264,
   "field_traits": {
     "content": [
       [
@@ -5888,6 +5908,10 @@
       41
     ]
   ],
+  "geometry_events": [
+    ["resize", 42],
+    ["intersect", 43]
+  ],
   "native_field_events": [],
   "native_commands": {
     "show-modal": 1,
@@ -6059,8 +6083,8 @@
   },
   "vector_version": 225,
   "typography_vector_version": 226,
-  "native_vector_version": 247,
-  "admission_vector_version": 248,
+  "native_vector_version": 265,
+  "admission_vector_version": 266,
   "vector_kinds": [
     {
       "name": "Svg",

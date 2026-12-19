@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
+import android.view.View
 import android.widget.FrameLayout
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
@@ -238,6 +239,7 @@ class ExactActivity : WakeActivity() {
                     Native.destroy(h)
                     return@post
                 }
+                if (LIST_PLACEMENT) PlacementNative.scale(h, windowInsets.density)
                 sized = initialWindow
                 // Before the first revision is taken: a plan without cover is laid out in the safe area.
                 syncViewportFit(h)
@@ -279,7 +281,19 @@ class ExactActivity : WakeActivity() {
         if (IMAGE_EVENTS) images.bindImageEvents(scene, owner, { sessionHandle }, ::nowMs, ::drainOwnerAndNotifyUi)
         val vectors = ExactVectorRenderer(assets).also { it.attach(scene) }
 
-        rootLayout = FieldScrollLayout(this)
+        rootLayout = if (EXACT_VIDEO_CONTROLS_ENABLED) {
+            object : FieldScrollLayout(this) {
+                // TalkBack must reach the bar inside the scrollable canvas.
+                // Each video already exposes its controls as children.
+                override fun addChildrenForAccessibility(outChildren: ArrayList<View>) {
+                    val start = outChildren.size
+                    super.addChildrenForAccessibility(outChildren)
+                    for (i in outChildren.lastIndex downTo start) {
+                        if (outChildren[i] is VideoControlsOverlay) outChildren.removeAt(i)
+                    }
+                }
+            }
+        } else FieldScrollLayout(this)
         canvasView = ExactCanvasView(
             context = this,
             scene = scene,
@@ -297,6 +311,22 @@ class ExactActivity : WakeActivity() {
                 if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost?.syncNativeViewHost()
             },
         )
+        if (LIST_PLACEMENT) scene.placements.attach({ report ->
+            owner.post {
+                val h = sessionHandle
+                if (h == 0L) return@post
+                if (report.sequence == null) scrollWakeCount += 1
+                report.send(h, nowMs())
+                drainOwner()
+                if (report.live) postOwnerResult { scene.placements.delivered(scene, report) }
+            }
+        }) { node ->
+            val sheet = if (::dialogHost.isInitialized) dialogHost.sheetCanvasFor(node) else null
+            with(sheet ?: canvasView) {
+                scrolledLocally(node)
+                invalidate()
+            }
+        }
         scene.layoutMotion.onFrame {
             canvasView.layoutFrame()
             if (::dialogHost.isInitialized) dialogHost.layoutFrame()
@@ -419,6 +449,8 @@ class ExactActivity : WakeActivity() {
                 canvasView.videoVisibleCheck = videoHost::isVideoVisible
                 canvasView.videoLiveSpecCheck = videoHost::hasLiveVideoSpec
                 canvasView.videoSpecAncestorCheck = videoHost::isAnyVideoSpecAncestor
+            }
+            if (EXACT_NATIVE_VIEWS_ENABLED || EXACT_VIDEO_CONTROLS_ENABLED) {
                 canvasView.setVideoTransformListener { videoHost.sync() }
             }
         }
@@ -1060,10 +1092,9 @@ class ExactActivity : WakeActivity() {
                 canvasView.syncAccessibilityTrackingBeforeDelta()
                 if (::dialogHost.isInitialized) dialogHost.syncAccessibilityTrackingBeforeDelta()
                 val nvHost = if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost else null
-                var reveals: ByteBuffer? = null
-                var applied = try {
-                    reveals = scene.applyDelta(delta)
-                    true
+                var applied = true
+                val commands = try {
+                    scene.applyDelta(delta)
                 } catch (e: Throwable) {
                     android.util.Log.e("Exact", "scene applyDelta failed seq=$flightSeq rev=$rev gen=$gen whole=$whole", e)
                     if (::canvasView.isInitialized) canvasView.cancelPredictiveBackImmediate()
@@ -1078,14 +1109,15 @@ class ExactActivity : WakeActivity() {
                         throw e
                     }
                     consecutiveDecodeFailures++
-                    false
+                    applied = false
+                    null
                 }
                 if (applied && nvHost != null) {
                     val err = nvHost.publishNativeViewScene(
                         rev = rev,
                         whole = whole,
                         onCanvasUpdated = { canvasView.syncGesturesFromScene() },
-                        onSyncDialogs = { if (::dialogHost.isInitialized) dialogHost.sync(darkMode) },
+                        onSyncDialogs = { if (::dialogHost.isInitialized) dialogHost.sync(darkMode, if (FIELD_COMMANDS) commands else null) },
                     )
                     if (err != null) {
                         if (::canvasView.isInitialized) canvasView.cancelPredictiveBackImmediate()
@@ -1097,6 +1129,7 @@ class ExactActivity : WakeActivity() {
                     }
                 }
                 if (applied) {
+                    if (LIST_PLACEMENT) scene.placements.commit(scene)
                     consecutiveDecodeFailures = 0
                     canvasView.applyAuthoredScroll()
                     syncSceneImages()
@@ -1107,16 +1140,23 @@ class ExactActivity : WakeActivity() {
                         // Preserve exact plain-app publication order (images -> video -> gestures
                         // -> dialogs -> fields) when native views are compiled out.
                         canvasView.syncGesturesFromScene()
-                        if (::dialogHost.isInitialized) dialogHost.sync(darkMode)
+                        if (::dialogHost.isInitialized) dialogHost.sync(darkMode, if (FIELD_COMMANDS) commands else null)
                     }
                     if (scene.editableChanged || scene.editableIds.isNotEmpty()) {
                         syncNativeFields()
                     }
-                    if (LIST_REVEALS && reveals != null) {
-                        val canvas = if (::dialogHost.isInitialized && dialogHost.hasOpenDialog()) {
-                            dialogHost.topCanvas()
-                        } else canvasView
-                        canvas?.revealRows(reveals)
+                    if ((LIST_REVEALS || FIELD_COMMANDS) && commands != null) {
+                        // A sheet without a canvas yet drops its reveals rather than move the covered page.
+                        val sheet = ::dialogHost.isInitialized && dialogHost.hasOpenDialog()
+                        val canvas = if (sheet) dialogHost.topCanvas() else canvasView
+                        if (FIELD_COMMANDS) {
+                            commands.applyFieldCommands({ run, last -> canvas?.revealRows(run, last) }) { id ->
+                                val fields = if (sheet) dialogHost.topFields() else fieldHost
+                                fields?.applyFieldCommand(id)
+                            }
+                        } else {
+                            canvas?.revealRows(commands, true)
+                        }
                     }
                     if (!windowBgCleared && scene.roots.isNotEmpty()) {
                         windowBgCleared = true
@@ -1274,7 +1314,7 @@ class ExactActivity : WakeActivity() {
         if (EXACT_LOCAL_CALLS) localCalls?.closeCalls()
         if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost?.onDestroyNativeViewHost()
         if (::videoHost.isInitialized) {
-            if (EXACT_NATIVE_VIEWS_ENABLED) canvasView.setVideoTransformListener(null)
+            if (EXACT_NATIVE_VIEWS_ENABLED || EXACT_VIDEO_CONTROLS_ENABLED) canvasView.setVideoTransformListener(null)
             videoHost.onDestroy()
         }
         worldHost.onDestroy()

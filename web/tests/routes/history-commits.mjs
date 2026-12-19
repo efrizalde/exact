@@ -138,8 +138,9 @@ function initialize({strip, noApi, seed, countWindow, countRetry, mode}, countRe
       if (node.dataset.testid?.startsWith('scroll')) matrix.elementWrites.push([node.dataset.testid, key]);
     };
     Element.prototype.scrollTo = function(...args) {
-      note(this, 'pair');
-      return elementScroll.apply(this, args);
+      const result = elementScroll.apply(this, args);
+      note(this, [this.scrollLeft, this.scrollTop]);
+      return result;
     };
     for (const key of ['scrollTop', 'scrollLeft']) {
       const property = Object.getOwnPropertyDescriptor(Element.prototype, key);
@@ -276,15 +277,17 @@ async function wait(page, condition, ms = 1_000) {
   } while (performance.now() - start < ms);
   return false;
 }
+async function settle(page, condition = "location.pathname==='/'", label = condition) {
+  assert.equal(await wait(page, condition), true, label);
+  await frame(page);
+}
 async function toolbar(page, delta) {
   if(page.travel){await page.travel(delta);await frame(page);return;}
   const {currentIndex, entries} = await page.call('Page.getNavigationHistory');
   const destination = entries[currentIndex + delta];
   assert.ok(destination, 'toolbar destination exists');
   await page.call('Page.navigateToHistoryEntry', {entryId: destination.id});
-  const path = new URL(destination.url).pathname;
-  await wait(page, `location.pathname===${JSON.stringify(path)}`);
-  await frame(page);
+  await settle(page, `location.pathname===${JSON.stringify(new URL(destination.url).pathname)}`);
 }
 
 async function pressLink(page, id) {
@@ -300,6 +303,17 @@ async function pressLink(page, id) {
 async function openDetail(page) {
   await click(page, 'push');
   assertFrame('detail setup accepts its push', await read(page), {url:'/detail', view:'/detail'});
+}
+
+async function removeListAndReturn(page, view) {
+  assert.ok(await page.evaluate("!!matrix.node('optional-list')"), 'the overlay contains its list');
+  await edit(page, 'remove');
+  await toolbar(page, -1);
+  assert.ok(await page.evaluate("!matrix.node('optional-list')"), 'the closed overlay lost its list');
+  assertFrame('Back restores the visible list', await read(page), {url:'/', view, scroll:320});
+  await page.evaluate("void Object.assign(matrix.node('scroll'),{scrollTop:480,title:'Updated'})");
+  await frame(page);
+  assert.equal((await read(page)).scroll,480,'a removed overlay list at the origin leaves no pending restore');
 }
 
 const value = page => page.evaluate("matrix.text('value')");
@@ -377,22 +391,33 @@ const checks = {
     await toolbar(page, 1);
     assert.equal(await value(page), '0', 'the newer duplicate shares the initialized root value');
   },
-  async 'toolbar-back-twice'({page}) {
+  async 'cold-popover-back'({page}) {
+    await page.evaluate("matrix.node('scroll').scrollTop=320");
+    await pressLink(page, 'detail');
+    await settle(page, "matrix.text('route')==='Detail'");
+    await removeListAndReturn(page, 'List');
+  },
+
+  async 'toolbar-back-twice'({page, config}) {
     await page.evaluate("void Object.assign(matrix.node('scroll'),{ariaHidden:'true',scrollTop:320})");
     await openDetail(page);
+    await frame(page);
     await page.evaluate("matrix.node('disabled-scroll').scrollTop=210");
-    await click(page, 'alternate');
+    const pair = config.strip ? [90,0] : [0,80];
+    await page.evaluate("matrix.node('notice').show()");
+    await page.evaluate(`matrix.node('optional-list').scrollTo(${pair})`);
+    await clickAndFrame(page, 'alternate');
     assertFrame('second toolbar setup accepts its push', await read(page), {url:'/alternate', view:'/alternate'});
     await toolbar(page, -1);
     assertFrame('first Back returns to detail', await read(page), {url:'/detail', view:'/detail'});
     assert.equal(await page.evaluate("matrix.node('disabled-scroll').disabled"), true);
     assert.equal(await page.evaluate("matrix.node('disabled-scroll').scrollTop"), 210, 'first Back restores a disabled button');
-    await toolbar(page, -1);
-    assertFrame('second Back restores a visible list outside the accessibility tree', await read(page), {url:'/', view:'/', scroll:320});
+    assert.deepEqual(await page.evaluate("['scrollLeft','scrollTop'].map(k=>matrix.node('optional-list')[k])"), pair, 'Back restores the scrolled dialog list');
+    await page.evaluate("matrix.node('notice').close()");
+    await removeListAndReturn(page, '/');
+    const saved = await page.evaluate('navigation.currentEntry.getState().scroll.nodes.map(row=>row[2])');
+    assert.deepEqual(saved,[0,320],'the ordinary scroller at the origin keeps its record');
     assert.deepEqual(await page.evaluate("matrix.navigates.findLast(([type])=>type==='traverse')"), ['traverse', false, '/'], 'second toolbar traversal is non-cancelable');
-    await page.evaluate("void Object.assign(matrix.node('scroll'),{scrollTop:480,title:'Updated'})");
-    await frame(page);
-    assert.equal((await read(page)).scroll,480,'a closed dialog at the origin leaves no pending restore');
   },
 
   async 'back-and-input'({page, open}) {
@@ -402,8 +427,7 @@ const checks = {
     const waiting = await read(page);
     const held = await page.evaluate('!!matrix.held?.started');
     await page.evaluate('matrix.held?.release()');
-    await wait(page, "location.pathname==='/'");
-    await frame(page);
+    await settle(page);
     const live = await read(page);
     assertFrame('same-task input accepts while Back waits', waiting, {row:'0:1', edit:'same task', edits:'1', view:'/'});
     assert.equal(held, true, 'same-task input runs with a held browser operation');
@@ -428,8 +452,7 @@ const checks = {
         await wait(page, 'matrix.held?.started');
         const pending = await rows(page);
         await page.evaluate('matrix.held?.release()');
-        await wait(page, "location.pathname==='/'");
-        await frame(page);
+        await settle(page);
         const confirmed = await rows(page);
         const metrics = await page.evaluate(`({
           retained:matrix.first===matrix.node('retained'),
@@ -497,8 +520,7 @@ const checks = {
     await frame(page);
     await openDetail(page);
     await click(page, 'back');
-    await wait(page, "location.pathname==='/'");
-    await frame(page);
+    await settle(page);
     const older = await read(page);
     await click(page, 'other');
     await clickAndFrame(page, 'list');
@@ -514,16 +536,14 @@ const checks = {
       matrix.holdBack(); void navigation.traverseTo(matrix.navTarget)`);
     assert.equal(await wait(page, 'matrix.held?.started'), true, 'real precommit listener holds the staged operation');
     await page.evaluate("matrix.held.release('external precommit rejection')");
-    await wait(page, "matrix.rejections.some(row=>row[1]==='external precommit rejection')");
-    await frame(page);
+    await settle(page, "matrix.rejections.some(row=>row[1]==='external precommit rejection')");
     const refused = await page.evaluate('matrix.records()');
     const refusedUrl = (await read(page)).url;
     await page.evaluate("matrix.holdBack('handler'); void navigation.traverseTo(matrix.navTarget)");
     assert.equal(await wait(page, 'matrix.held?.started'), true, 'real postcommit listener runs');
     const confirmed = await page.evaluate('({entry:navigation.currentEntry.id, records:matrix.records()})');
     await page.evaluate("matrix.held.release('external postcommit rejection')");
-    await wait(page, "matrix.rejections.some(row=>row[1]==='external postcommit rejection')");
-    await frame(page);
+    await settle(page, "matrix.rejections.some(row=>row[1]==='external postcommit rejection')");
     assert.equal(refusedUrl, '/detail', 'precommit rejection leaves the source entry current');
     assert.deepEqual(refused.entries.map(([id,state],i)=>[id,JSON.stringify(state)===JSON.stringify(before.entries[i]?.[1])]),
       before.entries.map(([id])=>[id,true]), 'precommit rejection writes no entry stamps');
@@ -536,8 +556,7 @@ const checks = {
   async 'authored-back-receipt'({page, mode, config}) {
     await openDetail(page);
     await click(page, 'back');
-    await wait(page, "location.pathname==='/'");
-    await frame(page);
+    await settle(page);
     console.info('HISTORY_RECEIPT_TIMING', JSON.stringify({mode,strip:!!config.strip,
       events:await page.evaluate('matrix.traversalTiming')}));
     assertFrame('authored Back commits URL view and write', await read(page), {url:'/', view:'/', row:'0:1'});
@@ -616,9 +635,8 @@ const checks = {
           const earlier = await page.evaluate(`performance.getEntriesByName(${resource}).length`);
           await toolbar(page,1);
           server.release();
-          assert.equal(await wait(page,`performance.getEntriesByName(${resource}).length>${earlier}`),true,
+          await settle(page, `performance.getEntriesByName(${resource}).length>${earlier}`,
             'the abandoned destination download still finishes');
-          await frame(page);
           assertFrame('a released region cannot restore over the newer entry',await read(page),{url:'/detail',view:'Detail',window:[0,0]});
           return;
         }
@@ -628,8 +646,7 @@ const checks = {
           // Give the loading document a smaller scroll range for real user input.
           await page.evaluate("document.documentElement.style.minHeight='1200px'");
           await page.call('Input.dispatchMouseEvent',{type:'mouseWheel',x:180,y:300,deltaX:0,deltaY:180});
-          assert.equal(await wait(page,'scrollY>0 && scrollY<900'),true,'the user scrolls before the region mounts');
-          await frame(page);
+          await settle(page, 'scrollY>0 && scrollY<900', 'the user scrolls before the region mounts');
           expected = await page.evaluate('[scrollX,scrollY]');
         } else {
           const limited = horizontal ? 'width:600px!important' : 'height:1px!important;min-height:0!important';
@@ -637,8 +654,7 @@ const checks = {
             matrix.shortExtent.textContent='[data-testid=extent]{${limited}}'`);
         }
         server.release();
-        assert.equal(await wait(page,"matrix.text('extent')==='Other content'"),true,'the released region mounts');
-        await frame(page);
+        await settle(page, "matrix.text('extent')==='Other content'", 'the released region mounts');
         if (!userScroll) {
           assert.deepEqual(await page.evaluate('[scrollX,scrollY]'),[0,0],
             'an insufficient mounted extent does not consume the held offset');
@@ -700,8 +716,7 @@ const checks = {
         await page.call('Input.insertText',{text:'typed during fetch'});
         const edited = (await read(page)).edit;
         server.release();
-        await wait(page, `matrix.text('route')===${cold ? "'Detail'" : "'Other'"}`);
-        await frame(page);
+        await settle(page, `matrix.text('route')===${cold ? "'Detail'" : "'Other'"}`);
         readings.push({cold, edited, ...(await read(page))});
       });
     }
@@ -746,9 +761,7 @@ const checks = {
         assert.equal(native, size, 'each real held traversal loses to its newer navigation');
         return page.evaluate(`matrix.historyWork('push','route',{fill:${size}})`);
       });
-      const tab = await open(async page => {
-        return page.evaluate(`matrix.historyWork('other','route',{fill:${size}})`);
-      });
+      const tab = await open(page => page.evaluate(`matrix.historyWork('other','route',{fill:${size}})`));
       console.info('HISTORY_SUPERSESSION_WORK', JSON.stringify({mode, size, push, tab}));
       assert.deepEqual([push.nativeEntries,tab.nativeEntries],[size,size], 'both actions start with the required browser entries');
       for (const [work, path] of [[push, '/detail'], [tab, '/other']]) assertHistoryWork(work, path, mode);
@@ -856,8 +869,7 @@ const checks = {
     assert.equal(await wait(page, 'matrix.held?.started'), true, 'browser actually holds the traversal');
     const waiting = await read(page);
     await page.evaluate("matrix.held.release('latest traversal refused')");
-    await wait(page, "matrix.rejections.some(row=>row[0]==='committed')");
-    await frame(page);
+    await settle(page, "matrix.rejections.some(row=>row[0]==='committed')");
     const terminal = await read(page);
     const metrics = await page.evaluate(`({turns:document.body.turnWork?.turns-matrix.startTurns,
       modals:matrix.modals, receipts:matrix.changes.filter(row=>row[0]==='traverse').length,
@@ -964,7 +976,7 @@ async function reloadRestore(open, {panes,target,late}) {
     assert.deepEqual(actual,goal,'the reloaded page settles its late offsets');
     assert.deepEqual(await page.evaluate('matrix.errors'),[],'late reload reports no browser errors');
     assert.equal(writes.window,target === 'window' ? 1 : 0,'late reload writes only its held window');
-    assert.deepEqual(writes.panes,target === 'window' ? [] : ids.map(id=>[id,'pair']),
+    assert.deepEqual(writes.panes,target === 'window' ? [] : ids.map((id,i)=>[id,[0,goal[i+1]]]),
       'late reload writes each held pane once');
   },{fixture:`restore-0-${panes}-24`,countWindow:true});
 }
@@ -983,8 +995,7 @@ async function repeatRestore(open, {mode, split, panes, target, late, freeze, mo
     assert.deepEqual(initial, [0,...ids.map(()=>0)], 'cold publication starts at the top');
     const token = await page.evaluate('matrix.token');
     await page.evaluate("navigation.navigate('/other',{history:'push'}).finished.then(()=>{})");
-    assert.equal(await wait(page, "matrix.text('route')==='/other'"), true, 'first live destination publishes');
-    await frame(page);
+    await settle(page, "matrix.text('route')==='/other'", 'first live destination publishes');
     const goal = target === 'window' ? [900,...ids.map(()=>0)] : [0,...ids.map((_, i)=>500+i*175)];
     const positions = goal.slice(1);
     await page.evaluate(`scrollTo(0,${goal[0]}); ${JSON.stringify(ids)}.forEach((id,i)=>matrix.node(id).scrollTop=${JSON.stringify(positions)}[i]);`);
@@ -1027,12 +1038,7 @@ async function repeatRestore(open, {mode, split, panes, target, late, freeze, mo
         });
       });`);
     if (seed === 'drop-window') await page.evaluate('window.scrollTo=()=>{}');
-    if (seed === 'drop-element') await page.evaluate(`(() => {
-      for(const key of ['scrollLeft','scrollTop']){
-        const property=Object.getOwnPropertyDescriptor(Element.prototype,key);
-        Object.defineProperty(Element.prototype,key,{...property,set(){}});
-      }
-    })()`);
+    if (seed === 'drop-element') await page.evaluate('Element.prototype.scrollTo=()=>{}');
     server.hold=true;
     await toolbar(page,-1);
     const published = await wait(page, "matrix.text('route')==='/other'");
@@ -1064,12 +1070,7 @@ async function repeatRestore(open, {mode, split, panes, target, late, freeze, mo
     const ms = await page.evaluate('performance.now()-matrix.receipt');
     const observed = {mode,split,panes,target,late,freeze,move,size,actual,expected:goal,counts,ms,frozen};
     console.info('HISTORY_LATE_WORK',JSON.stringify(observed));
-    // Removing the split fixture's clamp changes CSS outside the observed root.
-    // Record the positions reached by the live continuation on that selection.
-    const settled = countRetry && split && late === 'rows'
-      ? target === 'element' ? [0,...ids.map(()=>300)] : goal.map(()=>0)
-      : goal;
-    assert.deepEqual(actual,settled,'repeat restore settles every owned offset');
+    assert.deepEqual(actual,goal,'repeat restore settles every owned offset');
     assert.deepEqual(await extents(page),cold,'the settled repeat matches cold row and pane extents');
     assert.deepEqual(await page.evaluate('matrix.errors'),[],'repeat restore reports no browser errors');
     if (countRetry) {
@@ -1091,12 +1092,15 @@ async function repeatRestore(open, {mode, split, panes, target, late, freeze, mo
     }
     const expectedWindow = target === 'window' && late !== 'ready' ? 1 : 0;
     assert.equal(counts.window,expectedWindow,'repeat restore writes the window only for a late held offset');
-    const expectedElements = target === 'window' ? [] : ids.slice(move ? 1 : 0);
-    assert.deepEqual(counts.elements,expectedElements.map(id=>[id,'pair']),'repeat restore writes each pending pane once');
+    // A 450px row in the 150px pane reaches 300px while its remaining rows are absent.
+    const clamped = target === 'element' && late === 'rows' ? ids.map(id=>[id,[0,300]]) : [];
+    const restored = target === 'element' ? ids.map((id,i)=>[id,[0,goal[i+1]]]).slice(move?1:0) : [];
+    assert.deepEqual(counts.elements,[...clamped,...restored],'repeat restore writes each reachable pair once');
   }, {fixture,cache:freeze,countWindow:true,countRetry,seed});
 }
 
 const specs = [
+  ['cold-popover-back', {fixture:'split-popover'}],
   ['toolbar-back-twice', {fixture:'closed'}],
   ['back-and-input'],
   ['retained-back-write'],

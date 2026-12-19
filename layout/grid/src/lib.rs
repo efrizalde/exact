@@ -1122,58 +1122,34 @@ impl GridFrame {
         style.writing.reversed_physical_axes()
     }
 
-    #[inline(never)]
     fn place_fragment(
         &mut self,
         ctx: &StepContext<'_>,
-        id: FragmentId,
-        offset: LayoutPoint,
-        in_flow: bool,
-    ) {
-        let (overflow, f_size, has_oof) = ctx.arena.with(id, |f| {
-            (
-                f.overflow_for_parent(ctx.tree.style(f.node)),
-                f.size,
-                !f.out_of_flow.is_empty(),
-            )
-        });
-        self.place_fragment_with(ctx, id, offset, overflow, f_size, has_oof, in_flow, false);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn place_fragment_with(
-        &mut self,
-        ctx: &StepContext<'_>,
-        id: FragmentId,
-        offset: LayoutPoint,
+        placed: PlacedChild,
+        size: LayoutSize,
         overflow: LayoutRect,
-        f_size: LayoutSize,
         has_oof: bool,
         in_flow: bool,
-        owned: bool,
     ) {
+        let offset = placed.offset;
         // One accumulator a contribution: a scroll container publishes its
         // scroll bounds; any other grid its overflow rectangle, which a
         // child's contribution already unites with its border box.
         if self.scroll_content.is_some() {
             let style = ctx.tree.style(ctx.node);
-            let size = physical_size(style.writing, self.logical_size());
-            let port = style.scrollport(size);
+            let port = style.scrollport(physical_size(style.writing, self.logical_size()));
             let axes = Self::scroll_axes(style);
             let scroll = self.scroll_content.as_mut().unwrap();
             if in_flow {
                 scroll.include_in_flow(overflow, offset, port, axes);
             } else {
-                scroll.include_positioned(overflow, offset, f_size, port, axes);
+                scroll.include_positioned(overflow, offset, size, port, axes);
             }
         } else {
             self.overflow = union(self.overflow, overflow, offset);
         }
-        let placed = PlacedChild {
-            offset,
-            fragment: id,
-        };
-        if owned {
+        // In-flow fragments are held from layout through placement.
+        if in_flow {
             self.children.push_retained(ctx.arena, placed);
         } else {
             self.children.push(ctx.arena, placed);
@@ -1232,8 +1208,18 @@ impl GridFrame {
                         let Some(id) = position.fit.accept(answer, style) else {
                             return Ok(self.ask_positioned(ctx, position));
                         };
-                        let offset = position.offset(ctx.arena.with(id, |f| f.size));
-                        self.place_fragment(ctx, id, offset, false);
+                        let (size, overflow, has_oof) = ctx.arena.with(id, |f| {
+                            (
+                                f.size,
+                                f.overflow_for_parent(ctx.tree.style(f.node)),
+                                !f.out_of_flow.is_empty(),
+                            )
+                        });
+                        let placed = PlacedChild {
+                            offset: position.offset(size),
+                            fragment: id,
+                        };
+                        self.place_fragment(ctx, placed, size, overflow, has_oof, false);
                     }
                 }
                 continue;

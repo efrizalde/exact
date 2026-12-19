@@ -14,26 +14,16 @@ pub fn present<H: crate::Http + Send + 'static>(
     failure: oneshot::Receiver<()>,
 ) -> Result<(), String> {
     let catalogue = super::vector::decode(&app)?;
-    super::window(
-        app.name,
-        super::Options {
-            entry,
-            dev: app.dev,
-            sample_failure: Some(failure),
-            ..Default::default()
-        },
-        move |font, channels| {
-            super::worker::work::<false, H>(
-                plan,
-                false,
-                ((), provider),
-                catalogue,
-                app.images,
-                font,
-                channels,
-            )
-        },
-    )
+    let options = super::Options {
+        entry,
+        dev: app.dev,
+        sample_failure: Some(failure),
+        ..Default::default()
+    };
+    let start = super::worker::work::<false, _, H>(plan, false, catalogue, move |_| {
+        Ok((app.images, (), provider))
+    });
+    super::window(app.name, options, start)
 }
 
 pub(super) fn warn(root: &gtk4::Overlay, signal: oneshot::Receiver<()>) {

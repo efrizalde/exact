@@ -465,7 +465,7 @@ fn parse_raw_line(value: &str) -> Result<RawLine<'_>, &'static str> {
                 Err("grid-line")
             }
         }
-        ["span", a] => {
+        ["span", a] | [a, "span"] => {
             if let Ok(n) = a.parse::<u32>() {
                 (n > 0).then_some(RawLine::Span(n)).ok_or("grid-line")
             } else if valid_name(a) {
@@ -474,16 +474,7 @@ fn parse_raw_line(value: &str) -> Result<RawLine<'_>, &'static str> {
                 Err("grid-line")
             }
         }
-        [a, "span"] => {
-            if let Ok(n) = a.parse::<u32>() {
-                (n > 0).then_some(RawLine::Span(n)).ok_or("grid-line")
-            } else if valid_name(a) {
-                Ok(RawLine::SpanNamed(1, a))
-            } else {
-                Err("grid-line")
-            }
-        }
-        ["span", a, b] => {
+        ["span", a, b] | [a, b, "span"] => {
             if let (Ok(n), true) = (a.parse::<i32>(), valid_name(b)) {
                 (n > 0)
                     .then_some(RawLine::SpanNamed(n, b))

@@ -16,6 +16,7 @@ use exact_apple_stamp::stamp::{
 };
 use exact_apple_stamp::{SdkTarget, StepEvent};
 use exact_apple_tool::build::module_pack;
+use exact_apple_tool::sign;
 use exact_delivery::{
     check_beta_ota_evolution, symbolicate as resolve_fault, EvolutionManifest, FaultRecord,
     SymbolArchive,
@@ -141,18 +142,19 @@ fn emit_step_event(event: &StepEvent) {
 
 /// Refusal emitted when code signing is requested on a host without Apple `/usr/bin/codesign`.
 pub fn signing_unavailable(host_tag: &str) -> Diagnostic {
-    Diagnostic::new(
-        ids::BUILD_SIGNING_UNAVAILABLE,
-        format!(
-            "Apple codesign is unavailable on `{host_tag}`; pass `--unsigned` to emit an unsigned .app bundle and entitlements.plist"
-        ),
-    )
-    .lost("No iOS app bundle was produced.")
-    .fix(Fix::command(
-        "Stamp an unsigned development .app bundle",
-        Applicability::PossiblyWrong,
-        ["exact", "build", "ios", "--unsigned"],
+    signing_refusal(format!(
+        "Apple codesign is unavailable on `{host_tag}`; pass `--unsigned` to emit an unsigned .app bundle and entitlements.plist"
     ))
+}
+
+fn signing_refusal(message: String) -> Diagnostic {
+    Diagnostic::new(ids::BUILD_SIGNING_UNAVAILABLE, message)
+        .lost("No iOS app bundle was produced.")
+        .fix(Fix::command(
+            "Stamp an unsigned development .app bundle",
+            Applicability::PossiblyWrong,
+            ["exact", "build", "ios", "--unsigned"],
+        ))
 }
 
 fn load_host_metadata_for_plan(
@@ -387,9 +389,11 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
         )]);
     }
 
-    if !unsigned && !cfg!(target_os = "macos") {
-        return Outcome::refused(vec![signing_unavailable(host_target.tag())]);
-    }
+    // A stamped development bundle signs on any host that has a signer (`LLP 1242` D3).
+    let signer = match sign::configured_for_stamp(unsigned) {
+        Ok(signer) => signer,
+        Err(reason) => return Outcome::refused(vec![signing_refusal(reason)]),
+    };
 
     let (host_pack_dir, expected_commit, resolved_pin) =
         match resolve_host_pack_for_stamp(request, sdk) {
@@ -414,30 +418,16 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
                 .join(format!(".exact/build/ios/{}", sdk.as_str()))
         });
 
-    let sign = |bundle: &Path, entitlements: &Path| {
-        if module_link {
-            exact_apple_tool::build::native_views::sign_frameworks(bundle, "-", false)
-                .map_err(|e| exact_apple_stamp::StampError::new("stamp.signing", e))?;
+    let sign = signer.map(|signer| {
+        move |bundle: &Path, entitlements: &Path| {
+            let failure = |message| exact_apple_stamp::StampError::new("stamp.signing", message);
+            if module_link {
+                exact_apple_tool::build::native_views::sign_frameworks(bundle, "-", false)
+                    .map_err(failure)?;
+            }
+            signer.sign(sdk, bundle, entitlements).map_err(failure)
         }
-        let mut signer = std::process::Command::new("/usr/bin/codesign");
-        signer.args(["--force", "--sign", "-"]);
-        // Simulator reads entitlements from the linker sections. Signing with
-        // the device entitlement file can make the installed app unlaunchable.
-        if sdk == SdkTarget::Device {
-            signer.arg("--entitlements").arg(entitlements);
-        }
-        let status = signer
-            .arg(bundle)
-            .status()
-            .map_err(|e| exact_apple_stamp::StampError::new("stamp.signing", e.to_string()))?;
-        if !status.success() {
-            return Err(exact_apple_stamp::StampError::new(
-                "stamp.signing",
-                format!("codesign exited with {status}"),
-            ));
-        }
-        Ok(())
-    };
+    });
     let stamped = match assemble(
         &StampRequest {
             app_dir: &request.cwd,
@@ -456,21 +446,12 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
         |ev| emit_step_event(&ev),
         Tools {
             link: module_link.then_some(&module_pack::link as &LinkModules),
-            sign: (!unsigned).then_some(&sign as &SignBundle),
+            sign: sign.as_ref().map(|callback| callback as &SignBundle),
             archive: archive.then_some(&module_pack::archive as &ArchiveBundle),
         },
     ) {
         Err(e) if e.code == "stamp.signing" => {
-            return Outcome::refused(vec![Diagnostic::new(
-                ids::BUILD_SIGNING_UNAVAILABLE,
-                e.to_string(),
-            )
-            .lost("The build was not published.")
-            .fix(Fix::command(
-                "Stamp an unsigned development bundle",
-                Applicability::PossiblyWrong,
-                ["exact", "build", "ios", "--unsigned"],
-            ))])
+            return Outcome::refused(vec![signing_refusal(e.to_string())])
         }
         Ok(res) => res,
         Err(e) => {

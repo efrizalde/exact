@@ -9,6 +9,30 @@ internal fun testListReveals(emptyScene: () -> ByteBuffer) {
         for (row in rows) for (value in row) buf.putInt(value)
         return checkNotNull(SceneState().applyDelta(buf.array().copyOf(buf.position())))
     }
+    val focus = intArrayOf(7, 3, 0, 0, 0, 0)
+    val blur = intArrayOf(0, 4, 0, 0, 0, 0)
+    val margin = intArrayOf(2, 0, 64, 0, 0, 0)
+    val reveal = intArrayOf(2, 1, 0, 3, 1, 0)
+    val mixed = commands(blur, margin, reveal, focus, reveal, blur)
+    check(mixed.blursSurface(0, 0)) { "dismiss must not restore a blurred page field" }
+    check(!mixed.blursSurface(0, 7)) { "a dialog blur must leave the page restoration intact" }
+    check(commands(reveal, blur, focus).blursSurface(7, 7)) { "a blur may follow a reveal" }
+    check(!commands(reveal, focus).blursSurface(7, 7)) { "focus alone must not cancel restoration" }
+    val order = mutableListOf<Int>()
+    val finalBatches = mutableListOf<Boolean>()
+    mixed.applyFieldCommands({ batch, finalBatch ->
+        finalBatches.add(finalBatch)
+        while (batch.hasRemaining()) {
+            order.add(batch.int)
+            batch.position(batch.position() + 20)
+        }
+    }, { order.add(it) })
+    requireHybridEquals(listOf(0, 2, 2, 7, 2, 0), order, "field commands around list reveals")
+    requireHybridEquals(listOf(false, true), finalBatches, "only the last reveal can glide")
+    check(!mixed.hasRemaining())
+    requireThrows("missing editor") { commands(focus, intArrayOf(0, 3, 0, 0, 0, 0)) }
+    requireThrows("targeted blur") { commands(intArrayOf(7, 4, 0, 0, 0, 0)) }
+    requireThrows("invalid field command padding") { commands(intArrayOf(7, 3, 1, 0, 0, 0)) }
     testListRevealMoves { commands(*it) }
     testSheetRevealMoves { commands(*it) }
     requireThrows("truncated reveal") { commands(intArrayOf(2, 1, 0)) }
@@ -239,7 +263,7 @@ private fun testSheetRevealMoves(commands: (Array<out IntArray>) -> ByteBuffer) 
     run(root = 0, smooth = 1)
     requireHybridEquals(0, moves.size, "the page cannot scroll an open sheet")
     val top = ByteBuffer.allocate(4).putFloat(0, 120f)
-    sheet.applyScrollBounds(null, scene.readScrollRequest(sheet, 8, top))
+    sheet.applyScrollBounds(null, scene.readScrollRequest(sheet, 8, top), deferY = false)
     val pending = checkNotNull(scene.queueScrollWrites(null, sheet.id))
     run(root = 5)
     requireHybridEquals(1, moves.size, "the sheet received its reveal")

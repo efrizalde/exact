@@ -11,7 +11,7 @@ import {declaredSplitTests} from './declared-split.mjs';
 import {forwardFallbackTests} from './forward-fallback.mjs';
 import {redoBrowserTests} from './redo-browser.mjs';
 import {sameAddressFocusTests} from './same-address-focus.mjs';
-import {scrollOwnershipAwaited, scrollOwnershipTests} from './scroll-ownership.mjs';
+import {scrollOwnershipTests} from './scroll-ownership.mjs';
 import assert from 'node:assert/strict';
 import {test as register, beforeAll, afterAll} from 'bun:test';
 import {cdpBrowser} from '../../../tools/browser/launch.mjs';
@@ -19,13 +19,6 @@ import {fixtureDeadlineMs} from '../support/browser.mjs';
 import {emittedTests} from '../routes-publication.mjs';import {keyboardTests} from '../keyboard-browser.mjs';
 
 const awaiting = {
-  ...scrollOwnershipAwaited([
-    // The reset runs after Tab has scrolled the focused control into view.
-    [114, 'keyboard-no-departure'],
-    [134, 'post-write-refusal'],
-    [140, 'post-write-refusal-wheel'],
-    [146, 'cold-link-placement'],
-  ]),
   "scroll ownership tab-inside-back-window-only/chromium/development": [120, "the tab selected inside Back settles at the origin"],
   "scroll ownership tab-inside-back-window-only/chromium/release": [121, "the tab selected inside Back settles at the origin"],
   "foreign route reload settles at the cold window offset/chromium/development/window-only": [38, "foreign reload restores the cold window and element positions"],

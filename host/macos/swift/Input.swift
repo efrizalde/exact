@@ -417,6 +417,5 @@ final class ExactWindow: NSWindow {
     super.resignKey()
     // Update visual window key state without blurring logical text-field focus (`LLP 1252` D3.3).
     sessionView?.isWindowKey = false
-    if let sessionView { deactivateAppWindowMenus(sessionView) }
   }
 }

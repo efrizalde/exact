@@ -512,7 +512,7 @@ final class HostListener {
         #if FIELD_POLICY
           let bypassPolicy =
             seed == "field-ignores-policy" || seed == "field-holds-composition-ignores-policy"
-          guard bypassPolicy || host.permitsFieldEdit(field) else {
+          guard bypassPolicy || host.textInputPermitsEdit(field) else {
             rejectInput("type", target, "enable and reveal the editable field")
             return
           }
@@ -542,7 +542,7 @@ final class HostListener {
           return
         }
         #if FIELD_POLICY
-          guard bypassPolicy || host.permitsFieldEdit(field) else {
+          guard bypassPolicy || host.textInputPermitsEdit(field) else {
             if !alreadyFocused { field.resignFirstResponder() }
             rejectInput("type", target, "enable and reveal the editable field")
             return

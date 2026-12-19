@@ -378,16 +378,20 @@ fn recycled_generations_stay_dense_and_handle_collisions() {
     let mut seen: Vec<(NodeKey, u32)> = c.nodes().map(|(k, &v)| (k, v)).collect();
     seen.sort_by_key(|(k, _)| (k.index, k.generation));
     assert_eq!(seen, vec![(k_high, 72), (k_other, 90)]);
-    // SceneKey collisions on the same NodeKey index with different kinds.
-    let mut scenes: Pages<u32> = Pages::default();
-    let s0: crate::SceneKey = (k_high, 0);
-    let s1: crate::SceneKey = (k_high, 1);
-    scenes.insert_fresh(s0, 100);
-    scenes.insert_fresh(s1, 200);
-    assert_eq!(scenes.get(&s0), Some(&100));
-    assert_eq!(scenes.get(&s1), Some(&200));
-    assert_eq!(scenes.remove(&s0), Some(100));
-    assert_eq!(scenes.get(&s1), Some(&200));
+    // With generation zero the two page numbers have the same low 32 bits.
+    for node in [k_high, k_zero] {
+        let mut scenes: Pages<u32> = Pages::default();
+        let s0: crate::SceneKey = (node, 0);
+        let s1: crate::SceneKey = (node, 1);
+        scenes.insert_fresh(s0, 100);
+        scenes.insert_fresh(s1, 200);
+        assert_eq!(scenes.get(&s0), Some(&100));
+        assert_eq!(scenes.get(&s1), Some(&200));
+        assert_eq!(scenes.remove(&s0), Some(100));
+        assert_eq!(scenes.get(&s1), Some(&200));
+        assert_eq!(scenes.remove(&s1), Some(200));
+        assert!(scenes.is_empty());
+    }
 }
 
 #[test]
@@ -425,4 +429,23 @@ fn node_marks_stay_dense_across_generations_and_handle_collisions() {
         assert!(marks.is_empty());
         assert!(!marks.contains(&collide));
     }
+}
+
+#[test]
+fn page_index_promotes_sparse_entry_when_dense_grows_past_it() {
+    let mut index = PageIndex::default();
+    index.insert(0, 10);
+    // Insert beyond dense_len + 16 so page 25 starts in the sparse tree.
+    index.insert(25, 250);
+    assert_eq!(index.get(25), Some(250));
+    // Advance dense_len past 25 in small steps so dense absorbs page 25.
+    index.insert(15, 150);
+    index.insert(30, 300);
+    assert_eq!(index.get(25), Some(250));
+    // Updating and removing page 25 must find it in dense rather than losing it.
+    index.update(25, 251);
+    assert_eq!(index.get(25), Some(251));
+    index.remove(25);
+    assert_eq!(index.get(25), None);
+    assert_eq!(index.get(30), Some(300));
 }

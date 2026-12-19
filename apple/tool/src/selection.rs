@@ -187,6 +187,7 @@ macro_rules! names {
 }
 apple_links!(names);
 
+pub mod appkit;
 mod canvas;
 #[cfg(test)]
 pub(crate) use canvas::canvas;
@@ -475,6 +476,7 @@ pub fn native_hints(plan: &exact_plan::Plan) -> bool {
         .nth(1)
         .is_some()
         || field_insets(plan)
+        || fields::search_field(plan)
         || exact_core_plan::uses_text_selection(plan)
         || exact_core_link::plan_uses_gradient(plan)
         || window_keys(plan)
@@ -591,7 +593,7 @@ pub fn native(plan: &exact_plan::Plan, kind: &str) -> bool {
 
 mod fields;
 pub use exact_origin_state::time::reads_wall_clock;
-pub use fields::{date_picker, growing_textarea, textarea};
+pub use fields::{date_picker, growing_textarea, search_field, textarea};
 pub(crate) use fields::{
     field_completion, field_handles, field_insets, field_policy, field_submit, secure_field_text,
     DatePickers,
@@ -1037,6 +1039,14 @@ pub fn native_property(plan: &exact_plan::Plan, props: &[PropId]) -> bool {
         b.kind == exact_plan::BindingKind::Prop && props.iter().any(|&prop| b.id == prop as u16)
     })
 }
+
+pub fn route_sheets(plan: &exact_plan::Plan) -> bool {
+    use exact_plan::RoutePresentation::{ModalOnCompact, Sheet};
+    plan.routes
+        .iter()
+        .any(|r| matches!(r.presentation, Sheet | ModalOnCompact))
+}
+
 pub fn autofocus(plan: &exact_plan::Plan) -> bool {
     native_property(plan, &[PropId::Autofocus])
 }

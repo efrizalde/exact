@@ -48,7 +48,7 @@ internal class FieldFocus(private val id: Int, private val generation: Int) {
 
 // Keep the stream on the common parent once the canvas takes it. Scrolling can
 // move the original editor under a footer and remove it before the finger lifts.
-internal class FieldScrollLayout(context: Context) : FrameLayout(context) {
+internal open class FieldScrollLayout(context: Context) : FrameLayout(context) {
     private class Contact(
         val edit: EditText,
         val scene: SceneState,

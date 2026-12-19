@@ -80,9 +80,9 @@ fn submit_uses_a_native_form_and_keeps_input_delivery() {
         .0;
     let hook="if(row.events){for(const event of row.events)attachEvent(node,event);node.onclick=null;node._press=null;}else ";
     assert!(html.contains(hook));
-    let helper = format!(
-        "r.addEventListener('submit'{helper}{hook}&&!row.events&&node.selectionStart!==null"
-    );
+    let caret = "if(fresh&&row.tag==='input'&&node.selectionEnd)node.selectionEnd=0;";
+    assert_eq!(html.matches(caret).count(), 1);
+    let helper = format!("r.addEventListener('submit'{helper}{hook}&&!row.events{caret}");
     use std::io::Write;
     let mut compressed = vec![];
     {
@@ -93,7 +93,6 @@ fn submit_uses_a_native_form_and_keeps_input_delivery() {
     for (key, n) in [("raw", helper.len()), ("brotli", compressed.len())] {
         let cap = limits["root_submit"][key].as_integer().unwrap() as usize;
         assert!(n <= cap, "submit {key}={n}/{cap}");
-        assert!(!(cap < cap));
     }
     println!(
         "SUBMIT_HELPER={}/{} raw/Brotli",

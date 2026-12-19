@@ -18,6 +18,7 @@ enum SceneTable: UInt32 {
   case authored = 12
   case label = 13
   case slop = 14
+  case scrollplacement = 15
   case site = 16
   case transform = 17
   case boxshadow = 18
@@ -137,6 +138,11 @@ struct ExactSceneScrollExtent {
   var height: Float = 0
 }
 
+struct ExactSceneScrollPlacement {
+  var node, sequence, input_epoch, kind, run: UInt32
+  var total: Float
+}
+
 struct ExactSceneDialog {
   var node: UInt32 = 0
   var commanded: UInt32 = 0
@@ -238,7 +244,8 @@ final class Snapshot {
   var inertSet: Set<UInt32> = []
   var authored: [UInt32: ExactSceneAuthored] = [:]
   var all: [UInt32] = []
-  var hasHiddenRoots = false
+  var hiddenRoots = Set<UInt32>()
+  var hasHiddenRoots: Bool { !hiddenRoots.isEmpty }
   var scrollExtentCallCount = 0
   var childrenCallCount = 0
 
@@ -406,7 +413,9 @@ final class Snapshot {
 
 // Host shims for isolated production Applier/Controls/Borders/Scroll/WorkspaceRules testing.
 let macosHasScroll = true
+let macosHasRouter = false
 let macosHasDialogs = true
+func appOpenDialogsCount(_ host: SessionView) -> Int { 0 }
 let macosHasTestIdentifiers = false
 let macosHasMaterial = false
 let macosHasNavChrome = false
@@ -487,7 +496,7 @@ extension AppRouteRoots {
 }
 func entryPresentedStack(_ e: ExactSceneEntry) -> UInt32 { 0 }
 func waitingForDialog(_ host: SessionView) -> Bool { false }
-func macInputWindow(_ host: SessionView) -> NSWindow? { nil }
+@MainActor func macInputWindow(_ host: SessionView) -> NSWindow? { host.window }
 func appToolbarBack(_ host: SessionView) -> (id: UInt32, enabled: Bool)? { nil }
 func prepareAppBackEdit(_ host: SessionView) -> Bool { false }
 func finishAppFieldComposition(_ host: SessionView) -> Bool { false }
@@ -500,9 +509,10 @@ func exact_snapshot_side_text(_ raw: Int, _ table: UInt32, _ id: UInt64, _ targe
 }
 
 struct MacRouteOwners {
+  var mount: (node: UInt32, pane: NSView)?
+  var hasMounts: Bool { mount != nil }
+  func pane(_ id: UInt32, _ gen: UInt32) -> NSView? { mount?.node == id ? mount?.pane : nil }
   func retainMounted(_ snapshot: Snapshot) {}
-  var hasMounts = false
-  func pane(_ id: UInt32, _ gen: UInt32) -> NSView? { nil }
   func localOrigin(_ id: UInt32, _ gen: UInt32, _ o: CGPoint) -> CGPoint { o }
 }
 
@@ -524,6 +534,7 @@ enum MacImageResults {
 }
 
 enum MacParagraph {
+  static func reader(_ view: SceneTextView) -> NSView? { view.subviews.first }
   static func configure(_ t: SceneTextView, _ s: Snapshot, _ id: UInt32, _ e: Bool, _ p: Bool) {}
 }
 
@@ -534,7 +545,7 @@ final class MacRowImages {}
 class MacChoiceBox: SceneBoxView {}
 final class AppSceneControl: SceneControlView {}
 
-final class SceneTextView: SceneIdentifiedView {
+final class SceneTextView: SceneIdentifiedView, MacAccessibilityLeaf {
   struct Label { var runs = MacInlineRuns() }
   var label: Label?
   var configurations = 0
@@ -560,6 +571,9 @@ extension NSView {
 }
 
 final class SessionView: NSView {
+  var geometryObservers: SessionView { self }
+  func moved(_ host: SessionView, _ root: UInt32) {}
+
   override var isFlipped: Bool { true }
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?
@@ -598,7 +612,10 @@ final class SessionView: NSView {
   func flushPendingFocusOut() {}
   func performAccessiblePress(_ id: UInt32, mouse: NSEvent? = nil) -> Bool { false }
   func sequentialKeyView(_ id: UInt32, kind: UInt32) -> NSView? { views[id] }
-  func focusMacNodeById(_ id: UInt32, notifyEngine: Bool) {}
+  var focusEvents: [UInt32] = []
+  func deliverMacNodeFocus(_ id: UInt32, focused: Bool) {
+    if focused { focusEvents.append(id) }
+  }
   func restoreRootResponder() {}
   func presentRefusal(_ msg: String) { preconditionFailure(msg) }
   func refreshPointerTarget() {}
@@ -627,12 +644,6 @@ func isAppBackdropSubview(_ v: NSView) -> Bool { false }
 func isFormControlSceneKind(_ kind: UInt32) -> Bool { false }
 func macHeaderCovered(_ s: Snapshot, _ id: UInt32) -> Bool { false }
 func macTabContainer(_ s: Snapshot, _ id: UInt32) -> Bool { false }
-func prepareAppRowRecycle(_ h: SessionView, _ s: Snapshot, _ r: Revision, _ rm: [UInt32]) -> Int {
-  0
-}
-func appRowRecycleContainsOld(_ plan: Int, _ id: UInt32) -> Bool { false }
-func detachAppRecycledViews(_ h: SessionView, _ plan: Int) -> Int { 0 }
-func adoptAppRecycledViews(_ h: SessionView, _ d: Int) {}
 func postAppNativeEvent(
   _ s: UnsafeMutableRawPointer, _ t: ExactSceneTarget, _ k: Int32, _ m: String, _ snap: Snapshot
 ) -> Bool { false }
@@ -644,7 +655,12 @@ func collectTestIdentifiers(
   _ s: UnsafeMutableRawPointer, _ c: inout UInt64, _ sl: inout [UInt32: UInt64],
   _ ids: inout [UInt32: String]
 ) {}
-func revisitAppScrollOrder(_ h: SessionView, _ p: inout [ObjectIdentifier: NSView]) {}
+extension SessionView {
+  func prepareMacRowRecycle(_ s: Snapshot, _ r: Revision, _ rm: [UInt32]) -> Int { 0 }
+  func detachMacRecycledViews(_ plan: Int) -> Int { 0 }
+  func adoptMacRecycledViews(_ d: Int) {}
+}
+func appRowRecycleContainsOld(_ plan: Int, _ id: UInt32) -> Bool { false }
 @MainActor func retireAppBoxShadow(_ h: SessionView, _ id: UInt32) { h.shadows.retire(id) }
 func addGlyphTextTouched(_ set: inout Set<UInt32>, _ r: Revision) {}
 func addVectorTouched(_ set: inout Set<UInt32>, _ r: Revision, _ s: Snapshot) {}
@@ -719,9 +735,16 @@ func makeMacGlyphTextView() -> NSView { NSView() }
 func resetRecycledMacGlyphText(_ v: NSView, _ s: Snapshot?, _ id: UInt32) {}
 func snapshotFieldHints(_ s: Snapshot, _ id: UInt32) -> Int? { nil }
 func matchesMacFieldView(_ v: NSView, multiline: Bool, hints: Int?) -> Bool { false }
-func makeMacFieldView(_ id: UInt32, multiline: Bool, hints: Int?, host: SessionView) -> (
+private final class ReluctantField: NSTextField {
+  var attempts = 0
+  override func becomeFirstResponder() -> Bool {
+    attempts += 1
+    return attempts > 1 && super.becomeFirstResponder()
+  }
+}
+@MainActor func makeMacFieldView(_ id: UInt32, multiline: Bool, hints: Int?, host: SessionView) -> (
   NSView, Bool
-) { (NSView(), false) }
+) { (ReluctantField(), false) }
 @MainActor func isMacScrollView(_ v: NSView) -> Bool { v is SceneScrollView }
 @MainActor func makeMacScrollView(_ id: UInt32, host: SessionView) -> NSView {
   let s = SceneScrollView(nodeId: id, frame: .zero)
@@ -763,6 +786,10 @@ func configureMacFormControlView(
   _ d: Bool, _ i: Bool, _ idStr: String?
 ) -> Bool { false }
 func macFocusTargetView(_ v: NSView) -> NSView { v }
+func macTabKeyView(_ v: NSView?) -> NSView? { nil }
+func revealMacKeyView(_ host: SessionView, expecting field: NSView) {}
+func appSearchField(_ host: SessionView, _ id: UInt32) -> NSTextField? { nil }
+func focusAppSearchField(_ host: SessionView, _ id: UInt32, _ notify: Bool) -> Bool? { nil }
 func snapshotTextStyleExtra(_ r: ExactSceneTextStyle) -> MacTextStyleExtra { MacTextStyleExtra() }
 func macWhitespaceIsNowrap(_ w: UInt32) -> Bool { false }
 @MainActor func configureMacScrollView(
@@ -789,10 +816,14 @@ func resolveMacFont(
   _ size: CGFloat, _ weight: UInt32, _ slant: UInt32, _ numeric: UInt32, _ family: UInt32
 ) -> NSFont { NSFont.systemFont(ofSize: size) }
 func macClippedRowImage(_ v: NSView) -> Bool { false }
-func appListPlacement(
-  _ s: UnsafeMutableRawPointer, _ id: UInt32, _ shift: UnsafeMutablePointer<Double>?,
-  _ slack: UnsafeMutablePointer<Double>?
+func appListRows(
+  _ s: UnsafeMutableRawPointer, _ id: UInt32, _ slack: UnsafeMutablePointer<Double>?
 ) -> Int { 0 }
+func appListPlaced(
+  _ raw: UnsafeMutableRawPointer, _ identity: UInt64, _ generation: UInt32,
+  _ target: UnsafePointer<ExactSceneTarget>, _ sequence: UInt32, _ epoch: UInt32, _ run: UInt32,
+  _ applied: Double, _ offset: Double, _ cancelled: Bool
+) -> Bool { true }
 func snapMacScrollTarget(_ h: SessionView, _ id: UInt32, _ sc: SceneScrollView, _ p: CGPoint)
   -> CGPoint
 { p }
@@ -820,18 +851,20 @@ private func captureRGBA(_ view: NSView) -> [UInt8] {
   return Array(UnsafeBufferPointer(start: ptr, count: count))
 }
 
+private typealias AddNode = (UInt32, SceneKind, UInt32, Float, Float, Float, Float, [UInt32]) ->
+  Void
+
 @MainActor
 private func makeRevision(
   _ revNum: inout UInt64, whole: Bool, roots: [UInt32],
-  build: (Revision, (UInt32, SceneKind, UInt32, Float, Float, Float, Float, [UInt32]) -> Void) ->
-    Void
+  build: (Revision, AddNode) -> Void
 ) -> Revision {
   revNum += 1
   let rev = Revision()
   rev.header = ExactSceneHeader(
     revision: revNum, session: 1, generation: 1, whole: whole ? 1 : 0, roots: UInt32(roots.count))
   rev.children = roots
-  let addNode: (UInt32, SceneKind, UInt32, Float, Float, Float, Float, [UInt32]) -> Void = {
+  let addNode: AddNode = {
     id, kind, flags, x, y, w, h, kids in
     let off = UInt32(rev.children.count)
     rev.children.append(contentsOf: kids)
@@ -986,12 +1019,42 @@ private func checkBoxLayerPixelParity() {
   control.needsDisplay = true
   let plainBezel = captureRGBA(control)
   control.setAccessibilitySelected(true)
-  _ = control.applyNativeButton(
+  let face = control.applyNativeButton(
     title: "Select", font: .systemFont(ofSize: 13), ink: nil, drawBezel: true,
     bezels: MacButtonBezels())
   control.needsDisplay = true
   let selectedPixels = captureRGBA(control)
   precondition(selectedPixels != plainBezel, "selected bezel must paint")
+  func pixels() -> CGImage {
+    face.updateLayer()
+    guard let image = face.layer?.contents else { fatalError("missing button bitmap") }
+    return image as! CGImage
+  }
+  let first = pixels()
+  face.needsDisplay = true
+  precondition(pixels() === first, "unchanged caption repainted")
+  _ = control.applyNativeButton(
+    title: "Remove", font: .systemFont(ofSize: 13), ink: nil, drawBezel: true,
+    bezels: MacButtonBezels())
+  let renamed = pixels()
+  precondition(renamed !== first, "reused the previous title")
+  control.setPressed(true)
+  control.updateLayer()
+  let down = pixels()
+  precondition(down !== renamed, "reused the released button")
+  control.setPressed(false)
+  control.updateLayer()
+  precondition(pixels() !== down, "button stayed pressed")
+  face.appearance = NSAppearance(named: .darkAqua)
+  let dark = pixels()
+  face.appearance = NSAppearance(named: .aqua)
+  precondition(pixels() !== dark, "reused a dark caption")
+  face.setFrameSize(NSSize(width: 140, height: 28))
+  let resized = pixels()
+  precondition(resized.width > first.width, "old bitmap stretched after resize")
+  root.scaleUnitSquare(to: NSSize(width: 2, height: 2))
+  precondition(pixels().width == 2 * resized.width, "button ignored page zoom")
+  root.scaleUnitSquare(to: NSSize(width: 0.5, height: 0.5))
   control.setAccessibilitySelected(false)
   control.clearNativeButton()
   control.needsDisplay = true
@@ -1025,20 +1088,13 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   try! host.apply(
     makeRevision(&revNum, whole: true, roots: [1]) { rev, add in
       add(1, .box, SceneFlag.fieldKey, 0, 0, 800, 600, [10, 20])
-      rev.paints[1] = cardPaint
-      add(10, .box, 0, 0, 0, 240, 600, [11, 12])
-      rev.paints[10] = cardPaint
+      add(10, .box, SceneFlag.autofocus, 0, 0, 240, 600, [11, 12])
       rev.paintorders[10] = ExactScenePaintOrder(node: 10, rank: 1)
-      add(
-        11, .pressable, SceneFlag.pressable | SceneFlag.focusable | SceneFlag.fieldKey, 8, 8, 224,
-        32, [])
-      rev.paints[11] = cardPaint
+      let flags = SceneFlag.pressable | SceneFlag.fieldKey | SceneFlag.autofocus
+      add(11, .pressable, flags | SceneFlag.focusable, 8, 8, 224, 32, [])
       add(12, .box, 0, 8, 48, 224, 32, [])
-      rev.paints[12] = cardPaint
       add(20, .box, 0, 240, 0, 560, 600, [21, 30, 40])
-      rev.paints[20] = cardPaint
-      add(21, .pressable, SceneFlag.pressable | SceneFlag.fieldKey, 8, 8, 120, 28, [])
-      rev.paints[21] = cardPaint
+      add(21, .pressable, flags, 8, 8, 120, 28, [])
       add(30, .scroll, SceneFlag.scrolls, 8, 44, 544, 240, [31])
       add(31, .box, 0, 0, 0, 544, 150, [100, 101, 102])
       for (i, id) in [UInt32(100), 101, 102].enumerated() {
@@ -1047,28 +1103,33 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
       }
       add(40, .scroll, SceneFlag.scrolls, 8, 300, 544, 200, [200])
       add(200, .box, 0, 0, 0, 544, 40, [])
-      rev.paints[200] = cardPaint
+      for id: UInt32 in [1, 10, 11, 12, 20, 21, 200] { rev.paints[id] = cardPaint }
     })
 
   let snap = host.snapshot!
+  func update(_ roots: [UInt32] = [1], _ build: (Revision, AddNode) -> Void) {
+    snap.scrollExtentCallCount = 0
+    try! host.apply(makeRevision(&revNum, whole: false, roots: roots, build: build))
+  }
   let scrollA = host.views[30] as! SceneScrollView
   let scrollB = host.views[40] as! SceneScrollView
+  let focused = host.views[11]!
+  precondition(win.firstResponder === focused, "autofocus must skip box 10 and stop at control 11")
   precondition(host.keyListeners.order == [1, 11, 21], "initial key listener order")
   precondition(scrollA.flippedDoc.frame.size == CGSize(width: 544, height: 150))
   precondition(scrollB.flippedDoc.frame.size == CGSize(width: 544, height: 40))
   let panes = host.views[1]!
   precondition(panes.subviews == [host.views[20]!, host.views[10]!], "initial z order")
-  try! host.apply(
-    makeRevision(&revNum, whole: false, roots: [1]) { rev, _ in
-      rev.removals.append(ExactSceneRemoval(table: SceneTable.paintorder.rawValue, key: 10))
-    })
+  update { rev, _ in
+    rev.removals.append(ExactSceneRemoval(table: SceneTable.paintorder.rawValue, key: 10))
+  }
   precondition(panes.subviews == [host.views[10]!, host.views[20]!], "restored document order")
 
   // Verify memoized placement matches uncached placement for every mounted view.
   func verifyPlacementParity(_ label: String) {
     for id in snap.all {
       guard let view = host.views[id] else { continue }
-      let (expectedParent, rawFrame, absOrigin) = host.placement(id, in: snap)
+      let (expectedParent, rawFrame, absOrigin, _) = host.placement(id, in: snap)
       let expectedFrame = PixelGrid(scale: host.textScale).snapRect(
         rawFrame, origin: absOrigin, in: expectedParent)
       precondition(view.superview === expectedParent, "\(label): wrong superview for \(id)")
@@ -1077,28 +1138,20 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   }
   verifyPlacementParity("initial")
 
-  // Make control 11 the window's firstResponder.
-  let focused = host.views[11]!
-  precondition(win.makeFirstResponder(focused) && win.firstResponder === focused)
-
   // 1. Paint/hover-only update inside scrollA: scrollExtent MUST be skipped, focus retained.
-  snap.scrollExtentCallCount = 0
-  try! host.apply(
-    makeRevision(&revNum, whole: false, roots: [1]) { rev, add in
-      add(101, .box, SceneFlag.nativeHover, 0, 50, 544, 50, [])
-      rev.paints[101] = hoverPaint
-    })
+  update { rev, add in
+    add(101, .box, SceneFlag.nativeHover, 0, 50, 544, 50, [])
+    rev.paints[101] = hoverPaint
+  }
   precondition(snap.scrollExtentCallCount == 0, "hover-only repaint must skip scrollExtent")
   precondition(scrollA.flippedDoc.frame.size == CGSize(width: 544, height: 150))
   precondition(win.firstResponder === focused, "hover repaint lost focus")
 
   // 2. Pure sibling swap inside scrollA (non-fork container 31):
   //    scrollExtent skipped, keyListeners order intact, subviews reordered.
-  snap.scrollExtentCallCount = 0
-  try! host.apply(
-    makeRevision(&revNum, whole: false, roots: [1]) { rev, add in
-      add(31, .box, 0, 0, 0, 544, 150, [101, 100, 102])
-    })
+  update { rev, add in
+    add(31, .box, 0, 0, 0, 544, 150, [101, 100, 102])
+  }
   precondition(snap.scrollExtentCallCount == 0, "pure sibling swap must skip scrollExtent")
   precondition(host.keyListeners.order == [1, 11, 21])
   precondition(
@@ -1108,24 +1161,20 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   precondition(win.firstResponder === focused)
 
   // 3. Row height grows inside scrollA -> scrollExtent MUST recompute immediately.
-  snap.scrollExtentCallCount = 0
-  try! host.apply(
-    makeRevision(&revNum, whole: false, roots: [1]) { rev, add in
-      add(102, .box, SceneFlag.nativeHover, 0, 100, 544, 110, [])
-      rev.paints[102] = cardPaint
-    })
+  update { rev, add in
+    add(102, .box, SceneFlag.nativeHover, 0, 100, 544, 110, [])
+    rev.paints[102] = cardPaint
+  }
   precondition(snap.scrollExtentCallCount == 1, "child height growth must recompute scrollExtent")
   precondition(scrollA.flippedDoc.frame.size == CGSize(width: 544, height: 210))
 
   // 4. Reparent row 102 directly from wrapper 31 (inside scrollA) into scrollB:
   //    BOTH scrollA (shrinks) and scrollB (grows) MUST recompute their extents!
-  snap.scrollExtentCallCount = 0
-  try! host.apply(
-    makeRevision(&revNum, whole: false, roots: [1]) { rev, add in
-      add(31, .box, 0, 0, 0, 544, 100, [101, 100])
-      add(40, .scroll, SceneFlag.scrolls, 8, 300, 544, 200, [200, 102])
-      add(102, .box, SceneFlag.nativeHover, 0, 40, 544, 110, [])
-    })
+  update { rev, add in
+    add(31, .box, 0, 0, 0, 544, 100, [101, 100])
+    add(40, .scroll, SceneFlag.scrolls, 8, 300, 544, 200, [200, 102])
+    add(102, .box, SceneFlag.nativeHover, 0, 40, 544, 110, [])
+  }
   precondition(snap.scrollExtentCallCount == 2, "reparent across scrolls must update both")
   precondition(scrollA.flippedDoc.frame.size == CGSize(width: 544, height: 100))
   precondition(scrollB.flippedDoc.frame.size == CGSize(width: 544, height: 150))
@@ -1133,117 +1182,98 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
 
   // 5. Remove row 100 from scrollA -> scrollA recomputes and shrinks (100 -> 50? 101 is at y=50, h=50 -> 100;
   //    remove 101 at y=50 so remaining 100 is at y=0, h=50 -> 50).
-  snap.scrollExtentCallCount = 0
-  try! host.apply(
-    makeRevision(&revNum, whole: false, roots: [1]) { rev, add in
-      add(31, .box, 0, 0, 0, 544, 50, [100])
-      rev.removals.append(ExactSceneRemoval(table: SceneTable.node.rawValue, key: 101))
-    })
+  update { rev, add in
+    add(31, .box, 0, 0, 0, 544, 50, [100])
+    rev.removals.append(ExactSceneRemoval(table: SceneTable.node.rawValue, key: 101))
+  }
   precondition(snap.scrollExtentCallCount == 1, "removing row must recompute scrollExtent")
   precondition(scrollA.flippedDoc.frame.size == CGSize(width: 544, height: 50))
 
   // 6. ClipRect added then removed on wrapper 31 (height 50, child 100 grows to 120):
   //    With ClipRect on 31, walk stops at 31 (extent 50); removing ClipRect exposes child (120).
-  try! host.apply(
-    makeRevision(&revNum, whole: false, roots: [1]) { rev, add in
-      add(100, .box, SceneFlag.nativeHover, 0, 0, 544, 120, [])
-      rev.clips.append(ExactSceneClipRect(node: 31, x: 0, y: 0, width: 544, height: 50))
-    })
+  update { rev, add in
+    add(100, .box, SceneFlag.nativeHover, 0, 0, 544, 120, [])
+    rev.clips.append(ExactSceneClipRect(node: 31, x: 0, y: 0, width: 544, height: 50))
+  }
   precondition(scrollA.flippedDoc.frame.size == CGSize(width: 544, height: 50))
-  snap.scrollExtentCallCount = 0
-  try! host.apply(
-    makeRevision(&revNum, whole: false, roots: [1]) { rev, _ in
-      rev.removals.append(ExactSceneRemoval(table: SceneTable.cliprect.rawValue, key: 31))
-    })
+  update { rev, _ in
+    rev.removals.append(ExactSceneRemoval(table: SceneTable.cliprect.rawValue, key: 31))
+  }
   precondition(snap.scrollExtentCallCount == 1, "removing ClipRect must recompute scrollExtent")
   precondition(scrollA.flippedDoc.frame.size == CGSize(width: 544, height: 120))
 
   // 7. Explicit ScrollExtent added then removed on scrollA.
-  snap.scrollExtentCallCount = 0
-  try! host.apply(
-    makeRevision(&revNum, whole: false, roots: [1]) { rev, _ in
-      rev.presented.append(30)
-      rev.scroll_extents.append(ExactSceneScrollExtent(node: 30, width: 544, height: 500))
-    })
+  update { rev, _ in
+    rev.presented.append(30)
+    rev.scroll_extents.append(ExactSceneScrollExtent(node: 30, width: 544, height: 500))
+  }
   precondition(snap.scrollExtentCallCount == 1, "adding ScrollExtent must recompute")
   precondition(
     scrollA.flippedDoc.frame.size == CGSize(width: 544, height: 500), "ScrollExtent add size")
-  snap.scrollExtentCallCount = 0
-  try! host.apply(
-    makeRevision(&revNum, whole: false, roots: [1]) { rev, _ in
-      rev.removals.append(ExactSceneRemoval(table: SceneTable.scrollextent.rawValue, key: 30))
-    })
+  update { rev, _ in
+    rev.removals.append(ExactSceneRemoval(table: SceneTable.scrollextent.rawValue, key: 30))
+  }
   precondition(snap.scrollExtentCallCount == 1, "removing ScrollExtent must recompute")
   precondition(
     scrollA.flippedDoc.frame.size == CGSize(width: 544, height: 120), "ScrollExtent remove size")
 
   // 8. Dialog row added & removed on child 102 inside scrollB triggers extent recompute.
-  snap.scrollExtentCallCount = 0
-  try! host.apply(
-    makeRevision(&revNum, whole: false, roots: [1]) { rev, _ in
-      rev.presented.append(102)
-      rev.dialogs.append(ExactSceneDialog(node: 102, commanded: 1))
-    })
+  update { rev, _ in
+    rev.presented.append(102)
+    rev.dialogs.append(ExactSceneDialog(node: 102, commanded: 1))
+  }
   precondition(snap.scrollExtentCallCount >= 1, "adding Dialog must recompute")
   precondition(scrollB.flippedDoc.frame.size == CGSize(width: 544, height: 40), "Dialog add size")
-  snap.scrollExtentCallCount = 0
-  try! host.apply(
-    makeRevision(&revNum, whole: false, roots: [1]) { rev, _ in
-      rev.removals.append(ExactSceneRemoval(table: SceneTable.sheet.rawValue, key: 102))
-    })
+  update { rev, _ in
+    rev.removals.append(ExactSceneRemoval(table: SceneTable.sheet.rawValue, key: 102))
+  }
   precondition(snap.scrollExtentCallCount >= 1, "removing Dialog must recompute")
   precondition(
     scrollB.flippedDoc.frame.size == CGSize(width: 544, height: 150), "Dialog remove size")
 
   // 9. Promote row 102 from scrollB to scene roots -> scrollB MUST recompute and shrink.
-  snap.scrollExtentCallCount = 0
-  try! host.apply(
-    makeRevision(&revNum, whole: false, roots: [1, 102]) { rev, add in
-      add(40, .scroll, SceneFlag.scrolls, 8, 300, 544, 200, [200])
-    })
+  update([1, 102]) { rev, add in
+    add(40, .scroll, SceneFlag.scrolls, 8, 300, 544, 200, [200])
+  }
   precondition(snap.scrollExtentCallCount == 1, "promoting child to root must update old scroll")
   precondition(scrollB.flippedDoc.frame.size == CGSize(width: 544, height: 40))
 
   // 10. Focus retention across toggle (append/remove overlay) + #5885 attach-before-detach
   //     container swap + sibling reorder around focused control 11.
   // Toggle overlay 900 on and off.
-  try! host.apply(
-    makeRevision(&revNum, whole: false, roots: [1]) { rev, add in
-      add(1, .box, SceneFlag.fieldKey, 0, 0, 800, 600, [10, 20, 900])
-      add(900, .box, SceneFlag.fieldKey, 200, 100, 400, 300, [])
-      rev.paints[900] = cardPaint
-      rev.removals.append(ExactSceneRemoval(table: SceneTable.node.rawValue, key: 102))
-    })
+  update { rev, add in
+    add(1, .box, SceneFlag.fieldKey, 0, 0, 800, 600, [10, 20, 900])
+    add(900, .box, SceneFlag.fieldKey, 200, 100, 400, 300, [])
+    rev.paints[900] = cardPaint
+    rev.removals.append(ExactSceneRemoval(table: SceneTable.node.rawValue, key: 102))
+  }
   precondition(host.keyListeners.order == [1, 11, 21, 900], "adding key listener")
   precondition(win.firstResponder === focused, "opening overlay lost focus")
 
-  try! host.apply(
-    makeRevision(&revNum, whole: false, roots: [1]) { rev, add in
-      add(1, .box, SceneFlag.fieldKey, 0, 0, 800, 600, [10, 20])
-      rev.removals.append(ExactSceneRemoval(table: SceneTable.node.rawValue, key: 900))
-    })
+  update { rev, add in
+    add(1, .box, SceneFlag.fieldKey, 0, 0, 800, 600, [10, 20])
+    rev.removals.append(ExactSceneRemoval(table: SceneTable.node.rawValue, key: 900))
+  }
   precondition(host.keyListeners.order == [1, 11, 21], "removing key listener")
   precondition(win.firstResponder === focused, "closing overlay lost focus")
 
   // Attach-before-detach (#5885): demote painted container 10 to layout-only (remove paint) while
   // mounting brand-new painted container 15 wrapping focused control 11 and sibling 12.
-  try! host.apply(
-    makeRevision(&revNum, whole: false, roots: [1]) { rev, add in
-      add(10, .box, 0, 0, 0, 240, 600, [15])
-      rev.removals.append(ExactSceneRemoval(table: SceneTable.paint.rawValue, key: 10))
-      add(15, .box, 0, 4, 4, 232, 592, [11, 12])
-      rev.paints[15] = cardPaint
-    })
+  update { rev, add in
+    add(10, .box, 0, 0, 0, 240, 600, [15])
+    rev.removals.append(ExactSceneRemoval(table: SceneTable.paint.rawValue, key: 10))
+    add(15, .box, 0, 4, 4, 232, 592, [11, 12])
+    rev.paints[15] = cardPaint
+  }
   precondition(host.views[10] == nil && host.views[15] != nil)
   precondition(focused.superview === host.views[15], "focused control must attach to new container")
   precondition(win.firstResponder === focused, "attach-before-detach container swap lost focus")
   verifyPlacementParity("after-container-swap")
 
   // Sibling swap around focused control 11 inside container 15 must retain firstResponder.
-  try! host.apply(
-    makeRevision(&revNum, whole: false, roots: [1]) { rev, add in
-      add(15, .box, 0, 4, 4, 232, 592, [12, 11])
-    })
+  update { rev, add in
+    add(15, .box, 0, 4, 4, 232, 592, [12, 11])
+  }
   let box15 = host.views[15]!
   precondition(
     box15.subviews.map { ObjectIdentifier($0) }
@@ -1252,25 +1282,38 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   precondition(win.firstResponder === focused, "sortMacSubviews sibling swap lost focus")
 
   // 11. Key listener flag toggle (update) + fork branch swap.
-  try! host.apply(
-    makeRevision(&revNum, whole: false, roots: [1]) { rev, add in
-      add(11, .pressable, SceneFlag.pressable | SceneFlag.focusable, 8, 8, 224, 32, [])
-    })
+  update { rev, add in
+    add(11, .pressable, SceneFlag.pressable | SceneFlag.focusable, 8, 8, 224, 32, [])
+  }
   precondition(host.keyListeners.order == [1, 21], "clearing fieldKey must drop listener")
-  try! host.apply(
-    makeRevision(&revNum, whole: false, roots: [1]) { rev, add in
-      add(
-        11, .pressable, SceneFlag.pressable | SceneFlag.focusable | SceneFlag.fieldKey, 8, 8, 224,
-        32, [])
-    })
+  update { rev, add in
+    add(
+      11, .pressable, SceneFlag.pressable | SceneFlag.focusable | SceneFlag.fieldKey, 8, 8, 224,
+      32, [])
+  }
   precondition(host.keyListeners.order == [1, 11, 21], "restoring fieldKey must re-add listener")
-  try! host.apply(
-    makeRevision(&revNum, whole: false, roots: [1]) { rev, add in
-      add(1, .box, SceneFlag.fieldKey, 0, 0, 800, 600, [20, 10])
-    })
+  update { rev, add in
+    add(1, .box, SceneFlag.fieldKey, 0, 0, 800, 600, [20, 10])
+  }
   precondition(host.keyListeners.order == [1, 21, 11], "fork swap must reorder key listeners")
   precondition(win.firstResponder === focused, "branch swap lost focus")
   verifyPlacementParity("final")
+
+  // Pane 20 now precedes pane 10. The field accepts requests but refuses its first one.
+  update { _, add in
+    let flags = SceneFlag.pressable | SceneFlag.autofocus
+    add(15, .box, 0, 4, 4, 232, 592, [12, 11, 16])
+    add(16, .pressable, flags, 8, 88, 120, 28, [])
+    add(20, .box, 0, 240, 0, 560, 600, [22, 23, 21, 30, 40])
+    add(22, .field, SceneFlag.autofocus, 140, 8, 120, 28, [])
+    add(23, .pressable, flags, 272, 8, 120, 28, [])
+  }
+  let field = host.views[22] as! ReluctantField
+  precondition(field.attempts == 1, "autofocus must try the first field in scene order")
+  precondition(win.firstResponder === host.views[23], "a refusal must advance to the next control")
+  precondition(host.focusEvents == [11, 23], "only successful requests may report focus")
+  host.applyMacAutofocus(snap.subtree([20]), in: snap, notifyEngine: false)
+  precondition(field.currentEditor() === win.firstResponder && host.focusEvents == [11, 23])
 
   // Direct rows keep their frames in the document while its bounds move.
   func moveRows(_ top: Float, whole: Bool = false, height: Float = 44, left: Float = 0) {
@@ -1299,6 +1342,8 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   precondition(button.accessibilityFrame() == screen.offsetBy(dx: 0, dy: 8))
   precondition(button.convert(button.bounds, to: list).minY == 58)
   verifyPlacementParity("translated document")
+  host.resnapDescendants(40, in: snap)
+  precondition(button.frame == local, "resnapping lost the document translation")
   moveRows(98, height: 60)
   precondition(button.frame.height == 60 && row.convert(row.bounds, to: list).minY == 118)
   moveRows(106, height: 60)
@@ -1350,6 +1395,23 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   precondition(button.accessibilityFrame() == original.offsetBy(dx: 84, dy: -8))
   precondition(row.convert(row.bounds, to: list).minX == 26)
 
+  // Half a sheet pixel is a whole pixel in the zoomed window.
+  let priorScale = host.textScale
+  let sheet = NSWindow(
+    contentRect: win.frame, styleMask: [.titled], backing: .buffered, defer: false)
+  let scale = sheet.backingScaleFactor
+  host.textScale = 2 * scale
+  host.routeOwners.mount = (40, sheet.contentView!)
+  moveRows(106, whole: true)
+  moveRows(106 + Float(0.5 / scale))
+  precondition(list.flippedDoc.bounds.minY == 0, "fractional sheet shift moved the document")
+  precondition(button.frame.minY == 106 + 1 / scale)
+  moveRows(98 + Float(0.5 / scale))
+  precondition(list.flippedDoc.bounds.minY == 8 && host.lastApplyPlacementCount == 1)
+  precondition(button.frame.minY == 106 + 1 / scale)
+  host.routeOwners.mount = nil
+  host.textScale = priorScale
+
   // The tick and both labels move. Only one label also changes its paint.
   func labels(_ offset: Float, whole: Bool = false, paint: ExactScenePaint? = nil) {
     try! host.apply(
@@ -1399,6 +1461,8 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
       add(2, .text, 0, 4, 0, 40, 20, [])
     })
   precondition(horizontal.frame.minX == 4 && horizontal.axHidden && vertical.axHidden)
+  precondition(vertical.configurations == 3, "inertness reconfigured a stationary label")
+  checkInheritedState(host, &revNum)
 }
 
 MainActor.assumeIsolated {

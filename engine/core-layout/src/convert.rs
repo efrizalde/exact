@@ -50,7 +50,9 @@ impl CoreLayoutDriver {
         id: exact_core::SlotId,
         style: &ComputedStyle,
     ) -> Result<Option<(Rc<ComputedStyle>, Rc<BoxStyle>)>, CoreFault> {
-        if self.tables.is_some() || self.observations.is_some() {
+        if self.tables.as_deref().is_some_and(|t| t.affects(id))
+            || self.observations.as_deref().is_some_and(|o| o.affects(id))
+        {
             return Ok(None);
         }
         let Some(meta) = self.nodes.find(&super::slot_key(id)) else {
@@ -63,6 +65,11 @@ impl CoreLayoutDriver {
             return Ok(None);
         }
         let old = meta.style.insets;
+        for (from, to) in old.into_iter().zip(style.insets) {
+            if from != to && !matches!((from, to), (StyleValue::Length(_), StyleValue::Length(_))) {
+                return Ok(None);
+            }
+        }
         let mut next = (*meta.style).clone();
         next.insets = style.insets;
         if next != *style {
@@ -72,9 +79,6 @@ impl CoreLayoutDriver {
         for (i, from) in old.into_iter().enumerate() {
             let to = style.insets[i];
             if from != to {
-                if !matches!((from, to), (StyleValue::Length(_), StyleValue::Length(_))) {
-                    return Ok(None);
-                }
                 solved.inset[i] = self.box_length(to, true, LengthValue::Auto)?;
             }
         }
@@ -128,11 +132,21 @@ impl CoreLayoutDriver {
     ) -> Result<BoxStyle, CoreFault> {
         let uniform_border = style.border.length(0)?.unwrap_or(0).max(0);
         let painted = style.painted_border();
-        let border_side = |i: usize| -> Result<LayoutUnit, CoreFault> {
-            let sum = uniform_border
-                .checked_add(exact_core::layout_seam::point_units(painted[i])?)
-                .ok_or(CoreFault::IntegerOverflow)?;
-            Ok(LayoutUnit::from_raw(sum))
+        let border = if uniform_border == 0 && painted == [0.0; 4] {
+            LayoutSides::default()
+        } else {
+            let border_side = |i: usize| -> Result<LayoutUnit, CoreFault> {
+                let sum = uniform_border
+                    .checked_add(exact_core::layout_seam::point_units(painted[i])?)
+                    .ok_or(CoreFault::IntegerOverflow)?;
+                Ok(LayoutUnit::from_raw(sum))
+            };
+            LayoutSides {
+                top: border_side(0)?,
+                right: border_side(1)?,
+                bottom: border_side(2)?,
+                left: border_side(3)?,
+            }
         };
         if kind == LayoutKind::Scroll && style.flex_direction.reversed() {
             return Err(CoreFault::LayoutRefused(
@@ -143,29 +157,13 @@ impl CoreLayoutDriver {
         if kind == LayoutKind::Scroll && !style.written(StylePropId::OVERFLOW_Y) {
             ov[1] = 3;
         }
-        let overflow_axis = |code: u16| -> Result<Overflow, CoreFault> {
-            match code {
-                0 => Ok(Overflow::Visible),
-                1 => Ok(Overflow::Hidden),
-                2 => Ok(Overflow::Scroll),
-                3 => Ok(Overflow::Auto),
-                4 => Ok(Overflow::Clip),
-                _ => Err(CoreFault::MalformedStyle),
-            }
-        };
         let display = match style.display {
             CoreDisplay::Block => Display::Block,
             CoreDisplay::Flex => Display::Flex,
             CoreDisplay::None => Display::None,
             CoreDisplay::Grid => Display::Grid,
         };
-        let position = match style.position {
-            0 => Position::Static,
-            1 => Position::Relative,
-            2 => Position::Absolute,
-            3 => Position::Sticky,
-            _ => return Err(CoreFault::MalformedStyle),
-        };
+        let position = pick(&POSITION, u16::from(style.position))?;
         let writing = Writing {
             direction: match style.direction {
                 CoreDir::Ltr => Direction::Ltr,
@@ -250,25 +248,15 @@ impl CoreLayoutDriver {
                 self.box_length(style.margin[2], true, LengthValue::Px(0.))?,
                 self.grouped_length(style.margin[3], |m| m[0])?,
             ],
-            border: LayoutSides {
-                top: border_side(0)?,
-                right: border_side(1)?,
-                bottom: border_side(2)?,
-                left: border_side(3)?,
-            },
-            overflow: [overflow_axis(ov[0])?, overflow_axis(ov[1])?],
+            border,
+            overflow: [pick(&OVERFLOW, ov[0])?, pick(&OVERFLOW, ov[1])?],
             flex_direction: match style.flex_direction {
                 CoreFlexDir::Row => FlexDirection::Row,
                 CoreFlexDir::Column => FlexDirection::Column,
                 CoreFlexDir::RowReverse => FlexDirection::RowReverse,
                 CoreFlexDir::ColumnReverse => FlexDirection::ColumnReverse,
             },
-            flex_wrap: match style.wrap {
-                0 => FlexWrap::Nowrap,
-                1 => FlexWrap::Wrap,
-                2 => FlexWrap::WrapReverse,
-                _ => return Err(CoreFault::MalformedStyle),
-            },
+            flex_wrap: pick(&FLEX_WRAP, u16::from(style.wrap))?,
             flex_grow: style.grow(),
             flex_shrink: style.shrink(),
             flex_basis,
@@ -385,6 +373,23 @@ fn pick<T: Copy>(table: &[T], index: u16) -> Result<T, CoreFault> {
         .copied()
         .ok_or(CoreFault::MalformedStyle)
 }
+
+const OVERFLOW: [Overflow; 5] = [
+    Overflow::Visible,
+    Overflow::Hidden,
+    Overflow::Scroll,
+    Overflow::Auto,
+    Overflow::Clip,
+];
+
+const POSITION: [Position; 4] = [
+    Position::Static,
+    Position::Relative,
+    Position::Absolute,
+    Position::Sticky,
+];
+
+const FLEX_WRAP: [FlexWrap; 3] = [FlexWrap::Nowrap, FlexWrap::Wrap, FlexWrap::WrapReverse];
 
 const INTRINSIC: [(SizeKeyword, IntrinsicSizeKeyword); 3] = [
     (SizeKeyword::MinContent, IntrinsicSizeKeyword::MinContent),

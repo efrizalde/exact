@@ -25,6 +25,23 @@ pub(super) struct Observations {
     pub(super) views: BTreeMap<SlotId, exact_core::layout_seam::driver::ViewRegions>,
 }
 
+// An ancestor scroll port stops the walk. A path to the document keeps
+// only its offset, since the reading slot determines which regions to use.
+#[derive(Default)]
+struct AllocationCache<'a> {
+    ancestors: HashMap<SlotId, Option<(Option<&'a OwnerBlock>, i64, i64)>>,
+    chain: Vec<(SlotId, LayoutPoint)>,
+}
+
+impl Observations {
+    pub(crate) fn affects(&self, id: SlotId) -> bool {
+        self.expansions.contains_key(&id)
+            || self.queries.contains_key(&id)
+            || self.readers.contains_key(&id)
+            || self.views.contains_key(&id)
+    }
+}
+
 impl CoreLayoutDriver {
     pub(super) fn record_padding(&mut self, slot: SlotId, limits: [Option<i32>; 4]) {
         let previous = self
@@ -72,11 +89,11 @@ impl CoreLayoutDriver {
         &mut self,
         slices: &LayoutCheckpoints,
     ) -> Result<(), CoreFault> {
-        let Some(state) = self.observations.as_ref() else {
+        let Some(state) = self.observations.as_ref().filter(|s| !s.queries.is_empty()) else {
             return Ok(());
         };
         let mut changed = Vec::new();
-        let mut cache = BTreeMap::new();
+        let mut cache: HashMap<SlotId, PaneQuery> = HashMap::default();
         let mut chain = Vec::new();
         for (&slot, &old) in &state.queries {
             slices.charge().await;
@@ -117,15 +134,7 @@ impl CoreLayoutDriver {
             Rc::make_mut(self.observations.as_mut().unwrap())
                 .queries
                 .insert(id, query);
-            let Some(meta) = self.nodes.find(&slot_key(id)) else {
-                continue;
-            };
-            let Some(key) = meta.key else { continue };
-            let (kind, style) = (meta.kind, meta.style.clone());
-            let (_, next) = self.styled_for(id, kind, &style)?;
-            if self.job.tree().style(key) != &*next {
-                self.job.txn_set_shared_style(key, next);
-            }
+            self.restyle_slot(id)?;
         }
         Ok(())
     }
@@ -136,6 +145,15 @@ impl CoreLayoutDriver {
         owner: Option<OwnerBlock>,
         container: Option<(i32, Option<i32>)>,
     ) {
+        if self
+            .observations
+            .as_ref()
+            .map_or(owner.is_none() && container.is_none(), |s| {
+                s.containers.get(&id).copied() == container && s.owners.get(&id).copied() == owner
+            })
+        {
+            return;
+        }
         let state = Rc::make_mut(self.observations.get_or_insert_with(Default::default));
         if let Some(size) = container {
             state.containers.insert(id, size);
@@ -143,7 +161,7 @@ impl CoreLayoutDriver {
             state.containers.remove(&id);
         }
         let changed_space = match owner {
-            Some(report) => state.owners.insert(id, report).is_none(),
+            Some(r) => state.owners.insert(id, r).is_none(),
             None => state.owners.remove(&id).is_some(),
         };
         if changed_space {
@@ -187,6 +205,13 @@ impl CoreLayoutDriver {
         let Some(state) = self.observations.as_mut() else {
             return;
         };
+        if state
+            .views
+            .get(&id)
+            .is_none_or(|c| c.generation == generation && c.measured.as_deref().copied() == bands)
+        {
+            return;
+        }
         if let Some(reader) = Rc::make_mut(state).views.get_mut(&id) {
             reader.generation = generation;
             reader.measured = bands.map(Rc::new);
@@ -217,27 +242,32 @@ impl CoreLayoutDriver {
     }
 
     pub(super) fn forget_observations(&mut self, slot: SlotId) {
-        if let Some(state) = self.observations.as_mut() {
-            if state.queries.contains_key(&slot)
-                || state.containers.contains_key(&slot)
-                || state.readers.contains_key(&slot)
-                || state.owners.contains_key(&slot)
-                || state.expansions.contains_key(&slot)
-                || state.padding.contains_key(&slot)
-            {
-                let state = Rc::make_mut(state);
-                state.containers.remove(&slot);
-                state.queries.remove(&slot);
-                state.owners.remove(&slot);
-                state.expansions.remove(&slot);
-                state.padding.remove(&slot);
-                state.readers.remove(&slot);
-                state.views.remove(&slot);
-            }
+        let Some(state) = self.observations.as_mut() else {
+            return;
+        };
+        if !(state.affects(slot)
+            || state.containers.contains_key(&slot)
+            || state.owners.contains_key(&slot)
+            || state.padding.contains_key(&slot))
+        {
+            return;
         }
+        let state = Rc::make_mut(state);
+        state.containers.remove(&slot);
+        state.queries.remove(&slot);
+        state.owners.remove(&slot);
+        state.expansions.remove(&slot);
+        state.padding.remove(&slot);
+        state.readers.remove(&slot);
+        state.views.remove(&slot);
     }
 
-    fn changed_depth(&self, state: &Observations, slot: SlotId) -> Option<Depths> {
+    fn changed_depth(
+        &self,
+        state: &Observations,
+        slot: SlotId,
+        alloc: Option<(OwnerBlock, i64, i64)>,
+    ) -> Option<Depths> {
         let old = state.readers.get(&slot)?;
         let node = self.nodes.find(&slot_key(slot))?;
         if !node.participates {
@@ -247,7 +277,7 @@ impl CoreLayoutDriver {
         let h = i64::from(node.size.height.raw());
         let mut local = [0; 5];
         let mut regions = [[0; 4]; 5];
-        if let Some((owner, x, y)) = self.allocation(state, slot) {
+        if let Some((owner, x, y)) = alloc {
             if old.regions.is_some() {
                 regions = owner
                     .regions
@@ -298,41 +328,65 @@ impl CoreLayoutDriver {
         pos
     }
 
-    fn allocation(
+    async fn allocation<'a>(
         &self,
-        observations: &Observations,
+        observations: &'a Observations,
         slot: SlotId,
+        cache: &mut AllocationCache<'a>,
+        slices: &LayoutCheckpoints,
     ) -> Option<(OwnerBlock, i64, i64)> {
-        let (mut x, mut y) = (0i64, 0i64);
         let mut id = slot;
-        loop {
-            let meta = self.nodes.find(&slot_key(id))?;
-            if id != slot && matches!(meta.interior.as_deref(), Some(LayoutInterior::Scroll(_))) {
-                return None;
+        let mut acc = loop {
+            if id != slot {
+                if let Some(&known) = cache.ancestors.get(&id) {
+                    break known;
+                }
+                slices.charge().await;
             }
-            let offset = self.placed_box_offset(id, meta);
-            x += i64::from(offset.x.raw());
-            y += i64::from(offset.y.raw());
+            let Some(meta) = self.nodes.find(&slot_key(id)) else {
+                break None;
+            };
+            if id != slot && matches!(meta.interior.as_deref(), Some(LayoutInterior::Scroll(_))) {
+                cache.ancestors.insert(id, None);
+                break None;
+            }
+            cache.chain.push((id, self.placed_box_offset(id, meta)));
             if let Some(owner) = observations.owners.get(&id) {
-                return Some((*owner, x, y));
+                break Some((Some(owner), 0i64, 0i64));
             }
             let Some(parent) = meta.parent else {
-                let document = OwnerBlock {
-                    size: self.viewport_space,
-                    band: self.safe_area,
-                    cover: true,
-                    keyboard: None,
-                    reserved: 0,
-                    minimum_margins: None,
-                    regions: observations.readers.get(&slot).and_then(|r| {
-                        r.regions.as_ref()?;
-                        self.env.as_ref()?.regions.units()
-                    }),
-                };
-                return Some((document, x, y));
+                break Some((None, 0, 0));
             };
             id = parent;
+        };
+        while let Some((node, off)) = cache.chain.pop() {
+            acc = acc.map(|(owner, x, y)| {
+                (
+                    owner,
+                    x + i64::from(off.x.raw()),
+                    y + i64::from(off.y.raw()),
+                )
+            });
+            if node != slot {
+                slices.charge().await;
+                cache.ancestors.insert(node, acc);
+            }
         }
+        let (owner, x, y) = acc?;
+        let owner = owner.copied().unwrap_or_else(|| OwnerBlock {
+            size: self.viewport_space,
+            band: self.safe_area,
+            cover: true,
+            keyboard: None,
+            reserved: 0,
+            minimum_margins: None,
+            regions: observations
+                .readers
+                .get(&slot)
+                .filter(|r| r.regions.is_some())
+                .and_then(|_| self.env.as_ref()?.regions.units()),
+        });
+        Some((owner, x, y))
     }
 
     pub(super) async fn refresh_observations(
@@ -341,13 +395,19 @@ impl CoreLayoutDriver {
         dirty_emit: &mut Vec<SlotId>,
         released: &mut BTreeMap<SlotId, u8>,
     ) -> Result<bool, CoreFault> {
-        let Some(state) = self.observations.as_ref() else {
+        let Some(state) = self
+            .observations
+            .as_ref()
+            .filter(|s| !s.expansions.is_empty() || !s.readers.is_empty())
+        else {
             return Ok(false);
         };
         let mut changed = Vec::new();
+        let mut cache = AllocationCache::default();
         for (&id, &old) in &state.expansions {
             slices.charge().await;
-            let mut new = self.expansion_at(state, id, old)?;
+            let alloc = self.allocation(state, id, &mut cache, slices).await;
+            let mut new = self.expansion_at(state, id, old, alloc)?;
             // If crediting padding moves the edge clear and releasing it
             // restores contact, keep that padding in flow. The retry belongs
             // to this flush only. Preserve the decision while contact lasts.
@@ -362,7 +422,7 @@ impl CoreLayoutDriver {
                     }
                 }
             }
-            let depth = self.changed_depth(state, id);
+            let depth = self.changed_depth(state, id, alloc);
             if old != new || depth.is_some() {
                 changed.push((id, Some(new), depth));
             }
@@ -370,13 +430,16 @@ impl CoreLayoutDriver {
         for &id in state.readers.keys() {
             slices.charge().await;
             if !state.expansions.contains_key(&id) {
-                if let Some(depth) = self.changed_depth(state, id) {
+                let alloc = self.allocation(state, id, &mut cache, slices).await;
+                if let Some(depth) = self.changed_depth(state, id, alloc) {
                     changed.push((id, None, Some(depth)));
                 }
             }
         }
+        drop(cache);
         let mut dirty = false;
         for (id, expansion, depth) in changed {
+            slices.charge().await;
             let state = Rc::make_mut(self.observations.as_mut().unwrap());
             if let Some(new) = expansion {
                 let old = state.expansions.insert(id, new).unwrap();
@@ -393,18 +456,7 @@ impl CoreLayoutDriver {
             if let Some(new) = depth {
                 state.readers.insert(id, new);
             }
-            let Some(meta) = self.nodes.find(&slot_key(id)) else {
-                continue;
-            };
-            let Some(key) = meta.key else {
-                continue;
-            };
-            let (kind, style) = (meta.kind, meta.style.clone());
-            let (_, next) = self.styled_for(id, kind, &style)?;
-            if self.job.tree().style(key) != &*next {
-                self.job.txn_set_shared_style(key, next);
-                dirty = true;
-            }
+            dirty |= self.restyle_slot(id)?;
         }
         Ok(dirty)
     }
@@ -473,6 +525,7 @@ impl CoreLayoutDriver {
         state: &Observations,
         id: SlotId,
         old: Expansion,
+        alloc: Option<(OwnerBlock, i64, i64)>,
     ) -> Result<Expansion, CoreFault> {
         let mut result = Expansion {
             policy: old.policy,
@@ -484,7 +537,7 @@ impl CoreLayoutDriver {
         if !meta.participates || state.owners.contains_key(&id) {
             return Ok(result);
         }
-        let Some((owner, x, y)) = self.allocation(state, id) else {
+        let Some((owner, x, y)) = alloc else {
             return Ok(result);
         };
         if owner.reserved == 0 {
@@ -599,15 +652,14 @@ impl CoreLayoutDriver {
             let mut fixed = full;
             let mut uncovered = 0;
             for i in indices {
-                let credit = resolve_length(
-                    style.padding[i],
-                    expansion.basis,
-                    self.job.tree().calc_table(),
-                )
-                .map_err(|_| CoreFault::OutOfBounds)?
-                .unwrap_or_default()
-                .raw()
-                .max(0);
+                let raw_px = |len, table: &CalcTable| -> Result<i32, CoreFault> {
+                    Ok(resolve_length(len, expansion.basis, table)
+                        .map_err(|_| CoreFault::OutOfBounds)?
+                        .unwrap_or_default()
+                        .raw()
+                        .max(0))
+                };
+                let credit = raw_px(style.padding[i], self.job.tree().calc_table())?;
                 // Only padding gained from this extension has already
                 // reduced the original border-box shrink weight.
                 if main && border && credit > 0 && by[i] > 0 {
@@ -621,12 +673,7 @@ impl CoreLayoutDriver {
                                 by,
                             )?
                             .0;
-                        let previous =
-                            resolve_length(original, expansion.basis, self.job.tree().calc_table())
-                                .map_err(|_| CoreFault::OutOfBounds)?
-                                .unwrap_or_default()
-                                .raw()
-                                .max(0);
+                        let previous = raw_px(original, self.job.tree().calc_table())?;
                         fixed -= (credit - previous).clamp(0, by[i]);
                     }
                 }
@@ -663,10 +710,9 @@ impl CoreLayoutDriver {
                 let intrinsic = if style.position == Position::Absolute {
                     indices.iter().any(|&i| style.inset[i] == LengthValue::Auto)
                 } else {
-                    match expansion.main {
-                        Some(_) => main || !expansion.stretch,
-                        None => axis == 1,
-                    }
+                    expansion
+                        .main
+                        .map_or(axis == 1, |_| main || !expansion.stretch)
                 };
                 if intrinsic {
                     style.padding[end] = self.add_px(style.padding[end], extra);

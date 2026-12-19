@@ -55,7 +55,7 @@ pub enum WindowEvent {
     #[cfg(any(exact_host_appkit, test))]
     Owner(ContentOwnerId, Option<OwnerSample>),
     #[cfg(any(exact_host_appkit, test))]
-    ScrollGeometry(u64, ContentOwnerId, Option<SafeAreaInsets>),
+    ScrollGeometry(u64, ContentOwnerId, Option<ScrollMeasurement>),
     #[cfg(any(exact_host_appkit, test))]
     Sheet(ContentOwnerId, OwnerSample, Box<SheetGeometry>),
     #[cfg(any(exact_host_appkit, test))]
@@ -68,6 +68,10 @@ pub enum WindowEvent {
     ),
     #[cfg(exact_host_appkit)]
     TextScale(f32),
+    /// The host applies list placement requests, at this many points per
+    /// physical pixel (LLP 1172.002.001).
+    #[cfg(exact_host_appkit)]
+    PlaceLists(f64),
     PresentedDialogs(Vec<Node>),
 }
 enum Call<C> {
@@ -90,6 +94,8 @@ enum Admission {
     CoalesceScroll,
     ReserveOrWake,
     CoalescePointer,
+    #[cfg(any(test, exact_geometry_observers))]
+    BeforeRevision,
 }
 
 impl<C> Call<C> {
@@ -185,6 +191,8 @@ struct State<C> {
     next: Sequence,
     active: Option<Sequence>,
     in_turn: bool,
+    #[cfg(any(test, exact_geometry_observers))]
+    taking: bool,
     stopping: bool,
     notified: bool,
     pending_revision: bool,
@@ -219,6 +227,20 @@ impl<C> State<C> {
 struct Shared<C> {
     state: Mutex<State<C>>,
     ready: Condvar,
+}
+impl<C> Shared<C> {
+    fn next_delivery(&self, completed: usize) -> Option<(Sequence, Call<C>)> {
+        let mut s = self.state.lock().unwrap();
+        if s.stopping || completed >= s.capacity {
+            return None;
+        }
+        let item = s
+            .queue
+            .pop_front_if(|(_, call)| matches!(call, Call::Deliver(..)))?;
+        s.active = Some(item.0);
+        self.ready.notify_all();
+        Some(item)
+    }
 }
 /// Cloneable publication access, independent of the handle's lifetime.
 /// Locks protect transfers only; engine calls and the wake never hold them.
@@ -393,6 +415,8 @@ where
                 next: 0,
                 active: None,
                 in_turn: true,
+                #[cfg(any(test, exact_geometry_observers))]
+                taking: false,
                 stopping: false,
                 notified: false,
                 pending_revision: false,
@@ -408,14 +432,17 @@ where
         let handle = std::thread::Builder::new()
             .name("exact.engine".into())
             .spawn(move || {
+                // Completed verdicts survive a panic in a later delivery.
+                let mut completed = Vec::new();
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let mut e = construct(Mailbox {
                         shared: thread.clone(),
                     });
-                    let publish = |e: &mut E, notification, motion: Option<&Observation>| {
-                        publish(&thread, e, notification, motion, &wake, &output)
-                    };
-                    publish(&mut e, None, None);
+                    let publish =
+                        |e: &mut E, notes: &mut Vec<Notification>, motion: Option<&Observation>| {
+                            publish(&thread, e, notes, motion, &wake, &output)
+                        };
+                    publish(&mut e, &mut completed, None);
                     #[cfg(exact_host_appkit)]
                     let mut active_scroll: Option<Observation> = None;
                     loop {
@@ -444,7 +471,7 @@ where
                             }
                         };
                         let Some((sequence, call)) = next else {
-                            publish(&mut e, None, None);
+                            publish(&mut e, &mut completed, None);
                             continue;
                         };
                         #[cfg(exact_host_appkit)]
@@ -483,7 +510,16 @@ where
                                     v
                                 }
                             }
-                            Call::Deliver(c, r) => e.deliver(&c, r),
+                            Call::Deliver(..) => {
+                                let mut next = Some((sequence, call));
+                                while let Some((sequence, Call::Deliver(c, r))) = next {
+                                    let verdict = e.deliver(&c, r);
+                                    completed.push(Notification::Verdict { sequence, verdict });
+                                    next = thread.next_delivery(completed.len());
+                                }
+                                publish(&mut e, &mut completed, motion.as_ref());
+                                continue;
+                            }
                             Call::Resize(v) => e.resize(v),
                             Call::Window(event) => {
                                 window.map_or(Verdict::AppRefused, |apply| apply(&mut e, event))
@@ -492,28 +528,25 @@ where
                             Call::Refuse(a) => e.refuse(a),
                             Call::Open(url) => {
                                 let result = e.open(&url);
-                                let opened = Notification::Opened { sequence, result };
-                                publish(&mut e, Some(opened), None);
+                                completed.push(Notification::Opened { sequence, result });
+                                publish(&mut e, &mut completed, None);
                                 continue;
                             }
                             Call::Sync(q, answer) => {
                                 let result = e.sync(q);
-                                publish(&mut e, None, None);
+                                publish(&mut e, &mut completed, None);
                                 let _ = answer.send(result);
                                 continue;
                             }
                             Call::Turns(from, answer) => {
                                 let result = e.turns(from);
-                                publish(&mut e, None, None);
+                                publish(&mut e, &mut completed, None);
                                 let _ = answer.send(result);
                                 continue;
                             }
                         };
-                        publish(
-                            &mut e,
-                            Some(Notification::Verdict { sequence, verdict }),
-                            motion.as_ref(),
-                        );
+                        completed.push(Notification::Verdict { sequence, verdict });
+                        publish(&mut e, &mut completed, motion.as_ref());
                     }
                     while !e.retire_step() {
                         std::thread::yield_now();
@@ -521,6 +554,14 @@ where
                 }));
                 let mut s = thread.state.lock().unwrap();
                 s.stopping = true;
+                // A panic during publication can leave the last completed call active.
+                if let Some(
+                    Notification::Verdict { sequence, .. } | Notification::Opened { sequence, .. },
+                ) = completed.last()
+                {
+                    s.active = s.active.filter(|n| n != sequence);
+                }
+                s.published.notifications.append(&mut completed);
                 let mut unrun: Vec<_> = s.active.take().into_iter().collect();
                 let queued = std::mem::take(&mut s.queue);
                 unrun.extend(queued.iter().filter_map(|(n, _)| (*n != 0).then_some(*n)));
@@ -565,6 +606,12 @@ where
         }
         if s.stopping {
             return Err(Verdict::Ended);
+        }
+        #[cfg(any(test, exact_geometry_observers))]
+        if admission == Admission::BeforeRevision
+            && (s.taking || !matches!(s.published.revision, Ok(None)))
+        {
+            return Err(Verdict::Dropped);
         }
         let replace = s.queue.back().is_some_and(|(_, tail)| match admission {
             Admission::CoalesceScroll | Admission::ReserveOrWake => {
@@ -636,6 +683,12 @@ where
     pub fn post_reserving_slot(&self, event: Event) -> Enqueued {
         self.enqueue(Call::Post(event, None), Admission::ReserveSettlement)
     }
+    /// Reserve settlement and enqueue before the next take. A take in progress
+    /// or an unread revision returns Dropped so the host can sample again.
+    #[cfg(any(test, exact_geometry_observers))]
+    pub fn post_before_revision(&self, event: Event) -> Enqueued {
+        self.enqueue(Call::Post(event, None), Admission::BeforeRevision)
+    }
     /// Like post_reserving_slot, but a pointer move replaces a move for the same
     /// shown node at the queue's tail. True when it replaced that queued move.
     pub fn post_pointer_coalesced(&self, event: Event) -> Result<(Sequence, bool), Verdict> {
@@ -646,8 +699,9 @@ where
     pub fn post_scroll_coalesced(&self, event: Event) -> Enqueued {
         self.enqueue(Call::Post(event, None), Admission::CoalesceScroll)
     }
-    /// Like post_scroll_coalesced, but on QueueFull wake the host to sample
-    /// the live view again when another input fits, even after a quiet turn.
+    /// Like post_scroll_coalesced, but on QueueFull wake the host when another
+    /// input fits, even after a quiet turn: it samples the live view again, or
+    /// sends again a placement answer, which nothing later replaces.
     pub fn post_scroll_or_wake(&self, event: Event) -> Enqueued {
         self.enqueue(Call::Post(event, None), Admission::ReserveOrWake)
     }
@@ -697,6 +751,10 @@ where
     pub fn set_text_scale(&self, scale: f32) -> Enqueued {
         self.window(WindowEvent::TextScale(scale), Admission::ReserveSettlement)
     }
+    #[cfg(exact_host_appkit)]
+    pub fn place_lists(&self, pixel: f64) -> Enqueued {
+        self.window(WindowEvent::PlaceLists(pixel), Admission::ReserveSettlement)
+    }
 
     /// An owner can stop resizing after a refused report. Wake the host
     /// when it can retry without taking the settlement slot.
@@ -710,9 +768,9 @@ where
         &self,
         revision: u64,
         owner: ContentOwnerId,
-        adjusted: Option<SafeAreaInsets>,
+        sample: Option<ScrollMeasurement>,
     ) -> Enqueued {
-        let event = WindowEvent::ScrollGeometry(revision, owner, adjusted);
+        let event = WindowEvent::ScrollGeometry(revision, owner, sample);
         self.window(event, Admission::ReserveOrWake)
     }
 
@@ -806,7 +864,7 @@ impl<E: Engine> Drop for Worker<E> {
 fn publish<E: Engine>(
     shared: &Shared<E::Capability>,
     e: &mut E,
-    notification: Option<Notification>,
+    notifications: &mut Vec<Notification>,
     motion: Option<&Observation>,
     wake: &impl Fn(),
     output: &impl Fn(&mut E) -> bool,
@@ -834,7 +892,12 @@ fn publish<E: Engine>(
         if through.is_some() {
             s.pending_revision = !matches!(s.published.revision, Ok(None));
         }
-        through.filter(|_| !s.pending_revision)
+        let take = through.filter(|_| !s.pending_revision);
+        #[cfg(any(test, exact_geometry_observers))]
+        {
+            s.taking = take.is_some();
+        }
+        take
     };
     let revision = if take.is_some() {
         e.take_revision()
@@ -845,19 +908,25 @@ fn publish<E: Engine>(
     let cancelled = e.take_cancelled();
     let host_output = output(e);
     let url = e.url();
-    let actionable = match notification.as_ref() {
-        Some(Notification::Verdict { verdict, .. }) => !matches!(
-            verdict,
-            Verdict::Accepted | Verdict::Queued | Verdict::Idle | Verdict::Dropped
-        ),
-        Some(Notification::Opened { .. } | Notification::Stopped { .. }) => true,
-        None => false,
-    };
     let mut s = shared.state.lock().unwrap();
-    #[cfg(test)]
-    let actionable = actionable && !tests::quiet_delay(s.seed, notification.as_ref());
+    let actionable = notifications.iter().any(|note| {
+        let wake = !matches!(
+            note,
+            Notification::Verdict {
+                verdict: Verdict::Accepted | Verdict::Queued | Verdict::Idle | Verdict::Dropped,
+                ..
+            }
+        );
+        #[cfg(test)]
+        let wake = tests::seed_wake(s.seed, note, wake);
+        wake
+    });
     s.active = None;
     s.in_turn = false;
+    #[cfg(any(test, exact_geometry_observers))]
+    {
+        s.taking = false;
+    }
     let retry = s.waiting_to_deliver && !s.full(true);
     if retry {
         s.waiting_to_deliver = false;
@@ -868,8 +937,6 @@ fn publish<E: Engine>(
         || !cancelled.is_empty()
         || actionable
         || host_output;
-    #[cfg(test)]
-    let available = available || tests::wake_on_acceptance(s.seed, notification.as_ref());
     s.url = Some(url);
     if !matches!(revision, Ok(None)) {
         s.published.revision = revision;
@@ -877,7 +944,7 @@ fn publish<E: Engine>(
     }
     s.published.work.extend(work);
     s.published.cancelled.extend(cancelled);
-    s.published.notifications.extend(notification);
+    s.published.notifications.append(notifications);
     let notify = available && !s.notified;
     #[cfg(test)]
     let notify = notify || (available && s.seed == tests::Seed::PerItem);

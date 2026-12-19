@@ -191,7 +191,7 @@ function seedPublication(html, seed) {
   const discovery = 'function routeScrollers(){';
   if (seed === 'empty') return once(html, discovery, discovery + 'return [];');
   if (seed === 'scan') return once(html, discovery, discovery +
-    '(function walk(node){if(node.hidden||node.inert)return;for(const child of node.children)walk(child);})(r);');
+    '(function walk(node){if(node.hidden||node.inert)return;for(const child of node.children)walk(child);})(typeof $c==="undefined"?r:$c.r);');
   return once(html, ',index);', ',new Map());');
 }
 
@@ -217,7 +217,7 @@ async function timeFallback({page, call}, size, get, frames) {
       expect(await page.evaluate(`${get('list-scroll')}.scrollTop`)).toBe(150);
     }
   } finally { trace = await finish(); }
-  const script = tracedBacks(trace, page.url, repeats);
+  const script = tracedBacks(trace, page.scriptURL, repeats);
   return {size, scriptMs:median(script), script};
 }
 
@@ -375,7 +375,7 @@ export function registerMountTests({test, modes, withDeliveryPage, get, frames})
           expect(expected.map(([, x, y]) => [x, y])).toEqual(expectedOffsets);
           const order = await page.evaluate(`Array.from(document.querySelectorAll('[data-testid=scroller],[data-testid^=strip-]'),node=>node.dataset.k)`);
           await page.evaluate(`${pure ? '' : 'mountProbe.begin();'}${get('open')}.click()`);
-          await fixtureReady(page, 'shown detail', `location.pathname==='/detail' && !${get('reply')}?.closest('[inert]')`);
+          await fixtureReady(page, 'shown detail', `location.pathname==='/detail' && ${get('reply')}?.closest('[inert]')===null`);
           await page.evaluate(frames);
           if (!pure) pushes.push(await page.evaluate('mountProbe.end()'));
           if (await page.evaluate(`${get('status')}?.textContent==='Waiting'`)) {
@@ -436,7 +436,7 @@ export function registerMountTests({test, modes, withDeliveryPage, get, frames})
           outcome = {expected, saved, restored, expectedOffsets, order, before, after};
           if (i + 1 === cycles && counted && !pure && !wide && !duplicate) {
             await page.evaluate('history.forward()');
-            await fixtureReady(page, 'Forward detail', `location.pathname==='/detail' && !${get('reply')}?.closest('[inert]')`);
+            await fixtureReady(page, 'Forward detail', `location.pathname==='/detail' && ${get('reply')}?.closest('[inert]')===null`);
             await page.evaluate(frames);
             detail = await page.evaluate(`${get('detail-scroll')}.scrollTop`);
           }
@@ -465,7 +465,7 @@ export function registerMountTests({test, modes, withDeliveryPage, get, frames})
         const summary = values => Object.fromEntries(Object.keys(values[0]).map(name =>
           [name, name === 'passes' ? values[0].passes : median(values.map(row => row[name]))]));
         if (pure) {
-          const script = tracedBacks(trace, page.url, cycles);
+          const script = tracedBacks(trace, page.scriptURL, cycles);
           return {size, scriptMs: median(script), script};
         }
         return {size, strips, push: summary(pushes), back: summary(backs)};
@@ -544,7 +544,7 @@ export function registerMountTests({test, modes, withDeliveryPage, get, frames})
       for (const [anchor, replace, message] of [
         [/,\[data-k\^=m\d+-\]/, '', 'auxiliary scroller was captured'],
         ['if(node instanceof SVGElement&&node.inert)return false;', '', 'covered SVG keeps its scroll offset'],
-        ['!(routeScrollMounts.get(node)<=selection.mount)', 'routeScrollMounts.get(node)>selection.mount',
+        ['routeScrollMounts.get(node)<=selection.mount', '!(routeScrollMounts.get(node)>selection.mount)',
           'returning tab resets an unregistered scroller'],
       ]) {
         test(mode + ' Back scroll refuses a membership change at ' + message, async () => {

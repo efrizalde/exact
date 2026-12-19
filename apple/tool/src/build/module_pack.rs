@@ -142,11 +142,7 @@ fn link_app(input: LinkInput<'_>) -> Result<()> {
         .ok_or("missing staging directory")?
         .join("swift");
     let cache = app.join(".exact/ios-cache").join(request.sdk.as_str());
-    let sdk_name = if simulator {
-        "iphonesimulator"
-    } else {
-        "iphoneos"
-    };
+    let (_, sdk_name, _) = catalogue::names(simulator);
     let sdk = run_in(
         app,
         "xcrun",
@@ -199,18 +195,16 @@ fn link_app(input: LinkInput<'_>) -> Result<()> {
     run_in(app, "xcrun", &args)?;
     entitlements.remove()?;
     if !simulator {
-        compile_icon(manifest, app, bundle, &work, sdk_name, plist)?;
+        compile_icon(manifest, app, &ctx, plist)?;
     }
     fs::remove_dir_all(&work).map_err(|e| e.to_string())?;
     Ok(())
 }
 
-fn compile_icon(
+pub(super) fn compile_icon(
     manifest: &contract::Manifest,
     app: &Path,
-    bundle: &Path,
-    work: &Path,
-    sdk: &str,
+    build: &native_views::local::Build<'_>,
     plist: &mut exact_apple_stamp::plist::PlistOptions,
 ) -> Result<()> {
     // Only an explicitly declared full-size PNG is an input to the asset
@@ -226,41 +220,49 @@ fn compile_icon(
         return Ok(());
     };
     let source = join_confined(app, Path::new(src)).map_err(|e| e.to_string())?;
-    let catalog = work.join("Assets.xcassets");
+    let staging = tempfile::tempdir_in(build.out).map_err(|e| e.to_string())?;
+    let catalog = staging.path().join("Assets.xcassets");
     let icons = catalog.join("AppIcon.appiconset");
     fs::create_dir_all(&icons).map_err(|e| e.to_string())?;
-    fs::write(
-        icons.join("Icon.png"),
-        read_no_follow(&source).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
+    let png = read_no_follow(&source).map_err(|e| e.to_string())?;
+    fs::write(icons.join("Icon.png"), png).map_err(|e| e.to_string())?;
     let metadata = serde_json::json!({
         "images":[{"filename":"Icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],
         "info":{"author":"xcode","version":1}
     });
     fs::write(icons.join("Contents.json"), metadata.to_string()).map_err(|e| e.to_string())?;
-    let mut args = icon_args(sdk, &plist.minimum_os, &plist.device_family);
+    let compiled = staging.path().join("compiled");
+    fs::create_dir(&compiled).map_err(|e| e.to_string())?;
+    let mut args = icon_args(build.sdk_name, &plist.minimum_os, &plist.device_family);
     args.extend(strings(&[
         &catalog.display().to_string(),
         "--compile",
-        &bundle.display().to_string(),
+        &compiled.display().to_string(),
         "--output-partial-info-plist",
-        &work.join("icons.plist").display().to_string(),
+        &staging.path().join("icons.plist").display().to_string(),
     ]));
     run_in(app, "xcrun", &args)?;
-    if !bundle.join("Assets.car").is_file() {
+    if !compiled.join("Assets.car").is_file() {
         return Err("asset compiler did not produce an app icon catalogue".into());
+    }
+    for file in fs::read_dir(compiled).map_err(|e| e.to_string())? {
+        let file = file.map_err(|e| e.to_string())?;
+        let dest = build.resources.join(file.file_name());
+        if dest.exists() {
+            return Err(format!("app icon would replace {}", dest.display()).into());
+        }
+        fs::rename(file.path(), dest).map_err(|e| e.to_string())?;
     }
     plist.asset_icon = Some("AppIcon".into());
     Ok(())
 }
 
-fn icon_args(sdk: &str, minimum_os: &str, families: &[u8]) -> Vec<String> {
+fn icon_args(sdk_name: &str, minimum_os: &str, families: &[u8]) -> Vec<String> {
     let mut args = strings(&[
         "actool",
         "--compress-pngs",
         "--platform",
-        sdk,
+        sdk_name,
         "--minimum-deployment-target",
         minimum_os,
         "--app-icon",
@@ -303,45 +305,5 @@ pub fn archive(bundle: &Path, output: &Path) -> std::result::Result<(), StampErr
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn compress_standalone_icons_for_both_device_families() {
-        let args = icon_args("iphoneos", "17.0", &[1, 2]);
-        assert!(args.iter().any(|arg| arg == "--compress-pngs"));
-        for device in ["iphone", "ipad"] {
-            assert!(args
-                .windows(2)
-                .any(|pair| pair == ["--target-device", device]));
-        }
-    }
-
-    #[test]
-    fn the_installed_kit_binds_sdk_target_revision_and_each_input() {
-        let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path().join("apple/modules");
-        fs::create_dir_all(&dir).unwrap();
-        let host = HostPackManifest::default_for(SdkTarget::Device);
-        for file in FILES {
-            fs::write(dir.join(file), file).unwrap();
-        }
-        let verify = |manifest| checked_dir(temp.path(), manifest);
-        assert!(verify(&host).is_err());
-        let index = Index::read(&dir, &host).unwrap();
-        fs::write(dir.join("index.json"), serde_json::to_vec(&index).unwrap()).unwrap();
-        assert_eq!(verify(&host).unwrap(), dir);
-        let mut other = host.clone();
-        other.commit = "other".into();
-        assert!(verify(&other).is_err());
-        let simulator = HostPackManifest::default_for(SdkTarget::Simulator);
-        assert!(verify(&simulator).is_err());
-        for name in FILES {
-            fs::write(dir.join(name), "changed").unwrap();
-            assert!(verify(&host).is_err());
-            fs::write(dir.join(name), name).unwrap();
-        }
-        fs::write(dir.join("LocalPrevious.swiftmodule"), "stale").unwrap();
-        assert!(verify(&host).is_err());
-    }
-}
+#[path = "module_pack_tests.rs"]
+mod tests;

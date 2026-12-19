@@ -19,6 +19,8 @@ import exact.android.ExactCanvasView.Companion.SCROLL_AXIS_X
 import exact.android.ExactCanvasView.Companion.SCROLL_AXIS_Y
 import kotlin.math.roundToInt
 
+internal interface VideoControlsOverlay
+
 /**
  * The canvas's virtual accessibility tree: one node per element on screen now, outside every
  * inert route and every later opaque sibling, at the bounds the canvas draws it (a clip, a
@@ -777,7 +779,9 @@ internal class CanvasAccessibility(
 
         // An editable node's element is its native EditText, never a second virtual one.
         // Likewise a mounted native view exposes its real Android View hierarchy.
-        val expose = !node.inert && vr > vl && vb > vt && isExposableNode(node) && !scene.coveredByLaterSibling(
+        val controls = EXACT_VIDEO_CONTROLS_ENABLED && node.kind == KIND_VIDEO &&
+            scene.videoControls?.invoke(node.id)?.accessibilityView != null
+        val expose = !node.inert && vr > vl && vb > vt && (controls || isExposableNode(node)) && !scene.coveredByLaterSibling(
             node.id,
             vl / density,
             vt / density,
@@ -1024,6 +1028,9 @@ internal class CanvasAccessibility(
             }
         }
         if (node.isReorderHandle && !node.reorderHandleDisabled) addReorderActions(info, node)
+        if (EXACT_VIDEO_CONTROLS_ENABLED && node.kind == KIND_VIDEO) {
+            scene.videoControls?.invoke(node.id)?.accessibilityView?.let { info.addChild(it) }
+        }
         for (cid in childIds[virtualViewId].orEmpty()) info.addChild(view, cid)
         return info
     }
@@ -1443,7 +1450,7 @@ internal class CanvasAccessibility(
             if (isExposableNode(node)) {
                 return node.id
             }
-            val opaqueBarrier = ((node.bgColor ushr 24) and 0xFF) >= OPAQUE_ALPHA_THRESHOLD && effAlpha >= OPAQUE_OPACITY_THRESHOLD
+            val opaqueBarrier = scene.hasOpaqueBackground(node, OPAQUE_ALPHA_THRESHOLD) && effAlpha >= OPAQUE_OPACITY_THRESHOLD
             return if (opaqueBarrier) OPAQUE_BARRIER_SENTINEL else HOST_VIEW_ID
         }
 

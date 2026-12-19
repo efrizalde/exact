@@ -958,8 +958,8 @@ mod mac_markdown;
 mod native;
 mod viewport;
 pub use exact_engine_api::{
-    ContentOwnerId, LayoutRegions, NavigationClearance, OwnerSample, ScrollClearance, ScrollTerms,
-    ViewportSample,
+    ContentOwnerId, LayoutRegions, NavigationClearance, OwnerSample, ScrollClearance,
+    ScrollMeasurement, ScrollTerms, ViewportSample,
 };
 pub use viewport::*;
 
@@ -1163,7 +1163,7 @@ pub unsafe extern "C" fn exact_session_image_sizes(
 #[cfg(not(exact_core_no_std))]
 pub use exact_core_engine::{Lifecycle, LifecyclePublisher, DEFAULT_VIEWPORT};
 #[cfg(exact_host_appkit)]
-pub use exact_core_plan::ListPlacement;
+pub use exact_core_plan::ListRows;
 #[cfg(not(exact_core_no_std))]
 #[doc(hidden)]
 pub mod captured_session;

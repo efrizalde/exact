@@ -13,6 +13,7 @@ pub fn space(c: char) -> bool {
 }
 
 type Specificity = (usize, usize, usize);
+const IDENT: &str = r"-?[_a-zA-Z][-_a-zA-Z0-9]*";
 
 #[derive(Clone)]
 pub struct Selectors {
@@ -26,6 +27,28 @@ pub struct Selectors {
 impl Selectors {
     pub fn parse(source: &str) -> Result<Self, String> {
         Self::parse_inner(source, false)
+    }
+
+    /// The first check can append a classless div with ID "log". Each
+    /// selector must end in a class or a different ID so later checks
+    /// visit the same elements. The reading also adds classes for ::before.
+    pub fn grid_check(source: &str) -> Option<Self> {
+        static TARGET: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(&format!(r"[.#]{IDENT}$")).unwrap());
+        let selectors = Self::parse(source).ok()?;
+        if source
+            .split('.')
+            .skip(1)
+            .any(|class| class.starts_with(crate::reading::BEFORE_CLASS))
+        {
+            return None;
+        }
+        let fixed = source
+            .split(',')
+            .map(|s| s.trim_matches(space))
+            .all(|part| TARGET.is_match(part) && !part.ends_with("#log"));
+        (fixed && !selectors.reads_attributes && !selectors.reads_later_siblings)
+            .then_some(selectors)
     }
 
     /// The harness can append its log during the first check. Restrict both
@@ -54,7 +77,6 @@ impl Selectors {
     }
 
     fn parse_inner(source: &str, allow_before: bool) -> Result<Self, String> {
-        const IDENT: &str = r"-?[_a-zA-Z][-_a-zA-Z0-9]*";
         const ATTR_VALUE: &str = r#"(?:'[-_a-zA-Z0-9 ]+'|"[-_a-zA-Z0-9 ]+"|[-_a-zA-Z0-9]+)"#;
         static SELECTOR: LazyLock<Regex> = LazyLock::new(|| {
             let attribute = format!(r"\[\s*{IDENT}\s*(?:[~|^$*]?=\s*{ATTR_VALUE}\s*)?\]");
@@ -150,33 +172,35 @@ struct RawDeclaration {
     important: bool,
 }
 
-// CSS Writing Modes §3.1 includes legacy SVG aliases. They, sideways modes
-// and CSS-wide keywords must still reach validation even without solver support.
-fn invalid_writing_mode(value: &str) -> bool {
+// A single unrecognized identifier is invalid only after accounting for
+// CSS-wide keywords and valid forms outside the solver's vocabulary.
+fn invalid_keyword(value: &str, recognized: impl FnOnce(&str) -> bool) -> bool {
     let mut input = Parser::new(value);
     let Ok(keyword) = input.expect_ident_cloned() else {
         return false;
     };
     let keyword = keyword.to_ascii_lowercase();
     input.is_exhausted()
-        && values::writing_mode(&keyword).is_none()
         && !matches!(
             keyword.as_str(),
-            "sideways-rl"
-                | "sideways-lr"
-                | "lr"
-                | "lr-tb"
-                | "rl"
-                | "rl-tb"
-                | "tb"
-                | "tb-rl"
-                | "initial"
-                | "inherit"
-                | "unset"
-                | "revert"
-                | "revert-layer"
-                | "revert-rule"
+            "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "revert-rule"
         )
+        && !recognized(&keyword)
+}
+
+// CSS Writing Modes §3.1 also accepts sideways modes and legacy SVG aliases.
+fn invalid_writing_mode(value: &str) -> bool {
+    invalid_keyword(value, |word| {
+        values::writing_mode(word).is_some()
+            || matches!(
+                word,
+                "sideways-rl" | "sideways-lr" | "lr" | "lr-tb" | "rl" | "rl-tb" | "tb" | "tb-rl"
+            )
+    })
+}
+
+pub fn invalid_auto_flow(value: &str) -> bool {
+    invalid_keyword(value, |word| matches!(word, "row" | "column" | "dense"))
 }
 
 struct Declarations;
@@ -259,6 +283,26 @@ fn declarations(input: &mut Parser<'_>) -> Result<Vec<RawDeclaration>, String> {
 pub struct Rule(Selectors, Result<Vec<RawDeclaration>, String>);
 
 impl Rule {
+    pub fn unchanged_except_width(
+        &self,
+        old: ElementRef<'_>,
+        new: ElementRef<'_>,
+        target: bool,
+    ) -> bool {
+        if self.0.before_specificity(old) != self.0.before_specificity(new) {
+            return false;
+        }
+        if self.0.specificity(old) == self.0.specificity(new) {
+            return true;
+        }
+        target
+            && self.1.as_ref().is_ok_and(|declarations| {
+                declarations
+                    .iter()
+                    .all(|d| !d.important && d.expanded.iter().all(|(name, _)| name == "width"))
+            })
+    }
+
     pub fn reads_id(&self) -> bool {
         self.0
             .normal
@@ -280,15 +324,91 @@ impl Rule {
     }
 }
 
-struct Rules;
+// CSS Values 4 §6.1.2 assumes absent scrollbars in media queries.
+// Integer dimensions in these units are exact at the replay viewport.
+fn viewport_query(input: &mut Parser<'_>) -> Result<bool, ParseError<String>> {
+    let dimension = match input.expect_ident()?.to_ascii_lowercase().as_str() {
+        "width" => crate::VIEWPORT[0],
+        "height" => crate::VIEWPORT[1],
+        _ => return Err(ParseError::unexpected_token()),
+    };
+    input.expect_delim('=')?;
+    let Token::Dimension {
+        int_value: Some(n),
+        unit,
+        ..
+    } = input.next()?
+    else {
+        return Err(ParseError::unexpected_token());
+    };
+    let scale = values::viewport_unit_px(&unit.to_ascii_lowercase())
+        .ok_or_else(ParseError::unexpected_token)?;
+    if !(0..=1_000_000).contains(n) {
+        return Err(ParseError::unexpected_token());
+    }
+    Ok(dimension == *n as f32 * scale)
+}
+
+#[derive(Default)]
+struct Rules {
+    styles: Vec<Rule>,
+    in_media: bool,
+}
+
 impl<'i> AtRuleParser<'i> for Rules {
-    type Prelude = ();
-    type AtRule = Rule;
+    type Prelude = bool;
+    type AtRule = ();
+    type Error = String;
+
+    fn parse_prelude(
+        &mut self,
+        name: CowRcStr<'i>,
+        input: &mut Parser<'i>,
+    ) -> Result<bool, ParseError<String>> {
+        if self.in_media || !name.eq_ignore_ascii_case("media") {
+            return Err(ParseError::unexpected_token());
+        }
+        input.expect_parenthesis_block()?;
+        input.parse_nested_block(viewport_query)
+    }
+
+    fn parse_block(
+        &mut self,
+        matches: bool,
+        _: &ParserState,
+        input: &mut Parser<'i>,
+    ) -> Result<(), ParseError<String>> {
+        let mut group = Rules {
+            in_media: true,
+            ..Rules::default()
+        };
+        for parsed in RuleBodyParser::new(input, &mut group) {
+            parsed.map_err(|(error, _, _)| error)?;
+        }
+        if matches {
+            self.styles.extend(group.styles);
+        }
+        Ok(())
+    }
+}
+
+impl<'i> DeclarationParser<'i> for Rules {
+    type Declaration = ();
     type Error = String;
 }
+
+impl<'i> RuleBodyItemParser<'i, (), String> for Rules {
+    fn parse_declarations(&self) -> bool {
+        false
+    }
+    fn parse_qualified(&self) -> bool {
+        true
+    }
+}
+
 impl<'i> QualifiedRuleParser<'i> for Rules {
     type Prelude = Selectors;
-    type QualifiedRule = Rule;
+    type QualifiedRule = ();
     type Error = String;
 
     fn parse_prelude(&mut self, input: &mut Parser<'i>) -> Result<Selectors, ParseError<String>> {
@@ -300,10 +420,12 @@ impl<'i> QualifiedRuleParser<'i> for Rules {
         selectors: Selectors,
         _: &ParserState,
         input: &mut Parser<'i>,
-    ) -> Result<Rule, ParseError<String>> {
+    ) -> Result<(), ParseError<String>> {
         // Finish the block even when declaration collection stops at its first error.
         let source = raw(input);
-        Ok(Rule(selectors, declarations(&mut Parser::new(source))))
+        self.styles
+            .push(Rule(selectors, declarations(&mut Parser::new(source))));
+        Ok(())
     }
 }
 
@@ -325,18 +447,17 @@ pub fn sheet(source: &str) -> Result<(bool, Vec<Rule>), String> {
         }
         ahem = true;
     }
-    let rules = StyleSheetParser::new(&mut parser, &mut Rules)
-        .map(|result| {
-            result.map_err(|(error, source, _)| match error.kind {
-                cssparser::ParseErrorKind::Custom(reason) => reason,
-                _ => format!(
-                    "stylesheet rule {}",
-                    source.trim().split_whitespace().next().unwrap_or("empty")
-                ),
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok((ahem, rules))
+    let mut rules = Rules::default();
+    for parsed in StyleSheetParser::new(&mut parser, &mut rules) {
+        parsed.map_err(|(error, source, _)| match error.kind {
+            cssparser::ParseErrorKind::Custom(reason) => reason,
+            _ => format!(
+                "stylesheet rule {}",
+                source.trim().split_whitespace().next().unwrap_or("empty")
+            ),
+        })?;
+    }
+    Ok((ahem, rules.styles))
 }
 
 #[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq)]
@@ -395,7 +516,10 @@ impl Cascade {
         for (prop, value) in overrides {
             // An empty CSSOM assignment removes the inline declaration. With no
             // original declaration the fresh cascade already has the right value.
-            if prop == "grid-template-areas" && value.is_empty() && self.get(prop).is_none() {
+            if matches!(prop.as_str(), "grid-template-areas" | "grid-auto-flow")
+                && value.is_empty()
+                && self.get(prop).is_none()
+            {
                 continue;
             }
             if prop == "box-sizing" && self.winners.get(prop).is_some_and(|(p, _)| p.important) {

@@ -1,5 +1,7 @@
 use super::{css_whitespace, parity, Child, Document};
+use crate::mutations::{GridChecks, GridResize};
 use exact_layout::*;
+use std::collections::BTreeSet;
 
 fn fixed(tracks: &[GridTrackSize]) -> bool {
     !tracks.is_empty()
@@ -124,4 +126,77 @@ pub(super) fn independent(doc: &Document<'_>, computed: &[parity::Computed], gri
         preceding += 1;
     }
     true
+}
+
+// Sibling text can move the grid without changing its track sizes. Offsets
+// also need the grid as their origin, including offsets set by the script.
+pub(super) fn labels(
+    doc: &Document<'_>,
+    styles: &[super::Resolved],
+    computed: &[parity::Computed],
+    resize: &GridResize,
+    generated: bool,
+) -> Option<BTreeSet<usize>> {
+    let grid = resize.grid;
+    let elements = &doc.elements;
+    let body = elements[grid].parent?;
+    let plain = |i: usize| super::inline_spacing::plain_block(&styles[i]);
+    let container = &computed[grid].style;
+    let item = |i: usize| elements[i].parent == Some(grid);
+    let local = match resize.checks {
+        GridChecks::SizesAndOffsets => {
+            container.position == Position::Relative
+                && crate::compare::only_subtree_geometry(
+                    doc,
+                    |i, _| i == grid || item(i),
+                    |i| i == grid,
+                )
+        }
+        GridChecks::Edges => {
+            matches!(container.position, Position::Static | Position::Relative)
+                && crate::compare::only_item_edges(doc, grid)
+        }
+    };
+    if generated
+        || elements[body].name != "body"
+        || !plain(0)
+        || !plain(body)
+        || container.display != Display::Grid
+        || !local
+        || container.writing != Writing::default()
+        || container.float != FloatSide::None
+    {
+        return None;
+    }
+    let mut labels = BTreeSet::new();
+    for (i, node) in elements.iter().enumerate() {
+        if node.attrs.get("id").is_some_and(|id| id == "log")
+            && !(node.parent == Some(body)
+                && node.name == "div"
+                && node.attrs.len() == 1
+                && node.children.is_empty()
+                && plain(i))
+        {
+            return None;
+        }
+        if i <= body || i == grid || super::metadata(&node.name) {
+            continue;
+        }
+        if item(i) {
+            if !matches!(
+                computed[i].style.position,
+                Position::Static | Position::Relative | Position::Absolute
+            ) {
+                return None;
+            }
+        } else if node.parent == Some(body)
+            && plain(i)
+            && node.children.iter().all(|c| matches!(c, Child::Text(_)))
+        {
+            labels.insert(i);
+        } else {
+            return None;
+        }
+    }
+    Some(labels)
 }

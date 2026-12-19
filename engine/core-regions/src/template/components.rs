@@ -153,11 +153,51 @@ impl Call {
             initializing: Default::default(),
             outer,
             track_owned,
+            forward_siblings: false,
         }
     }
 }
 
 impl Forest {
+    /// Check each reachable arm once, following the same definitions and fills as rendering.
+    pub fn any_binding_under(
+        &self,
+        p: &Plan,
+        nodes: &[u32],
+        test: impl Fn(BindingsId) -> bool,
+    ) -> bool {
+        let mut stack: Vec<_> = nodes.iter().copied().map(Group::Node).collect();
+        let mut seen = Vec::new();
+        while let Some(group) = stack.pop() {
+            match group {
+                Group::Node(id) if p.node(NodesId(id)).bindings.iter().any(&test) => return true,
+                Group::Arm(id) if !store::mark_bit(&mut seen, p.arms.len(), id as usize) => {
+                    continue
+                }
+                _ => {}
+            }
+            for child in self.tree.children(group) {
+                match child.unpack() {
+                    Site::Node(id) => stack.push(Group::Node(id)),
+                    Site::Branch(id) => {
+                        stack.extend(p.regions[id as usize].arms.iter().map(|a| Group::Arm(a.0)))
+                    }
+                    Site::Use(id) => {
+                        let caller = &p.component_uses[id as usize];
+                        stack.push(Group::Arm(p.component_def(caller.def).arm.0));
+                        if let Some(fill) =
+                            ComponentScope::unpack(self.scopes[id as usize]).slot_arm
+                        {
+                            stack.push(Group::Arm(fill.0));
+                        }
+                    }
+                    Site::Slot(_) => {}
+                }
+            }
+        }
+        false
+    }
+
     pub(super) fn ensure_call(&self, p: &Plan, id: u32) -> Result<Rc<Call>, Trap> {
         self.calls
             .borrow_mut()
@@ -190,9 +230,11 @@ impl Forest {
         let use_id = exact_plan::ComponentUsesId(id);
         let u = p.component_use(use_id);
         let def = p.component_def(u.def);
-        let path = address(path, &format!("u{id}"));
+        let path = address_tag(path, b'u', id);
         let call = self.ensure_call(p, id)?;
         let scope = call.scope;
+        let can_split =
+            !scope.captured || (call.args.is_empty() && self.arm_slots(def.arm.0).is_empty());
         // Handlers and fills retain the props captured before slot initialization.
         let captured = scope
             .captured
@@ -254,6 +296,7 @@ impl Forest {
             path,
             frame,
             link,
+            can_split,
         })
     }
 }

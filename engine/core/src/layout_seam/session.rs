@@ -2,6 +2,77 @@ use super::*;
 use crate::{demand::ViewQuery, journal::Write, CoreSession, Turn};
 use alloc::{boxed::Box, collections::LinkedList, rc::Rc};
 
+#[inline]
+fn style_val_hash(v: StyleValue) -> u64 {
+    match v {
+        StyleValue::Length(n) => 1u64 | (u64::from(n as u32) << 8),
+        StyleValue::Percent(n) => 2u64 | (u64::from(n as u32) << 8),
+        StyleValue::Auto => 3,
+        StyleValue::Points(b) => 4u64 | (u64::from(b) << 8),
+        StyleValue::Factor(b) => 5u64 | (u64::from(b) << 8),
+        StyleValue::Keyword(k) => 6u64 | (u64::from(k) << 8),
+        StyleValue::Color(c) => 7u64 | (u64::from(c) << 8),
+        StyleValue::Calc(c) => {
+            8u64 | (u64::from(c.length as u32) << 8) ^ (u64::from(c.basis_points as u32) << 32)
+        }
+        StyleValue::Em(b) => 9u64 | (u64::from(b) << 8),
+        StyleValue::Rem(b) => 10u64 | (u64::from(b) << 8),
+        StyleValue::Inset(i) => {
+            11u64 | (u64::from(i.edge) << 8) | (u64::from(i.adjustment as u32) << 16)
+        }
+        _ => 15,
+    }
+}
+
+#[inline]
+pub(super) fn style_hash(s: &ComputedStyle) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mix = |h: &mut u64, v: u64| {
+        *h ^= v;
+        *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    let flags = u64::from(s.display as u8)
+        | (u64::from(s.flex_direction as u8) << 4)
+        | (u64::from(s.align as u8) << 8)
+        | (u64::from(s.direction as u8) << 12)
+        | (u64::from(s.position) << 16)
+        | (u64::from(s.appearance) << 24)
+        | (u64::from(s.relative) << 32)
+        | (u64::from(s.border_box) << 33)
+        | (u64::from(s.named) << 34)
+        | (u64::from(s.inherits) << 40);
+    mix(&mut h, flags);
+    mix(&mut h, u64::from(s.color) | (u64::from(s.dark) << 32));
+    mix(
+        &mut h,
+        u64::from(s.font_size as u32)
+            | (u64::from(s.text.weight) << 32)
+            | (u64::from(s.text.flags()) << 48)
+            | (u64::from(s.text.alignment) << 56),
+    );
+    mix(
+        &mut h,
+        u64::from(s.grow_bits) | (u64::from(s.shrink_bits) << 32),
+    );
+    mix(
+        &mut h,
+        u64::from(s.justify)
+            | (u64::from(s.overflow[0]) << 16)
+            | (u64::from(s.overflow[1]) << 32)
+            | (u64::from(u32::from_ne_bytes(s.border_style)) << 48),
+    );
+    mix(&mut h, style_val_hash(s.width));
+    mix(&mut h, style_val_hash(s.height));
+    mix(&mut h, style_val_hash(s.padding[0]));
+    mix(&mut h, style_val_hash(s.margin[0]));
+    mix(&mut h, style_val_hash(s.gap[0]));
+    mix(
+        &mut h,
+        u64::from(s.border_width[0]) ^ (u64::from(s.border_width[2]) << 32),
+    );
+    h
+}
+
 /// Each pool entry owns a fallibly allocated value or shares the driver's immutable
 /// copy. The driver can omit paint fields, so compare the entire style first.
 pub(super) enum StoredStyle {
@@ -50,8 +121,10 @@ impl LayoutRow {
         })
     }
     pub(super) fn output(&self) -> LayoutOutput {
+        self.output_with_style(&self.style.get())
+    }
+    pub(super) fn output_with_style(&self, style: &ComputedStyle) -> LayoutOutput {
         use crate::style_ir::StyleValue::{Auto, Length};
-        let style = &*self.style.get();
         let sticky_top = style.position == 3
             && matches!(style.insets, [Length(0), Auto, Auto, Auto])
             && matches!(style.margin, [Length(0), _, Length(0), _]);
@@ -89,13 +162,21 @@ impl LayoutRow {
         borders: Option<BorderReader>,
         body: BodyFont,
     ) -> Option<Extended> {
+        self.extended_with_style(&self.style.get(), borders, body)
+    }
+    pub(super) fn extended_with_style(
+        &self,
+        style: &ComputedStyle,
+        borders: Option<BorderReader>,
+        body: BodyFont,
+    ) -> Option<Extended> {
         let e = Extended {
             paint_body: if self.reads_body {
                 body.points().to_bits()
             } else {
                 0
             },
-            border: borders.map_or_else(Default::default, |read| read(&self.style.get())),
+            border: borders.map_or_else(Default::default, |read| read(style)),
             #[cfg(exact_native)]
             field_insets: match self.interior.as_deref() {
                 Some([LayoutInterior::FieldInsets(edges)]) => *edges,
@@ -105,11 +186,11 @@ impl LayoutRow {
                 Some([LayoutInterior::Scroll(bounds)]) => *bounds,
                 _ => ScrollBounds::default(),
             },
-            typography: self.style.get().typography(),
-            interactive: self.style.get().interactive(),
+            typography: style.typography(),
+            interactive: style.interactive(),
             #[cfg(exact_typography)]
-            decoration: self.style.get().effective_decoration(),
-            snap: self.style.get().snap(),
+            decoration: style.effective_decoration(),
+            snap: style.snap(),
             scroll_flags: self.scroll_flags(),
         };
         (e.bits() != 0 || e.has_extra()).then_some(e)

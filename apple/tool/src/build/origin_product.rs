@@ -64,55 +64,53 @@ pub fn build_target_origin_archive(
     images: bool,
     literal_colours: bool,
 ) -> Result<(PathBuf, String, String)> {
-    build_target_origin_archive_with_options(
-        out,
-        target,
-        deployment_target,
-        envelope,
-        timer,
-        catalogue,
+    let plan = CoreArchivePlan {
+        target: target.into(),
+        deployment_target: deployment_target.map(str::to_owned),
+        catalogue: catalogue.into(),
         images,
         literal_colours,
-        false,
-        false,
-    )
+        ..Default::default()
+    };
+    build_target_origin_archive_with_options(out, envelope, timer, &plan)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn build_target_origin_archive_with_options(
     out: &Path,
-    target: &str,
-    deployment_target: Option<&str>,
     envelope: &[u8],
     timer: bool,
-    catalogue: &str,
-    images: bool,
-    literal_colours: bool,
-    debug_info: bool,
-    appkit_host: bool,
+    plan: &CoreArchivePlan,
 ) -> Result<(PathBuf, String, String)> {
     let selected = OriginArchive::for_envelope(envelope)?;
     let mut flags = Vec::new();
-    catalogue_flags(&mut flags, catalogue, images);
-    if literal_colours {
+    catalogue_flags(&mut flags, &plan.catalogue, plan.images);
+    if plan.literal_colours {
         flags.extend(["--cfg", "exact_no_scene_colours"]);
     }
-    if appkit_host {
+    if plan.appkit_host {
         flags.extend(["--cfg", "exact_host_appkit"]);
         if flags.contains(&"exact_native") {
             flags.extend(["--cfg", "exact_mac_markdown"]);
         }
     }
-    let dir_suffix = if flags.is_empty() && !debug_info {
+    if plan.geometry_observers {
+        flags.extend(["--cfg", "exact_geometry_observers"]);
+    }
+    let dir_suffix = if flags.is_empty() && !plan.debug_info {
         String::new()
     } else {
         format!(
-            "-{}{}{}{}{}",
-            catalogue,
-            if images { "-img" } else { "" },
-            if literal_colours { "-lit" } else { "" },
-            if appkit_host { "-mac" } else { "" },
-            if debug_info { "-dbg" } else { "" }
+            "-{}{}{}{}{}{}",
+            plan.catalogue,
+            if plan.images { "-img" } else { "" },
+            if plan.literal_colours { "-lit" } else { "" },
+            if plan.appkit_host { "-mac" } else { "" },
+            if plan.geometry_observers {
+                "-geometry"
+            } else {
+                ""
+            },
+            if plan.debug_info { "-dbg" } else { "" }
         )
     };
     let private = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET").map(PathBuf::from);
@@ -128,12 +126,12 @@ pub fn build_target_origin_archive_with_options(
     let dir_str = directory
         .to_str()
         .ok_or("the origin output path is not UTF-8")?;
-    let mut args = rust_archive_in(target, dir_str, "exact-apple-origin");
+    let mut args = rust_archive_in(&plan.target, dir_str, "exact-apple-origin");
     args.extend(strings(selected.collection.features()));
     if timer {
         args.extend(strings(&["--features", "timer"]));
     }
-    if debug_info {
+    if plan.debug_info {
         args.push("--config".into());
         args.push("profile.release.debug=\"line-tables-only\"".into());
     }
@@ -141,7 +139,7 @@ pub fn build_target_origin_archive_with_options(
     args.push("--message-format=json-render-diagnostics".into());
     let mut cargo = catalogue::device_cargo(&root(), Path::new(dir_str), &mut args)?;
     select_code(&mut cargo, selected.paged_code);
-    if let Some(deploy) = deployment_target {
+    if let Some(deploy) = &plan.deployment_target {
         cargo.env("MACOSX_DEPLOYMENT_TARGET", deploy);
     }
     let messages = catalogue::run_recipe_command(&root(), cargo, "cargo", &args)?;
@@ -218,7 +216,7 @@ pub(super) fn command(
     Ok((cargo, args))
 }
 
-fn archive_directory(
+pub(super) fn archive_directory(
     out: &Path,
     private: Option<&Path>,
     probe: bool,
@@ -242,42 +240,6 @@ fn archive_directory(
     }
 }
 
-#[cfg(test)]
-#[test]
-fn origin_archives_have_distinct_directories_under_a_shared_target() {
-    let target = Path::new("shared");
-    let out = Path::new("product");
-    for (probe, timer, flat, projected) in [
-        (false, false, "rust-origin", "rust-origin-projected"),
-        (
-            true,
-            false,
-            "rust-origin-probes",
-            "rust-origin-projected-probes",
-        ),
-        (
-            false,
-            true,
-            "rust-origin-timer",
-            "rust-origin-projected-timer",
-        ),
-    ] {
-        assert_eq!(
-            archive_directory(out, Some(target), probe, (OriginCollection::Flat, timer)),
-            target.join(flat)
-        );
-        assert_eq!(
-            archive_directory(
-                out,
-                Some(target),
-                probe,
-                (OriginCollection::Projected, timer)
-            ),
-            target.join(projected)
-        );
-    }
-}
-
 pub(super) fn link(
     args: &mut Vec<String>,
     (bundle, identifier, simulator): (&Path, &str, bool),
@@ -295,9 +257,42 @@ pub(super) fn link(
     fs::write(bundle.join(RESOURCE), &origin.envelope).map_err(|error| error.to_string().into())
 }
 
-pub(super) fn identifiers(header: &mut String, swift: &mut String) {
+pub fn identifiers(header: &mut String, swift: &mut String) {
     *header += "ExactIdentifierCursor *exact_origin_view_identifiers(void *, ExactIdentifierCursor *, void *, ExactIdentifierReceive);\n";
     *swift += "let exact_session_identifiers = exact_origin_view_identifiers\n";
+}
+
+/// Session aliases shared by the AppKit and UIKit Origin hosts.
+pub fn origin_session_links(header: &mut String, swift: &mut String, clock: bool) {
+    *header += "#include \"Origin.h\"\n";
+    if clock {
+        *header += "bool exact_origin_view_live_clock(void *, double (*)(void));\n";
+        *header += "bool exact_origin_view_deadline(void *, double, double *, double *);\n";
+        *header += "bool exact_origin_view_wake(void *, double);\n";
+    }
+    let mut alias = |name: &str| {
+        use std::fmt::Write;
+        let _ = writeln!(swift, "let exact_session_{name} = exact_origin_view_{name}");
+    };
+    for name in [
+        "resize",
+        "run",
+        "take",
+        "free",
+        "error",
+        "acknowledge",
+        "refuse",
+        "scrolled",
+        "press",
+        "text",
+    ] {
+        alias(name);
+    }
+    if clock {
+        for name in ["live_clock", "deadline", "wake"] {
+            alias(name);
+        }
+    }
 }
 
 pub(super) fn startup(
@@ -312,40 +307,14 @@ pub(super) fn startup(
     if let Some(record) = account {
         return super::account_origin::startup(header, swift, sources, record);
     }
-    *header += "#include \"Origin.h\"\n";
-    if clock {
-        *header += "bool exact_origin_view_live_clock(void *, double (*)(void));\n";
-        *header += "bool exact_origin_view_deadline(void *, double, double *, double *);\n";
-        *header += "bool exact_origin_view_wake(void *, double);\n";
-    }
+    origin_session_links(header, swift, clock);
     *swift += r#"@inline(__always) func appSceneDelegate(_: SceneDelegate.Type) -> AnyClass { OriginStartup.self }
 @inline(__always) func defersAppSession(_: SessionView.Type) -> Bool { true }
 func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float, _ openAtCreation: Bool = true) -> UnsafeMutableRawPointer? { preconditionFailure("mount a certified origin session") }
+let exact_session_scroll_quiet = exact_origin_view_scroll_quiet
+let exact_session_scroll_interactive = exact_origin_view_scroll_interactive
+let exact_session_take_renewed = exact_origin_view_take_renewed
 "#;
-    for name in [
-        "resize",
-        "run",
-        "take",
-        "free",
-        "error",
-        "acknowledge",
-        "refuse",
-        "scrolled",
-        "scroll_quiet",
-        "scroll_interactive",
-        "take_renewed",
-        "press",
-        "text",
-    ] {
-        use std::fmt::Write;
-        let _ = writeln!(swift, "let exact_session_{name} = exact_origin_view_{name}");
-    }
-    if clock {
-        for name in ["live_clock", "deadline", "wake"] {
-            use std::fmt::Write;
-            let _ = writeln!(swift, "let exact_session_{name} = exact_origin_view_{name}");
-        }
-    }
     if simulator {
         *header += "#include \"Clock.h\"\n";
         sources.push(root().join("apple/tool/tests/origin/Observe.swift"));

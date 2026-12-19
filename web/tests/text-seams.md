@@ -45,7 +45,6 @@ The matrix checks current combinations, not arbitrary future emitter changes.
 | sources.rs decoder range | `function scalar(` through `function snapshot(` | Removes legacy decoders after finite marker insertion. Both boundaries checked; no other selected writer inserts in this range. Fragile to template expansion. |
 | sources.rs transport | full fetch `.then(async response=>complete(...)).catch(error=>complete(...));` chain | Applied after release stripping. Timers and commands do not edit it. Checked. |
 | sources.rs pointer reply | `row.decode(parsed)` | Pointer helper selects declared wire projection. No competing writer. Checked. |
-| nodes.rs selection API | `if(fresh&&row.tag==='input')node.setSelectionRange` | Event and binding hooks preserve it. Nontext inputs append the API guard. Checked. |
 | nodes.rs image helper | `<script>(()=>{` | Expr helpers and head helpers preserve this opening. Checked; ordered. |
 | nodes.rs scoped IDs | entire `function each(` line from resource.js; `return emit(v,id+':'+ordinal);` within it | Source/route views do not edit shared each; scope wrapper adds `$ids` push/pop. Both checked. Fragile if another feature modifies each first. |
 | nodes.rs symbols | `else patch(node,row.children);` | Head appends work at patch end, bindings change its opening/row text, SVG changes creation. Checked; no current writer changes this branch. |

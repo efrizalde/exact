@@ -4,15 +4,15 @@
     "steps": [
       ["initial",[["pane-0",false,true,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-1",true,false,""]]],
       ["push home",[["pane-0",true,false,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-2",false,true,"detail01.11.22.12.2"],["pane-1",true,false,""]]],
-      ["replace",[["pane-0",true,false,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-2",false,true,"detail11.11.22.12.2"],["pane-1",true,false,""]]],
+      ["replace",[["pane-0",true,false,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-3",false,true,"detail11.11.22.12.2"],["pane-1",true,false,""]]],
       ["back",[["pane-0",false,true,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-1",true,false,""]]],
-      ["forward",[["pane-0",true,false,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-2",false,true,"detail11.11.22.12.2"],["pane-1",true,false,""]]],
-      ["refused replace",[["pane-0",true,false,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-2",false,true,"detail11.11.22.12.2"],["pane-1",true,false,""]]],
-      ["select other",[["pane-0",true,false,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-2",true,false,"detail11.11.22.12.2"],["pane-1",false,true,"other"]]],
-      ["push other",[["pane-0",true,false,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-2",true,false,"detail11.11.22.12.2"],["pane-1",true,false,"other"],["pane-3",false,true,"otherDetail0"]]],
-      ["return home",[["pane-0",true,false,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-2",false,true,"detail11.11.22.12.2"],["pane-1",true,false,"other"],["pane-3",true,false,"otherDetail0"]]],
-      ["return other",[["pane-0",true,false,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-2",true,false,"detail11.11.22.12.2"],["pane-1",true,false,"other"],["pane-3",false,true,"otherDetail0"]]],
-      ["push after switching",[["pane-0",true,false,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-2",true,false,"detail11.11.22.12.2"],["pane-1",true,false,"other"],["pane-3",true,false,"otherDetail0"],["pane-4",false,true,"otherDetail1"]]]
+      ["forward",[["pane-0",true,false,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-3",false,true,"detail11.11.22.12.2"],["pane-1",true,false,""]]],
+      ["refused replace",[["pane-0",true,false,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-3",false,true,"detail11.11.22.12.2"],["pane-1",true,false,""]]],
+      ["select other",[["pane-0",true,false,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-3",true,false,"detail11.11.22.12.2"],["pane-1",false,true,"other"]]],
+      ["push other",[["pane-0",true,false,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-3",true,false,"detail11.11.22.12.2"],["pane-1",true,false,"other"],["pane-4",false,true,"otherDetail0"]]],
+      ["return home",[["pane-0",true,false,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-3",false,true,"detail11.11.22.12.2"],["pane-1",true,false,"other"],["pane-4",true,false,"otherDetail0"]]],
+      ["return other",[["pane-0",true,false,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-3",true,false,"detail11.11.22.12.2"],["pane-1",true,false,"other"],["pane-4",false,true,"otherDetail0"]]],
+      ["push after switching",[["pane-0",true,false,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-3",true,false,"detail11.11.22.12.2"],["pane-1",true,false,"other"],["pane-4",true,false,"otherDetail0"],["pane-5",false,true,"otherDetail1"]]]
     ]
   },
   "visible": {
@@ -20,15 +20,15 @@
     "steps": [
       ["initial",[["pane-0",false,true,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-1",false,true,"other"]]],
       ["push home",[["pane-0",false,true,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-2",false,true,"detail01.11.22.12.2"],["pane-1",false,true,"other"]]],
-      ["replace",[["pane-0",false,true,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-2",false,true,"detail11.11.22.12.2"],["pane-1",false,true,"other"]]],
+      ["replace",[["pane-0",false,true,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-3",false,true,"detail11.11.22.12.2"],["pane-1",false,true,"other"]]],
       ["back",[["pane-0",false,true,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-1",false,true,"other"]]],
-      ["forward",[["pane-0",false,true,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-2",false,true,"detail11.11.22.12.2"],["pane-1",false,true,"other"]]],
-      ["refused replace",[["pane-0",false,true,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-2",false,true,"detail11.11.22.12.2"],["pane-1",false,true,"other"]]],
-      ["select other",[["pane-0",false,true,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-2",false,true,"detail11.11.22.12.2"],["pane-1",false,true,"other"]]],
-      ["push other",[["pane-0",false,true,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-2",false,true,"detail11.11.22.12.2"],["pane-1",false,true,"other"],["pane-3",false,true,"otherDetail0"]]],
-      ["return home",[["pane-0",false,true,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-2",false,true,"detail11.11.22.12.2"],["pane-1",false,true,"other"],["pane-3",false,true,"otherDetail0"]]],
-      ["return other",[["pane-0",false,true,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-2",false,true,"detail11.11.22.12.2"],["pane-1",false,true,"other"],["pane-3",false,true,"otherDetail0"]]],
-      ["push after switching",[["pane-0",false,true,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-2",false,true,"detail11.11.22.12.2"],["pane-1",false,true,"other"],["pane-3",false,true,"otherDetail0"],["pane-4",false,true,"otherDetail1"]]]
+      ["forward",[["pane-0",false,true,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-3",false,true,"detail11.11.22.12.2"],["pane-1",false,true,"other"]]],
+      ["refused replace",[["pane-0",false,true,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-3",false,true,"detail11.11.22.12.2"],["pane-1",false,true,"other"]]],
+      ["select other",[["pane-0",false,true,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-3",false,true,"detail11.11.22.12.2"],["pane-1",false,true,"other"]]],
+      ["push other",[["pane-0",false,true,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-3",false,true,"detail11.11.22.12.2"],["pane-1",false,true,"other"],["pane-4",false,true,"otherDetail0"]]],
+      ["return home",[["pane-0",false,true,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-3",false,true,"detail11.11.22.12.2"],["pane-1",false,true,"other"],["pane-4",false,true,"otherDetail0"]]],
+      ["return other",[["pane-0",false,true,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-3",false,true,"detail11.11.22.12.2"],["pane-1",false,true,"other"],["pane-4",false,true,"otherDetail0"]]],
+      ["push after switching",[["pane-0",false,true,"homeGrowOpen 0Open 1Open 2Open 3Open 4Open 5Open 6Open 7"],["pane-3",false,true,"detail11.11.22.12.2"],["pane-1",false,true,"other"],["pane-4",false,true,"otherDetail0"],["pane-5",false,true,"otherDetail1"]]]
     ]
   }
 }

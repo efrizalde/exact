@@ -546,8 +546,12 @@ component App:
     hidePopover("options")
   action changed:
     count = count + 1
+  action measure(w: number, h: number):
+    count = w + h
+  action observe(e: IntersectionObserverEntry):
+    count = e.intersectionRatio
   view:
-    column:
+    column resize=measure intersect=observe:
       button id="anchor" press=show:
         text "Open"
       column id="options" popover="auto" toggle=changed:
@@ -560,12 +564,14 @@ component App:
         .admit_on(AdmissionHost::AppKit, &popover, |_, _| {})
         .unwrap();
     assert!(popover.missing.is_empty(), "{:?}", popover.missing);
-    let popover_keys = [
+    let appkit_keys = [
         "command.showPopover",
         "command.hidePopover",
         "handlers.event.toggle",
+        "handlers.event.resize",
+        "handlers.event.intersect",
     ];
-    for key in popover_keys {
+    for key in appkit_keys {
         assert_eq!(popover.used.get(key), Some(&1), "{key}");
         keys.insert(key.into());
     }
@@ -628,15 +634,13 @@ component App:
         }
         if !apple {
             assert!(matches!(lookup("style.transition"), Some(Lower::Metadata)));
-            let key = "style.background_image";
-            assert!(expected.remove(key), "{key}");
-            assert!(lookup(key).is_none(), "{key}");
         } else {
             expected.extend(pan.map(String::from));
             assert!(matches!(lookup("style.transition"), Some(Lower::Paint(_))));
         }
         if matches!(host, AdmissionHost::Portable | AdmissionHost::Gtk) {
             for key in [
+                "style.background_image",
                 "style.field_sizing",
                 "style.layout_transition",
                 "style.rotate",
@@ -650,7 +654,11 @@ component App:
                 lookup("style.field_sizing"),
                 Some(Lower::Style(StylePropId::FIELD_SIZING))
             ));
-            for key in ["style.layout_transition", "style.rotate"] {
+            for key in [
+                "style.background_image",
+                "style.layout_transition",
+                "style.rotate",
+            ] {
                 assert!(matches!(lookup(key), Some(Lower::Paint(_))), "{key}");
             }
             assert!(matches!(lookup("style.rotate_axis"), Some(Lower::Metadata)));
@@ -674,7 +682,7 @@ component App:
             assert!(expected.remove("style.caret_color"));
         }
         if host != AdmissionHost::AppKit {
-            for key in popover_keys {
+            for key in appkit_keys {
                 assert!(expected.remove(key), "{key}");
                 assert!(lookup(key).is_none(), "{key}");
             }
@@ -759,9 +767,8 @@ fn census_and_lowering_counts_charge_each_reference_to_a_shared_body() {
     for n in [8, 64] {
         p.bindings.to_mut().resize(n, one);
         p.nodes.to_mut()[0].bindings.len = n as u32;
-        // For I instructions across referenced bodies and B in mapped binding
-        // rows, the census and literal check decode I+B after Plan::validate.
-        // Translation adds the N instructions attached to emitted nodes.
+        // The census recognizes a scalar directly. Only the literal check walks
+        // its two instructions per binding. Translation walks them once more.
         let mut scan = code::Scan::default();
         let probes = std::cell::Cell::new(0);
         let lookup = |key: &str| {
@@ -780,13 +787,13 @@ fn census_and_lowering_counts_charge_each_reference_to_a_shared_body() {
             "{} probes for {n} bindings",
             probes.get()
         );
-        let within_admission = |scan: &code::Scan| scan.instructions <= 2 + 2 * n;
+        let within_admission = |scan: &code::Scan| scan.instructions <= 2 * n;
         assert!(within_admission(&scan));
-        assert_eq!(scan.instructions, 2 + 2 * n);
+        assert_eq!(scan.instructions, 2 * n);
         p.each_code(&mut |c| scan.walk(p.code(c), |_| {}));
         assert!(
             !within_admission(&scan),
-            "a second census of every body exceeds distinct code + B"
+            "walking every scalar again exceeds the binding budget"
         );
         let mut scan = code::Scan::default();
         translate::with_support(
@@ -797,7 +804,7 @@ fn census_and_lowering_counts_charge_each_reference_to_a_shared_body() {
             DYNAMIC,
         )
         .unwrap();
-        assert_eq!(scan.instructions, 2 + 4 * n);
+        assert_eq!(scan.instructions, 4 * n);
     }
 }
 

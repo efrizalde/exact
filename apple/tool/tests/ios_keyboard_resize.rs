@@ -17,15 +17,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf()
-}
-
 fn sim_sdk() -> String {
     let out = Command::new("xcrun")
         .args(["--sdk", "iphonesimulator", "--show-sdk-path"])
@@ -285,10 +276,6 @@ final class SessionView: UIView {
 final class KeyboardField: UITextField {
   var mockEditing = false
   override var isFirstResponder: Bool { mockEditing }
-}
-
-final class ActiveNote: UITextView {
-  override var isFirstResponder: Bool { true }
 }
 
 final class KeyboardWindow: UIWindow {
@@ -968,7 +955,7 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     let sdk = sim_sdk();
     let fold_sdk = exact_apple_tool::build::fold_sdk_source(&sdk).unwrap();
     let triple = sim_target();
-    let swift_dir = repo_root().join("apple/swift");
+    let swift_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../swift");
     let app_src = fs::read_to_string(swift_dir.join("App.swift"))
         .unwrap()
         .replacen(
@@ -1186,6 +1173,15 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     let repeated = kb_src.replace("if moved, minY == nil", "if minY == nil");
     assert_ne!(repeated, kb_src);
     let repeated_bin = compile_full(tmp.path(), &repeated, "floating_repeated");
+    let tap = kb_src.replace(".dropFirst().contains", ".contains");
+    assert_ne!(tap, kb_src);
+    let tap_bin = compile_full(tmp.path(), &tap, "tracking_selection");
+    let drag = kb_src.replace(" || scroll.isDragging", "");
+    assert_ne!(drag, kb_src);
+    let drag_bin = compile_full(tmp.path(), &drag, "nested_drag");
+    let coast = kb_src.replace(" || scroll.isDecelerating", "");
+    assert_ne!(coast, kb_src);
+    let coast_bin = compile_full(tmp.path(), &coast, "nested_deceleration");
     let unpaid = kb_src.replace(
         "let paid = credit(scroll, in: owner)",
         "let paid = UIEdgeInsets.zero",
@@ -1353,6 +1349,18 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     );
 
     for (binary, failure) in [
+        (
+            &tap_bin,
+            "a selection stayed behind the docked keyboard until typing",
+        ),
+        (
+            &drag_bin,
+            "the docked editor moved during its parent's drag",
+        ),
+        (
+            &coast_bin,
+            "a selection moved the page during inner deceleration",
+        ),
         (&stretched_bin, "the editor forgot the floating guide"),
         (
             &empty_bin,

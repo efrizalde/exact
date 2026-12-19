@@ -200,6 +200,7 @@ impl BoxStyle {
 
 /// The facts that later passes can read across nodes. Keep the computed
 /// style local to inspection, even when a parent follows its children.
+#[derive(Clone, Copy)]
 pub struct BoxSummary {
     display: crate::style_ir::Display,
     position: u8,

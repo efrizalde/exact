@@ -540,7 +540,7 @@ where
                 ))]
                 if let Some((old, handler)) = details {
                     engine.describe_last_turn(None, handler, old, false);
-                    refresh_frames = engine.inspect.dev.as_ref().is_some_and(|d| d.authored);
+                    refresh_frames = engine.authored_test();
                 }
                 if verdict != Verdict::Accepted && result == Verdict::Accepted {
                     result = verdict;
@@ -678,6 +678,17 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         } else {
             Err(verdict)
         }
+    }
+
+    /// Deliver a contiguous batch of ready replies in FIFO order before one projection pass.
+    pub fn deliver_batch(
+        &mut self,
+        deliveries: impl IntoIterator<Item = (Capability, Reply)>,
+    ) -> Vec<Verdict> {
+        deliveries
+            .into_iter()
+            .map(|(c, r)| self.deliver(&c, r))
+            .collect()
     }
 
     pub(super) fn deliver_reply(&mut self, cap: &Capability, reply: Reply) -> Verdict {

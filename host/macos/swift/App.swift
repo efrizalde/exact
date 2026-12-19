@@ -15,6 +15,16 @@ public func exactMacBundledPlan(_ count: UnsafeMutablePointer<Int>) -> UnsafeRaw
   return bundledPlan?.bytes
 }
 
+let macLaunchAppearance: NSAppearance? = {
+  let args = ProcessInfo.processInfo.arguments
+  guard let i = args.firstIndex(of: "--exact-appearance"), i + 1 < args.count else { return nil }
+  switch args[i + 1].lowercased() {
+  case "dark": return NSAppearance(named: .darkAqua)
+  case "light": return NSAppearance(named: .aqua)
+  default: return nil
+  }
+}()
+
 extension ExactWindow {
   static let headless = ProcessInfo.processInfo.arguments.contains("--exact-background")
   private static let options =
@@ -29,6 +39,8 @@ extension ExactWindow {
     self.init(contentRect: contentRect, styleMask: style, backing: .buffered, defer: Self.headless)
     self.title = title
     if named { contentMinSize = Self.minimumContentSize }
+    if let macLaunchAppearance { appearance = macLaunchAppearance }
+    backgroundColor = .windowBackgroundColor
     // Automatic restoration can stall scrolling on the window server.
     isRestorable = false
     // ARC owns the window and the session builds its key-view loop on demand.
@@ -77,25 +89,21 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     guard !started else { return }
     started = true
     installSigtermHandler()
+    guard launchParts.start() else {
+      macDeliveryRefused()
+      exit(EXIT_FAILURE)
+    }
     if !macAccessory {
       installStandardMenuBar()
       installMacDocumentCommands()
     }
-    let planData: Data
-    if macosUsesOrigin {
-      planData = Data()
-    } else {
+    if !macosUsesOrigin {
       guard let bundledPlan else {
+        launchParts.stop()
         fputs("exact-macos: cannot read Resources/plan.bin. Rebuild the app.\n", stderr)
-        NSApp.terminate(nil)
-        return
+        exit(EXIT_FAILURE)
       }
       planData = loadMacLaunchPlan(self, embedded: Data(referencing: bundledPlan))
-    }
-    self.planData = planData
-    guard launchParts.start() else {
-      macDeliveryRefused()
-      exit(EXIT_FAILURE)
     }
     if macosHasMultiWindow && !macosUsesOrigin {
       guard let handle = createMacExactApp(planData) else {
@@ -124,16 +132,6 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     let win = ExactWindow(
       title: title, contentRect: ExactWindow.openingRect,
       style: [.titled, .closable, .miniaturizable, .resizable], named: true)
-    // Optional `--exact-appearance light|dark` flag so automated screenshots can verify both
-    // `light-dark(...)` colour schemes cleanly.
-    let cliArgs = ProcessInfo.processInfo.arguments
-    if let idx = cliArgs.firstIndex(of: "--exact-appearance"), idx + 1 < cliArgs.count {
-      switch cliArgs[idx + 1].lowercased() {
-      case "dark": win.appearance = NSAppearance(named: .darkAqua)
-      case "light": win.appearance = NSAppearance(named: .aqua)
-      default: break
-      }
-    }
     let view = earlyView ?? makeView()
     view.autoresizingMask = [.width, .height]
     if let explicitAppearance = win.appearance {

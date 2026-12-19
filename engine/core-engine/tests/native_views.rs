@@ -564,6 +564,23 @@ fn scale_origin_tracks_the_mounted_border_box() {
     assert_eq!(row(&snapshot, panel).tx, -60.);
 }
 
+fn motion_engine(plan: Plan) -> CoreEngine {
+    let host = HostInputs {
+        column: StyleColumn::Ios,
+        platform: Box::new(FixedMeasure),
+        viewport: Viewport {
+            width: 390.,
+            height: 844.,
+            font: 16.,
+        },
+    };
+    let mut links = exact_core_link::dynamic(host.column);
+    links.native = Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST);
+    let mut engine = CoreEngine::selected(plan, 1, host, links).unwrap();
+    engine.open("/").unwrap();
+    engine
+}
+
 #[test]
 fn transition_gates_keep_the_current_pose_for_release() {
     let plan = contract::compile(r#"style Fade:
@@ -586,17 +603,7 @@ component App:
           transition=(dragging == (name == "badge") ? "scale 450ms ease-in" : "none")
           -exact-layout-transition=(dragging ? "none" : "180ms ease")
 "#).unwrap();
-    let host = HostInputs {
-        column: StyleColumn::Ios,
-        platform: Box::new(FixedMeasure),
-        viewport: Viewport {
-            width: 390.,
-            height: 844.,
-            font: 16.,
-        },
-    };
-    let mut engine = CoreEngine::new(plan, 1, host).unwrap();
-    engine.open("/").unwrap();
+    let mut engine = motion_engine(plan);
     let mut scene = Snapshot::default();
     apply_next(&mut engine, &mut scene);
     let mut find = |name: &str| match engine
@@ -651,17 +658,7 @@ fn layout_transition_publishes_the_duration_its_state_selects() {
       button "Step" testId="step" press=step
       view testId="panel" width=(100 + ms) height=80 -exact-layout-transition=(ms > 0 ? (ms <= 100 ? "100ms ease-out" : ms <= 200 ? "200ms ease-out" : "400ms ease-out") : "none")
 "#).unwrap();
-    let host = HostInputs {
-        column: StyleColumn::Ios,
-        platform: Box::new(FixedMeasure),
-        viewport: Viewport {
-            width: 390.,
-            height: 844.,
-            font: 16.,
-        },
-    };
-    let mut engine = CoreEngine::new(plan, 1, host).unwrap();
-    engine.open("/").unwrap();
+    let mut engine = motion_engine(plan);
     let mut scene = Snapshot::default();
     apply_next(&mut engine, &mut scene);
     let mut find = |name: &str| match engine
@@ -1395,17 +1392,7 @@ fn mount_voice(source: &str, names: &[&str]) -> (CoreEngine, Snapshot, Vec<u32>)
     let plan =
         contract::compile(&source.replace(r#""Voice" press"#, r#""Voice" testId="voice" press"#))
             .unwrap();
-    let host = HostInputs {
-        column: StyleColumn::Ios,
-        platform: Box::new(FixedMeasure),
-        viewport: Viewport {
-            width: 390.,
-            height: 844.,
-            font: 16.,
-        },
-    };
-    let mut engine = CoreEngine::new(plan, 1, host).unwrap();
-    engine.open("/").unwrap();
+    let mut engine = motion_engine(plan);
     let mut scene = Snapshot::default();
     apply_next(&mut engine, &mut scene);
     let nodes: Vec<_> = names
@@ -1450,3 +1437,6 @@ fn check_voice(source: &str, names: &[&str]) {
         apply_next(&mut engine, &mut scene);
     }
 }
+
+#[path = "native_views/search.rs"]
+mod search;

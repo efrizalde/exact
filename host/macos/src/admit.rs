@@ -101,6 +101,14 @@ fn presentation_refusals(plan: &Plan, is_origin: bool) -> (Vec<MacosAdmissionRef
             });
         }
     }
+    if is_origin && crate::select::uses_page_zoom(plan) {
+        out.push(MacosAdmissionRefusal {
+            key: Some(format!("command.{}", exact_core_plan::PAGE_ZOOM_COMMAND)),
+            sites: BTreeSet::new(),
+            message: "Page zoom requires a standalone AppKit session with window commands".into(),
+            guidance: None,
+        });
+    }
     (out, presses || animations)
 }
 
@@ -111,6 +119,20 @@ pub fn admit_plan(
     is_origin: bool,
 ) -> Result<(), Vec<MacosAdmissionRefusal>> {
     check_macos_plan(plan, app_dir, is_origin, true)
+}
+
+/// Opening a list at its end needs the scene consumer of placement requests, which only a
+/// standalone product with a captured session links (LLP 1172.002.001). Following later
+/// appends needs no consumer.
+pub(crate) fn check_list_placement(plan: &Plan, linked: bool) -> Result<(), MacosAdmissionRefusal> {
+    if linked || !exact_core_plan::lists::starts_at_end(plan) {
+        return Ok(());
+    }
+    Err(MacosAdmissionRefusal {
+        key: Some("list.window-policy".into()),
+        message: r#"Opening a list with scroll-start="end" requires a standalone AppKit product with list placement. Use scroll-start="start" in a shared host."#.into(),
+        ..Default::default()
+    })
 }
 
 pub(super) fn plan_refusals(
@@ -205,6 +227,9 @@ pub(super) fn plan_refusals(
             });
         }
     }
+    if is_origin {
+        out.extend(check_list_placement(plan, false).err());
+    }
     if exact_core_plan::wakelock_required(plan) {
         let message = match crate::build::app_has_worlds(app_dir) {
             Ok(false) if !is_origin => return (out, has_motion),
@@ -253,6 +278,8 @@ pub fn check_macos_plan(
     let (mut refusals, has_motion_refusal) = plan_refusals(plan, app_dir, is_origin);
     if check_links && !is_origin {
         let selected = select_for_plan(plan, &config, false);
+        let linked = crate::links_optional::list_placement_prefix(&selected).is_some();
+        refusals.extend(check_list_placement(plan, linked).err());
         if let Err(err) = exact_core_link::emit_appkit(
             plan,
             selected.archive_plan.images,

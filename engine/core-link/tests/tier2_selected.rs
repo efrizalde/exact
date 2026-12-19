@@ -5,7 +5,8 @@ fn rotation_keeps_its_presenter_across_tiers_and_development_builds() {
     use exact_core_link as link;
     use exact_core_plan::AdmissionHost;
 
-    let canvas = cfg!(exact_native) && AdmissionHost::CURRENT == AdmissionHost::AndroidCanvas;
+    let canvas =
+        cfg!(exact_native) && AdmissionHost::CURRENT.presenter() == AdmissionHost::AndroidCanvas;
     for (angle, planar) in [("45deg", true), ("x 45deg", false)] {
         let plan = contract::compile(&format!(
             "component App:\n  view:\n    text \"Arrow\" rotate=\"{angle}\"\n"
@@ -45,13 +46,30 @@ fn emit_tier2_selects_per_plan_solver_driver_and_shared_predicate_matches() {
     let path = dir.join("app.plan");
     std::fs::write(&path, block_tier2.encode()).unwrap();
     let result = std::process::Command::new(env!("CARGO_BIN_EXE_exact-core-link"))
-        .args(["--has-images", "--tier2-text", "--has-video"])
+        .args([
+            "--has-images",
+            "--tier2-text",
+            "--has-video",
+            "--has-list-placement",
+        ])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let chat = contract::compile(include_str!(
+        "../../../android/hybrid/tests/fixtures/list-placement/app.contract"
+    ))
+    .unwrap();
+    std::fs::write(&path, chat.encode()).unwrap();
+    let placement = std::process::Command::new(env!("CARGO_BIN_EXE_exact-core-link"))
+        .arg("--has-list-placement")
         .arg(&path)
         .output()
         .unwrap();
     std::fs::remove_dir_all(dir).unwrap();
+    assert!(placement.status.success(), "{placement:?}");
+    assert_eq!(placement.stdout, b"1\n");
     assert!(result.status.success(), "{result:?}");
-    assert_eq!(result.stdout, b"0 1 0\n");
+    assert_eq!(result.stdout, b"0 1 0 0\n");
     assert!(String::from_utf8(result.stderr)
         .unwrap()
         .contains("balance"));
@@ -1144,4 +1162,68 @@ component App:
         assert_eq!(links.matches(&arm).count(), 2, "{arm}");
         assert!(!links.contains("ControllerPadding("));
     }
+}
+
+#[test]
+fn video_controls_predicate_and_cli_query_gate_opt_in_linking() {
+    let cases = [
+        ("component App\n  view\n    text \"hello\"\n", false, false),
+        (
+            "component App\n  view\n    video \"demo.mp4\" width=160 height=90\n",
+            true,
+            false,
+        ),
+        (
+            "component App\n  view\n    video \"demo.mp4\" controls=false width=160 height=90\n",
+            true,
+            false,
+        ),
+        (
+            "component App\n  view\n    video \"demo.mp4\" controls=true width=160 height=90\n",
+            true,
+            true,
+        ),
+        (
+            "component App\n  state shown = false\n  view\n    video \"demo.mp4\" controls=shown width=160 height=90\n",
+            true,
+            true,
+        ),
+        (
+            "component App\n  view\n    audio \"demo.mp3\" controls=true\n",
+            false,
+            false,
+        ),
+        (
+            "component App\n  view\n    column\n      audio \"demo.mp3\" controls=true\n      video \"demo.mp4\" controls=false width=160 height=90\n",
+            true,
+            false,
+        ),
+    ];
+    let dir =
+        std::env::temp_dir().join(format!("exact-core-video-controls-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (idx, (src, want_video, want_controls)) in cases.iter().enumerate() {
+        let plan = contract::compile(src).unwrap();
+        assert_eq!(
+            exact_core_link::plan_uses_video(&plan),
+            *want_video,
+            "{src}"
+        );
+        assert_eq!(
+            exact_core_link::plan_uses_video_controls(&plan),
+            *want_controls,
+            "{src}"
+        );
+        let path = dir.join(format!("case-{idx}.plan"));
+        std::fs::write(&path, plan.encode()).unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_exact-core-link"))
+            .args(["--has-video", "--has-video-controls"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let expected = format!("{} {}\n", u8::from(*want_video), u8::from(*want_controls));
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), expected, "{src}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }

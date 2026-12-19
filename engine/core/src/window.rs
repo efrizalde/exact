@@ -111,7 +111,7 @@ impl Turn<'_> {
             }
             s.layout.require_container(root)?;
             s.scratch.journal.before_keyed(&s.keyed)?;
-            let children = s.keyed.children(root);
+            let children = s.keyed.children(root)?;
             children.insert_in_turn(children.len(), WINDOW_END, 0)?;
             s.keyed.windows.put(
                 root.bits(),

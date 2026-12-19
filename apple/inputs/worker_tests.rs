@@ -1127,122 +1127,12 @@ fn worker_scroll_nodes_follow_replacements_and_flag_changes() {
     publish(&[(3, 1, SCROLLS)], true, &[3]);
 }
 
-#[test]
-fn malformed_range_cannot_replace_pending_worker_scroll() {
-    held_scroll(false);
-}
+#[path = "worker_scroll_tests.rs"]
+mod scroll;
 
-#[test]
-fn a_full_scroll_queue_is_not_a_session_error() {
-    held_scroll(true);
-}
-
-fn held_scroll(fill_queue: bool) {
-    let bytes = contract::compile(
-        r#"component App
-  state reading = ""
-  action moved(x: number, y: number, e: ScrollEvent)
-    reading = `${y}/${e.scrollHeight - e.clientHeight}`
-  view
-    column width="100%"
-      scroll width="100%" height=100 scroll=moved
-        column height=180 flex-shrink=0
-      text reading
-"#,
-    )
-    .unwrap()
-    .encode();
-    unsafe {
-        let raw = grid_worker(&bytes, 7, 16.);
-        let wake = attach_wake(raw);
-        let first = wait_revision(raw, &wake);
-        let node = first
-            .nodes
-            .iter()
-            .find(|n| n.flags & exact_scene::flag::SCROLLS != 0)
-            .unwrap();
-        let session = &mut *raw.cast::<WorkerSession>();
-        session.worker.as_ref().unwrap().turns(0).unwrap();
-
-        // Hold the worker inside the resize wake, after it published the revision.
-        // The next two reports must still be adjacent in its queue.
-        let hold = wake.count.lock().unwrap();
-        session
-            .worker
-            .as_ref()
-            .unwrap()
-            .resize(Viewport {
-                width: 410.,
-                height: 700.,
-                font: 16.,
-            })
-            .unwrap();
-        let resized = session.take_waiting_ms(5000).expect("resize");
-        let h = resized.header;
-        let target = Target::new(h.revision, node.node, node.generation);
-        assert!(exact_worker_acknowledge(raw, &receipt(&resized)));
-        let report = |offset, maximum| {
-            exact_worker_scrolled(
-                raw,
-                h.session,
-                h.generation,
-                &target,
-                offset,
-                maximum,
-                false,
-            )
-        };
-        if fill_queue {
-            let w = (*raw.cast::<WorkerSession>()).worker.as_ref().unwrap();
-            // The acknowledgement occupies one slot, and settlement needs another.
-            for _ in 2..WORKER_QUEUE_CAPACITY {
-                w.resize(Viewport {
-                    width: 410.,
-                    height: 700.,
-                    font: 16.,
-                })
-                .unwrap();
-            }
-            let before = *hold;
-            let admitted = report(45., 90.);
-            let error = (*raw.cast::<WorkerSession>()).error.clone();
-            drop(hold);
-            let s = &mut *raw.cast::<WorkerSession>();
-            s.worker.as_ref().unwrap().turns(0).unwrap();
-            let wakes = *wake.count.lock().unwrap() - before;
-            s.drain_mailbox();
-            assert_eq!(admitted, !cfg!(exact_host_appkit));
-            assert!(
-                error.is_empty(),
-                "transient pressure refused the window: {error}"
-            );
-            if cfg!(exact_host_appkit) {
-                assert!(wakes >= 2, "missing wake after the held resize");
-                assert!(report(60., 90.));
-                let seen = wait_revision(raw, &wake);
-                assert!(revision_texts(&seen).iter().any(|t| t == "60/90"));
-            }
-            exact_worker_free(raw);
-            return;
-        }
-        let accepted = report(60., 90.);
-        let invalid = [
-            report(70., -1.),
-            report(f64::NAN, 90.),
-            report(70., f64::INFINITY),
-        ];
-        drop(hold);
-        let session = &mut *raw.cast::<WorkerSession>();
-        session.worker.as_ref().unwrap().turns(0).unwrap();
-        let shown = session.drain_mailbox().map(|r| revision_texts(&r));
-        let last = session.last_scroll_offset.get(&node.node).copied();
-        exact_worker_free(raw);
-        assert!(accepted);
-        assert_eq!(invalid, [false; 3]);
-        assert_eq!(last, (!cfg!(exact_host_appkit)).then_some(60.));
-        assert!(shown.unwrap().iter().any(|s| s == "60/90"));
-    }
-}
+#[cfg(all(exact_host_appkit, exact_native))]
+#[path = "worker_placement_tests.rs"]
+mod placement;
 
 #[cfg(all(exact_button_metrics, exact_native, not(exact_host_appkit)))]
 #[test]
@@ -1368,7 +1258,7 @@ unsafe fn take_worker_error(session: *mut c_void) -> String {
 #[test]
 fn shared_clock_anchors_unsampled_and_sampled_states_and_refuses_non_finite() {
     let uptime = 250_000_000.0_f64;
-    let mut unsampled = SharedClock::new();
+    let mut unsampled = SharedClock::default();
     assert_eq!(unsampled.last_ms, 0.0);
     assert!(unsampled.set_host(test_nan_uptime).is_err());
     assert!(unsampled.host_origin.is_none() && unsampled.now_fn.is_none());
@@ -1382,7 +1272,7 @@ fn shared_clock_anchors_unsampled_and_sampled_states_and_refuses_non_finite() {
     assert_eq!(unsampled.host_origin, saved_origin);
     assert!(unsampled.now_fn.is_some());
 
-    let mut sampled = SharedClock::new();
+    let mut sampled = SharedClock::default();
     sampled.last_ms = 5_000.0;
     assert!(sampled.set_host(test_fixed_uptime).is_ok());
     assert!(sampled.to_engine_ms(uptime) >= 5_000.0);
@@ -1466,6 +1356,10 @@ fn worker_deferred_open_reports_clock_refusals_and_anchors_frame_wakes() {
     }
 }
 
+#[cfg(all(exact_native, exact_geometry_observers))]
+#[path = "worker_geometry_tests.rs"]
+mod geometry;
+
 #[cfg(exact_wakelock)]
 #[path = "worker_wakelock_tests.rs"]
 mod wakelock;
@@ -1473,3 +1367,6 @@ mod wakelock;
 #[cfg(all(exact_native, exact_host_appkit))]
 #[path = "tests/system_scheme.rs"]
 mod system_scheme;
+
+#[path = "worker_batch_tests.rs"]
+mod batch_tests;

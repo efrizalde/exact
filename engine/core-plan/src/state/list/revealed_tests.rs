@@ -79,7 +79,7 @@ fn late_row_heights_preserve_the_reading_row_in_the_native_placement() {
     );
     let id = s.target("list").unwrap();
     settle(&mut s, id, 405.);
-    let initial = s.list_placement(id).unwrap().shift;
+    let initial = s.list_shift(id).unwrap();
     for extra in [18., 7., 0.] {
         s.action(exact_plan::ActionsId(0), &[Value::Number(extra)])
             .unwrap();
@@ -92,9 +92,9 @@ fn late_row_heights_preserve_the_reading_row_in_the_native_placement() {
             s.first_visible_row(id, offset, 100.),
             Some((Value::some(Value::str("20")), 5.))
         );
-        assert_eq!(s.list_placement(id).unwrap().shift - initial, extra);
+        assert_eq!(s.list_shift(id).unwrap() - initial, extra);
         settle(&mut s, id, 405. + extra);
-        assert_eq!(s.list_placement(id).unwrap().shift - initial, extra);
+        assert_eq!(s.list_shift(id).unwrap() - initial, extra);
     }
 }
 
@@ -157,9 +157,9 @@ fn mac_reading_row_tracks_keyed_edits_between_scroll_reports() {
         drain(s);
     };
     let placement = |s: &Session| {
-        let p = s.list_placement(id).unwrap();
-        assert_eq!(p.end_slack, 0.);
-        (p.count, p.shift)
+        let rows = s.list_rows(id).unwrap();
+        assert_eq!(rows.end_slack, 0.);
+        (rows.count, s.list_shift(id).unwrap())
     };
     settle(&mut s, id, 0.);
     replace(&mut s, -2..80);
@@ -1455,13 +1455,20 @@ fn mac_nearest_reveals_reuse_the_opening_rows_in_both_directions() {
         {
             continue;
         }
-        settle(&mut s, id, offset);
+        // The native scroll report reaches placement before the window measures.
+        let observed = s.report_list(id, offset, end, false, 0.5);
+        settle(&mut s, id, observed);
         assert_eq!(mounted_rows(&s, id).len(), slots, "row {row}");
         reports += 1;
     }
     assert!((1..140).contains(&reports), "{reports} reports");
-    // A gesture after the last reveal gets the ordinary acceleration buffer.
+    // A nearest reveal of an already visible row sends no report. A gesture
+    // that follows it still gets the ordinary acceleration buffer.
     settle(&mut s, id, 0.);
-    settle(&mut s, id, 600.);
+    s.reveal_row("threads", &Value::Number(0.), "nearest", None)
+        .unwrap()
+        .unwrap();
+    let observed = s.report_list(id, 600., end, true, 0.5);
+    settle(&mut s, id, observed);
     assert!(mounted_rows(&s, id).len() > slots);
 }

@@ -11,9 +11,11 @@ mod builder;
 mod harness;
 mod helpers;
 mod index;
+#[cfg(test)]
+mod snapshot_tests;
 use super::*;
-use builder::Builder;
-use exact_core_eval::{run, ResourcePart, Scope, Step, Trap};
+use builder::{Builder, SharedFrames, SharedToken};
+use exact_core_eval::{run, ResourcePart, Scope, Scratch, Step, Trap};
 use exact_core_route::Routes;
 use exact_kernel_style::style_tree::{StyleNodeRef, StyleOp as Op, StyleTree};
 use exact_kernel_style::{NodeType, StyleId, StyleProps};
@@ -24,7 +26,7 @@ use exact_plan::{
 };
 use exact_plan_kernel_helpers::bridge;
 pub(crate) use helpers::row_keys_for;
-use helpers::static_resources;
+use helpers::{parse_core_row_keys, static_resources, with_row_address};
 pub use index::PlanIndex;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap};
@@ -67,11 +69,16 @@ pub struct SsrEvalOutcome {
 
 /// One lexical frame active while evaluating bindings/selections for a mounted node.
 #[derive(Debug)]
-pub(crate) enum DevFrame {
+pub(crate) struct DevFrame {
+    pub(super) kind: FrameKind,
+    pub(super) slots: HashMap<u32, Value>,
+}
+
+#[derive(Debug)]
+pub(super) enum FrameKind {
     When {
         region: u32,
         arm: usize,
-        slots: HashMap<u32, Value>,
     },
     Row {
         region: u32,
@@ -79,38 +86,24 @@ pub(crate) enum DevFrame {
         index: usize,
         key: String,
         key_value: Value,
-        slots: HashMap<u32, Value>,
     },
     Bound {
         region: u32,
         arm: usize,
         value: Value,
-        slots: HashMap<u32, Value>,
     },
     ComponentUse {
         carrier_region: u32,
         args: HashMap<u32, Code>,
         values: HashMap<u32, Value>,
-        slots: HashMap<u32, Value>,
     },
 }
 
 impl DevFrame {
-    pub(super) fn slots(&self) -> &HashMap<u32, Value> {
-        match self {
-            Self::When { slots, .. }
-            | Self::Row { slots, .. }
-            | Self::Bound { slots, .. }
-            | Self::ComponentUse { slots, .. } => slots,
-        }
-    }
-
-    pub(super) fn slots_mut(&mut self) -> &mut HashMap<u32, Value> {
-        match self {
-            Self::When { slots, .. }
-            | Self::Row { slots, .. }
-            | Self::Bound { slots, .. }
-            | Self::ComponentUse { slots, .. } => slots,
+    pub(super) fn new(kind: FrameKind) -> Self {
+        Self {
+            kind,
+            slots: HashMap::new(),
         }
     }
 }
@@ -130,9 +123,59 @@ pub(super) struct EvalState {
     pub(super) now_ms: f64,
     pub(super) index: Rc<PlanIndex>,
     pub(super) cached_derives: RefCell<Vec<Option<Value>>>,
+    scratch: RefCell<Scratch>,
 }
 
 impl EvalState {
+    fn new(index: &Rc<PlanIndex>, routes: Option<Rc<Routes>>, now_ms: f64) -> Self {
+        let plan = &index.plan;
+        let n = plan.resources.len();
+        Self {
+            slots: vec![Value::Unit; plan.slots.len()],
+            resources: (0..n).map(|_| OnceCell::new()).collect(),
+            resource_is_placeholder: vec![false; n],
+            pending_resources: vec![false; n],
+            current_resources: vec![false; n],
+            tail: HashMap::new(),
+            failed_resources: vec![None; n],
+            pending_mutations: vec![false; plan.mutations.len()],
+            mutation_failures: vec![Value::NONE; plan.mutations.len()],
+            routes,
+            now_ms,
+            index: Rc::clone(index),
+            cached_derives: RefCell::new(vec![None; plan.derives.len()]),
+            scratch: RefCell::new(Scratch::default()),
+        }
+    }
+
+    fn load_static_resources(&mut self, mark_pending: bool) {
+        let plan = &self.index.plan;
+        let (values, placeholders) = static_resources(plan);
+        self.resources = values.into_iter().map(OnceCell::from).collect();
+        self.current_resources = if mark_pending {
+            self.pending_resources = placeholders.clone();
+            placeholders.iter().map(|p| !*p).collect()
+        } else {
+            let vp = exact_plan_analysis::viewport::SOURCE;
+            plan.resources
+                .iter()
+                .map(|r| r.initial.len != 0 || plan.str(r.source) == vp)
+                .collect()
+        };
+        self.resource_is_placeholder = placeholders;
+    }
+
+    fn init_slots(&mut self, include: impl Fn(usize, &exact_plan::SlotsRow) -> bool) {
+        let plan = &self.index.plan;
+        for (i, s) in plan.slots.iter().enumerate() {
+            if s.init.len > 0 && include(i, s) {
+                if let Ok(val) = self.eval_in(plan, s.init, &[]) {
+                    self.slots[i] = val;
+                }
+            }
+        }
+    }
+
     fn resource(&self, i: usize) -> Option<&Value> {
         let plan = &self.index.plan;
         self.resources
@@ -147,10 +190,25 @@ impl EvalState {
         code: Code,
         frames: &[Rc<DevFrame>],
     ) -> Result<Value, String> {
+        if let Some(value) = index::eval_literal(plan, code) {
+            return Ok(value);
+        }
         if let Some(value) = self.eval_lookup(plan, code, frames) {
             return Ok(value);
         }
         self.eval_program(plan, code, frames, None)
+    }
+
+    fn run_steps(
+        &self,
+        steps: &[Step],
+        plan: &Plan,
+        scope: &mut DevScope<'_>,
+    ) -> Result<Value, Trap> {
+        match self.scratch.try_borrow_mut() {
+            Ok(mut vm) => vm.run(steps, plan, scope),
+            Err(_) => run(steps, plan, scope),
+        }
     }
 
     fn eval_program(
@@ -173,29 +231,29 @@ impl EvalState {
             extra_derives: &mut extra_derives,
             tracked_reads,
         };
-        run(&steps, plan, &mut scope).map_err(|e| format!("{e:?}"))
+        self.run_steps(&steps, plan, &mut scope)
+            .map_err(|e| format!("{e:?}"))
     }
 
     fn eval_lookup(&self, plan: &Plan, code: Code, frames: &[Rc<DevFrame>]) -> Option<Value> {
-        if !std::ptr::eq(plan, self.index.plan.as_ref()) {
+        if self.index.lookups.is_empty() || !std::ptr::eq(plan, self.index.plan.as_ref()) {
             return None;
         }
         let query = self.index.lookups.get(&(code.offset, code.len))?;
-        let mut extra_derives = HashMap::new();
+        let mut extra = HashMap::new();
         let mut scope = DevScope {
             plan,
             state: self,
             frames,
-            extra_derives: &mut extra_derives,
+            extra_derives: &mut extra,
             tracked_reads: None,
         };
         if scope.component_arg_val(query.list_derive_id).is_some() {
             return None;
         }
-        let key_val = run(&query.key_steps, plan, &mut scope).ok()?;
-        let key = key_val.as_str()?;
+        let key_val = self.run_steps(&query.key_steps, plan, &mut scope).ok()?;
         let list_val = scope.derive(query.list_derive_id, 0).ok()?;
-        self.index.lookup(query, &list_val, key)
+        self.index.lookup(query, &list_val, key_val.as_str()?)
     }
 }
 
@@ -212,30 +270,36 @@ impl DevScope<'_> {
         self.frames.iter().rev().map(Rc::as_ref)
     }
 
-    fn row_or_bound_frames(&self) -> impl Iterator<Item = &DevFrame> {
-        self.frames().filter(|f| {
+    fn row_or_bound_frames(&self) -> impl Iterator<Item = &FrameKind> {
+        self.frames().map(|f| &f.kind).filter(|k| {
             matches!(
-                f,
-                DevFrame::Row { .. } | DevFrame::Bound { .. } | DevFrame::When { .. }
+                k,
+                FrameKind::Row { .. } | FrameKind::Bound { .. } | FrameKind::When { .. }
             )
         })
     }
 
     fn component_arg(&self, derive_id: u32) -> Option<&exact_plan::Code> {
-        self.frames().find_map(|frame| match frame {
-            DevFrame::ComponentUse { args, .. } => args.get(&derive_id),
+        self.frames().find_map(|frame| match &frame.kind {
+            FrameKind::ComponentUse { args, .. } => args.get(&derive_id),
             _ => None,
         })
     }
 
     fn component_arg_val(&self, derive_id: u32) -> Option<&Value> {
-        self.frames().find_map(|frame| match frame {
-            DevFrame::ComponentUse { values, .. } => values.get(&derive_id),
+        self.frames().find_map(|frame| match &frame.kind {
+            FrameKind::ComponentUse { values, .. } => values.get(&derive_id),
             _ => None,
         })
     }
     fn frame_slot_val(&self, slot_id: u32) -> Option<&Value> {
-        self.frames().find_map(|f| f.slots().get(&slot_id))
+        self.frames().find_map(|f| f.slots.get(&slot_id))
+    }
+
+    fn frame_at(&self, depth: u16, pc: usize) -> Result<&FrameKind, Trap> {
+        self.row_or_bound_frames()
+            .nth(depth as usize)
+            .ok_or(Trap::BadScope { pc, depth })
     }
 }
 
@@ -282,43 +346,43 @@ impl Scope for DevScope<'_> {
         let idx = index as usize;
         let same_plan = std::ptr::eq(self.plan, self.state.index.plan.as_ref());
         let d_row = self.plan.derives.get(idx).ok_or(Trap::Malformed { pc })?;
-        let cacheable_const = same_plan
+        let cache = if same_plan
             && self
                 .state
                 .index
                 .is_const_derive
                 .get(idx)
                 .copied()
-                .unwrap_or(false);
-        if cacheable_const {
-            if let Some(Some(v)) = self.state.index.const_derives.borrow().get(idx) {
-                return Ok(v.clone());
-            }
-        }
-        let cacheable_root = same_plan && d_row.owner.is_none();
-        if cacheable_root {
-            if let Some(Some(v)) = self.state.cached_derives.borrow().get(idx) {
-                return Ok(v.clone());
-            }
+                .unwrap_or(false)
+        {
+            Some(&self.state.index.const_derives)
+        } else if same_plan && d_row.owner.is_none() {
+            Some(&self.state.cached_derives)
+        } else {
+            None
+        };
+        if let Some(Some(v)) = cache.and_then(|c| c.borrow().get(idx).cloned()) {
+            return Ok(v);
         }
         let value = if let Some(found) = self.state.eval_lookup(self.plan, d_row.body, self.frames)
         {
             found
         } else {
-            let indexed = self.state.index.derives.get(idx).filter(|_| same_plan);
-            let steps = if let Some(Some(s)) = indexed {
-                s.clone()
+            let steps = if let Some(s) = same_plan
+                .then(|| self.state.index.derive_steps(idx))
+                .flatten()
+            {
+                s
             } else if let Some(s) = self.extra_derives.get(&index) {
                 s.clone()
             } else {
-                let lowered: Rc<[Step]> = exact_core_eval::lower(&self.plan.code_at(d_row.body))
+                let s: Rc<[Step]> = exact_core_eval::lower(&self.plan.code_at(d_row.body))
                     .map_err(|_| Trap::Malformed { pc })?
                     .into();
-                self.extra_derives.insert(index, lowered.clone());
-                lowered
+                self.extra_derives.insert(index, s.clone());
+                s
             };
-            // Evaluate derive without polluting outer tracked_reads with internal derive loads,
-            // matching `vm::Demand` where `LoadDerive` records only the top-level derive index.
+            // Track the derive as a single dependency of the caller.
             let mut inner = DevScope {
                 plan: self.plan,
                 state: self.state,
@@ -328,12 +392,8 @@ impl Scope for DevScope<'_> {
             };
             run(&steps, self.plan, &mut inner)?
         };
-        if cacheable_const {
-            if let Some(slot) = self.state.index.const_derives.borrow_mut().get_mut(idx) {
-                *slot = Some(value.clone());
-            }
-        } else if cacheable_root {
-            if let Some(slot) = self.state.cached_derives.borrow_mut().get_mut(idx) {
+        if let Some(c) = cache {
+            if let Some(slot) = c.borrow_mut().get_mut(idx) {
                 *slot = Some(value.clone());
             }
         }
@@ -342,41 +402,23 @@ impl Scope for DevScope<'_> {
 
     fn resource(&mut self, index: u32, part: ResourcePart, _pc: usize) -> Result<Value, Trap> {
         if let Some(reads) = &mut self.tracked_reads {
+            use ResourcePart as P;
             let op = match part {
-                ResourcePart::Value => Opcode::LoadResource,
-                ResourcePart::Pending => Opcode::PendingResource,
-                ResourcePart::Failed => Opcode::FailedResource,
-                ResourcePart::Current => Opcode::CurrentResource,
-                ResourcePart::HasMore => Opcode::HasMoreResource,
-                ResourcePart::Capped => Opcode::CappedResource,
-                ResourcePart::PendingMore => Opcode::PendingMoreResource,
-                ResourcePart::FailedMore => Opcode::FailedMoreResource,
-                ResourcePart::FailureMore => Opcode::FailureMoreResource,
+                P::Value => Opcode::LoadResource,
+                P::Pending => Opcode::PendingResource,
+                P::Failed => Opcode::FailedResource,
+                P::Current => Opcode::CurrentResource,
+                P::HasMore => Opcode::HasMoreResource,
+                P::Capped => Opcode::CappedResource,
+                P::PendingMore => Opcode::PendingMoreResource,
+                P::FailedMore => Opcode::FailedMoreResource,
+                P::FailureMore => Opcode::FailureMoreResource,
             };
             reads.push((op, u64::from(index)));
         }
         let i = index as usize;
-        let flag = |values: &[bool]| Ok(Value::Bool(values.get(i).copied().unwrap_or(false)));
+        let flag = |v: &[bool]| Ok(Value::Bool(v.get(i).copied().unwrap_or(false)));
         match part {
-            ResourcePart::HasMore
-            | ResourcePart::Capped
-            | ResourcePart::PendingMore
-            | ResourcePart::FailedMore
-            | ResourcePart::FailureMore => {
-                let cell = part as usize - ResourcePart::HasMore as usize;
-                Ok(self
-                    .state
-                    .tail
-                    .get(&i)
-                    .map(|flags| flags[cell].clone())
-                    .unwrap_or_else(|| {
-                        if matches!(part, ResourcePart::FailureMore) {
-                            Value::NONE
-                        } else {
-                            Value::Bool(false)
-                        }
-                    }))
-            }
             ResourcePart::Value => Ok(self.state.resource(i).cloned().unwrap_or(Value::Unit)),
             ResourcePart::Current => flag(&self.state.current_resources),
             ResourcePart::Pending => flag(&self.state.pending_resources),
@@ -386,6 +428,13 @@ impl Scope for DevScope<'_> {
                     .get(i)
                     .is_some_and(Option::is_some),
             )),
+            _ => {
+                let cell = part as usize - ResourcePart::HasMore as usize;
+                let default = matches!(part, ResourcePart::FailureMore)
+                    .then_some(Value::NONE)
+                    .unwrap_or(Value::Bool(false));
+                Ok(self.state.tail.get(&i).map_or(default, |f| f[cell].clone()))
+            }
         }
     }
 
@@ -408,22 +457,19 @@ impl Scope for DevScope<'_> {
     }
 
     fn mutation(&mut self, index: usize, failed: bool, _pc: usize) -> Result<Value, Trap> {
-        if failed {
-            Ok(Value::Bool(
-                self.state
-                    .mutation_failures
-                    .get(index)
-                    .is_some_and(|v| !matches!(v, Value::Option(None))),
-            ))
+        let b = if failed {
+            self.state
+                .mutation_failures
+                .get(index)
+                .is_some_and(|v| !matches!(v, Value::Option(None)))
         } else {
-            Ok(Value::Bool(
-                self.state
-                    .pending_mutations
-                    .get(index)
-                    .copied()
-                    .unwrap_or(false),
-            ))
-        }
+            self.state
+                .pending_mutations
+                .get(index)
+                .copied()
+                .unwrap_or(false)
+        };
+        Ok(Value::Bool(b))
     }
 
     fn mutation_failure(&mut self, index: usize, _pc: usize) -> Result<Value, Trap> {
@@ -436,32 +482,32 @@ impl Scope for DevScope<'_> {
     }
 
     fn executable(&self, id: u32) -> Option<Rc<[Step]>> {
+        let index = &self.state.index;
         if let Some(code) = self.component_arg(id) {
-            if let Ok(steps) = self.state.index.steps(*code) {
-                return Some(steps);
-            }
+            return index.steps(*code).ok();
         }
-        if let Some(Some(s)) = self.state.index.derives.get(id as usize) {
-            return Some(s.clone());
+        if std::ptr::eq(self.plan, index.plan.as_ref()) {
+            return index.derive_steps(id as usize);
         }
-        self.plan
-            .derives
-            .get(id as usize)
-            .and_then(|row| self.state.index.steps(row.body).ok())
+        // A selection program can extend the mounted plan's bytecode pool.
+        let body = self.plan.derives.get(id as usize)?.body;
+        exact_core_eval::lower(&self.plan.code_at(body))
+            .ok()
+            .map(Into::into)
     }
 
     fn cut(&self, region: Option<u32>) -> Option<u16> {
         let mut depth = 0u16;
         for f in self.frames() {
-            match f {
-                DevFrame::ComponentUse { carrier_region, .. } => {
+            match &f.kind {
+                FrameKind::ComponentUse { carrier_region, .. } => {
                     if region == Some(*carrier_region) {
                         return Some(depth);
                     }
                 }
-                DevFrame::When { region: r, .. }
-                | DevFrame::Row { region: r, .. }
-                | DevFrame::Bound { region: r, .. } => {
+                FrameKind::When { region: r, .. }
+                | FrameKind::Row { region: r, .. }
+                | FrameKind::Bound { region: r, .. } => {
                     if region == Some(*r) {
                         return Some(depth);
                     }
@@ -473,33 +519,24 @@ impl Scope for DevScope<'_> {
     }
 
     fn item(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
-        self.row_or_bound_frames()
-            .nth(depth as usize)
-            .and_then(|f| match f {
-                DevFrame::Row { item, .. } => Some(item.clone()),
-                _ => None,
-            })
-            .ok_or(Trap::BadScope { pc, depth })
+        match self.frame_at(depth, pc)? {
+            FrameKind::Row { item, .. } => Ok(item.clone()),
+            _ => Err(Trap::BadScope { pc, depth }),
+        }
     }
 
     fn index(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
-        self.row_or_bound_frames()
-            .nth(depth as usize)
-            .and_then(|f| match f {
-                DevFrame::Row { index, .. } => Some(Value::Number(*index as f64)),
-                _ => None,
-            })
-            .ok_or(Trap::BadScope { pc, depth })
+        match self.frame_at(depth, pc)? {
+            FrameKind::Row { index, .. } => Ok(Value::Number(*index as f64)),
+            _ => Err(Trap::BadScope { pc, depth }),
+        }
     }
 
     fn bound(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
-        self.row_or_bound_frames()
-            .nth(depth as usize)
-            .and_then(|f| match f {
-                DevFrame::Bound { value, .. } => Some(value.clone()),
-                _ => None,
-            })
-            .ok_or(Trap::BadScope { pc, depth })
+        match self.frame_at(depth, pc)? {
+            FrameKind::Bound { value, .. } => Ok(value.clone()),
+            _ => Err(Trap::BadScope { pc, depth }),
+        }
     }
 }
 
@@ -509,14 +546,36 @@ pub type SsrViewId = ViewId;
 /// Borrowed read-only node handle inside a [`DevStyleSnapshot`].
 pub type SsrNode<'a> = StyleNodeRef<'a>;
 
+enum NodeMapping {
+    Identity(u32),
+    Mapped(HashMap<Node, ViewId>, Vec<Option<Node>>),
+}
+
+impl NodeMapping {
+    fn to_view(&self, node: Node) -> Option<ViewId> {
+        match self {
+            Self::Identity(max) => (1..=*max).contains(&node).then_some(node),
+            Self::Mapped(c2k, _) => c2k.get(&node).copied(),
+        }
+    }
+
+    fn to_core(&self, view: ViewId) -> Option<Node> {
+        match self {
+            Self::Identity(max) => (1..=*max).contains(&view).then_some(view),
+            Self::Mapped(_, k2c) => k2c.get(view.checked_sub(1)? as usize).copied().flatten(),
+        }
+    }
+}
+
 /// Read-only development & SSR inspection snapshot over a live [`CoreEngine`] session or static [`Plan`].
 pub struct DevStyleSnapshot {
     plan: Arc<Plan>,
     tree: StyleTree,
-    core_to_kernel: HashMap<Node, ViewId>,
-    kernel_to_core: HashMap<ViewId, Node>,
-    sites: HashMap<ViewId, (NodesId, Vec<Rc<DevFrame>>)>,
-    tokens: HashMap<(ViewId, StyleId), (Vec<String>, String)>,
+    mapping: NodeMapping,
+    /// Dense table indexed by `(view - 1) as usize`.
+    sites: Vec<(NodesId, SharedFrames)>,
+    tokens: HashMap<(ViewId, StyleId), SharedToken>,
+    /// Sparse non-zero mode tuples (`view_tuple_at` defaults to 0).
     tuples: HashMap<ViewId, u32>,
     collections: HashMap<ViewId, SsrCollection>,
     active_regions: BTreeSet<(RegionsId, usize, Option<ComponentUsesId>)>,
@@ -528,27 +587,29 @@ pub struct DevStyleSnapshot {
 fn frames_to_steps(frames: &[Rc<DevFrame>]) -> Vec<SsrInstanceStep> {
     frames
         .iter()
-        .filter_map(|f| match f.as_ref() {
-            DevFrame::When { region, arm, .. } => Some(SsrInstanceStep::Arm {
-                region: RegionsId(*region),
-                arm: Some(*arm),
-            }),
-            DevFrame::Bound { region, arm, .. } => Some(SsrInstanceStep::Arm {
-                region: RegionsId(*region),
-                arm: Some(*arm),
-            }),
-            DevFrame::Row {
+        .filter_map(|f| match &f.kind {
+            FrameKind::When { region, arm } | FrameKind::Bound { region, arm, .. } => {
+                Some(SsrInstanceStep::Arm {
+                    region: RegionsId(*region),
+                    arm: Some(*arm),
+                })
+            }
+            FrameKind::Row {
                 region, key_value, ..
             } => Some(SsrInstanceStep::Row {
                 region: RegionsId(*region),
                 key: key_value.clone(),
             }),
-            DevFrame::ComponentUse { .. } => None,
+            FrameKind::ComponentUse { .. } => None,
         })
         .collect()
 }
 
 impl DevStyleSnapshot {
+    #[inline]
+    fn site_entry(&self, view: ViewId) -> Option<&(NodesId, SharedFrames)> {
+        self.sites.get(view.checked_sub(1)? as usize)
+    }
     /// Authored plan backing this snapshot.
     pub fn plan(&self) -> &Plan {
         &self.plan
@@ -642,25 +703,22 @@ impl DevStyleSnapshot {
 
     /// Authored plan `NodesId` for a snapshot `ViewId`.
     pub fn view_site(&self, view: ViewId) -> Option<NodesId> {
-        self.sites.get(&view).map(|(site, _)| *site)
+        self.site_entry(view).map(|(site, _)| *site)
     }
 
     /// Authored plan `NodesId` and lexical [`SsrInstanceStep`] path for a snapshot `ViewId`.
     pub fn view_site_path(&self, view: ViewId) -> Option<(NodesId, Vec<SsrInstanceStep>)> {
-        self.sites
-            .get(&view)
+        self.site_entry(view)
             .map(|(site, frames)| (*site, frames_to_steps(frames)))
     }
 
     /// Every mounted `(ViewId, NodesId, Vec<SsrInstanceStep>)` in kernel-view order.
     pub fn view_sites_all(&self) -> Vec<(ViewId, NodesId, Vec<SsrInstanceStep>)> {
-        let mut out: Vec<_> = self
-            .sites
+        self.sites
             .iter()
-            .map(|(&view, (site, frames))| (view, *site, frames_to_steps(frames)))
-            .collect();
-        out.sort_by_key(|(view, _, _)| *view);
-        out
+            .enumerate()
+            .map(|(idx, (site, frames))| ((idx + 1) as ViewId, *site, frames_to_steps(frames)))
+            .collect()
     }
 
     /// Virtualized `List` snapshot for a mounted `List` `ViewId`, if any.
@@ -670,52 +728,55 @@ impl DevStyleSnapshot {
 
     /// Map a `CoreEngine` `Node` to its snapshot [`SsrNode`].
     pub fn node(&self, node: Node) -> Option<SsrNode<'_>> {
-        let view = *self.core_to_kernel.get(&node)?;
-        self.tree.node(view)
+        self.tree.node(self.mapping.to_view(node)?)
     }
 
     /// Map a snapshot `ViewId` (e.g. returned by `NodeRef::source_of`) back to `CoreEngine` `Node`.
     pub fn map_back(&self, view: ViewId) -> Node {
-        self.kernel_to_core.get(&view).copied().unwrap_or(view)
+        self.mapping.to_core(view).unwrap_or(view)
     }
 
     /// Authored plan `NodesId` for a mounted `CoreEngine` node.
     pub fn site_of(&self, node: Node) -> Option<NodesId> {
-        let view = *self.core_to_kernel.get(&node)?;
-        self.sites.get(&view).map(|(site, _)| *site)
+        self.view_site(self.mapping.to_view(node)?)
     }
 
     /// Every mounted `(CoreEngine Node, authored NodesId)` pair in the snapshot.
     pub fn sites_all(&self) -> Vec<(Node, NodesId)> {
-        self.core_to_kernel
-            .iter()
-            .filter_map(|(&core_node, &view)| {
-                self.sites.get(&view).map(|(site, _)| (core_node, *site))
-            })
-            .collect()
+        match &self.mapping {
+            NodeMapping::Identity(_) => self
+                .sites
+                .iter()
+                .enumerate()
+                .map(|(i, &(s, _))| ((i + 1) as Node, s))
+                .collect(),
+            NodeMapping::Mapped(c2k, _) => c2k
+                .iter()
+                .filter_map(|(&c, &v)| Some((c, self.site_entry(v)?.0)))
+                .collect(),
+        }
     }
 
     /// Resolved token names and authored text for `(node, row)`, if a token was read.
     pub fn row_token(&self, node: Node, row: StyleId) -> Option<(Vec<String>, String)> {
-        let view = *self.core_to_kernel.get(&node)?;
-        self.tokens.get(&(view, row)).cloned()
+        self.view_row_token(self.mapping.to_view(node)?, row)
     }
 
     /// Resolved token names and authored text for a snapshot `ViewId`.
     pub fn view_row_token(&self, view: ViewId, row: StyleId) -> Option<(Vec<String>, String)> {
-        self.tokens.get(&(view, row)).cloned()
+        self.tokens.get(&(view, row)).map(|t| (**t).clone())
     }
 
     /// Every `(property_name, token_text)` pair written on `node` via a design token.
     pub fn node_tokens(&self, node: Node) -> Vec<(String, String)> {
-        let Some(&view) = self.core_to_kernel.get(&node) else {
+        let Some(view) = self.mapping.to_view(node) else {
             return Vec::new();
         };
         let mut out: Vec<(String, String)> = self
             .tokens
             .iter()
             .filter(|((v, _), _)| *v == view)
-            .map(|((_, row), (_, text))| (row.name().to_owned(), text.clone()))
+            .map(|((_, row), tok)| (row.name().to_owned(), tok.1.clone()))
             .collect();
         out.sort();
         out
@@ -723,9 +784,9 @@ impl DevStyleSnapshot {
 
     /// Effective mode tuple index at `node`.
     pub fn tuple_at(&self, node: Node) -> u32 {
-        self.core_to_kernel
-            .get(&node)
-            .and_then(|view| self.tuples.get(view).copied())
+        self.mapping
+            .to_view(node)
+            .and_then(|view| self.tuples.get(&view).copied())
             .unwrap_or(0)
     }
 
@@ -741,8 +802,7 @@ impl DevStyleSnapshot {
 
     /// Effective `(axis_name, value_name)` mode assignments at `node`.
     pub fn modes_of_view(&self, node: Node) -> Option<Vec<(String, String)>> {
-        let tuple = self.tuple_at(node);
-        Some(decode_tuple_modes(&self.plan, tuple))
+        Some(decode_tuple_modes(&self.plan, self.tuple_at(node)))
     }
 
     /// Active `(RegionsId, arm_index, Option<ComponentUsesId>)` regions in this snapshot.
@@ -779,30 +839,22 @@ impl DevStyleSnapshot {
         self.eval.eval_in(&self.plan, body, &[]).ok()
     }
 
-    /// Resource value by authored name.
-    pub fn resource(&self, name: &str) -> Option<&Value> {
-        let idx = self
-            .plan
+    fn resource_idx(&self, name: &str) -> Option<usize> {
+        self.plan
             .resources
             .iter()
-            .position(|r| self.plan.str(r.name) == name)?;
-        self.eval.resource(idx)
+            .position(|r| self.plan.str(r.name) == name)
+    }
+
+    /// Resource value by authored name.
+    pub fn resource(&self, name: &str) -> Option<&Value> {
+        self.eval.resource(self.resource_idx(name)?)
     }
 
     /// Whether a named resource currently holds a placeholder rather than a settled answer.
     pub fn resource_is_placeholder(&self, name: &str) -> bool {
-        let Some(idx) = self
-            .plan
-            .resources
-            .iter()
-            .position(|r| self.plan.str(r.name) == name)
-        else {
-            return false;
-        };
-        self.eval
-            .resource_is_placeholder
-            .get(idx)
-            .copied()
+        self.resource_idx(name)
+            .and_then(|idx| self.eval.resource_is_placeholder.get(idx).copied())
             .unwrap_or(false)
     }
 
@@ -815,8 +867,7 @@ impl DevStyleSnapshot {
     /// The positional `Entry` value from this snapshot's router top.
     pub fn route_top_value(&self) -> Option<Value> {
         let (routes, router) = self.route()?;
-        let entry = exact_route::top(&router)?;
-        Some(routes.entry_value(entry))
+        Some(routes.entry_value(exact_route::top(&router)?))
     }
 
     /// Whether `location` matches a declared non-notfound route pattern.
@@ -863,62 +914,105 @@ impl DevStyleSnapshot {
 
     /// Evaluate `program.code(code)` in `node`'s committed lexical frame using `exact-core-eval`.
     pub fn eval_at(&self, node: Node, program: &Plan, code: Code) -> Result<Value, String> {
-        let view = *self
-            .core_to_kernel
-            .get(&node)
+        let view = self
+            .mapping
+            .to_view(node)
             .ok_or_else(|| format!("no node {node} is mounted"))?;
-        let frames = self
-            .sites
-            .get(&view)
-            .map(|(_, f)| f.as_slice())
-            .unwrap_or(&[]);
-        self.eval.eval_in(program, code, frames)
+        self.eval
+            .eval_in(program, code, self.site_entry(view).map_or(&[], |(_, f)| f))
     }
 
-    /// Evaluate `code` in a snapshot `ViewId`'s committed lexical frame.
+    /// Evaluate code in the view's committed lexical frame.
     pub fn eval_at_view(&self, view: ViewId, code: Code) -> Result<Value, String> {
-        let frames = self
-            .sites
-            .get(&view)
-            .map(|(_, f)| f.as_slice())
-            .unwrap_or(&[]);
-        self.eval.eval_in(&self.plan, code, frames)
+        self.eval.eval_in(
+            &self.plan,
+            code,
+            self.site_entry(view).map_or(&[], |(_, f)| f),
+        )
     }
 
-    /// Find the first mounted `CoreEngine` node whose `testId` prop equals `test_id`.
+    /// First mounted node with the given test ID.
     pub fn find_by_test_id(&self, test_id: &str) -> Option<Node> {
         self.tree
             .find_by_test_id(test_id)
             .into_iter()
-            .find_map(|id| self.kernel_to_core.get(&id).copied())
+            .find_map(|id| self.mapping.to_core(id))
     }
 
-    /// Handler event kinds declared on `view`'s authored node site.
+    /// Events handled at the view's declaration.
     pub fn handlers_of_view(&self, view: ViewId) -> Vec<exact_plan::EventKind> {
-        let Some((site, _)) = self.sites.get(&view) else {
-            return Vec::new();
-        };
-        let node = self.plan.node(*site);
-        node.handlers
-            .iter()
-            .map(|h| self.plan.handler(h).event)
-            .collect()
+        self.site_entry(view).map_or_else(Vec::new, |(site, _)| {
+            self.plan
+                .node(*site)
+                .handlers
+                .iter()
+                .map(|h| self.plan.handler(h).event)
+                .collect()
+        })
     }
 }
 
 fn decode_tuple_modes(plan: &Plan, mut tuple: u32) -> Vec<(String, String)> {
-    let mut out = Vec::with_capacity(plan.axes.len());
-    for axis in plan.axes.iter().rev() {
-        let vals: Vec<&str> = plan.str(axis.values).split('|').collect();
-        let count = (vals.len() as u32).max(1);
-        let idx = (tuple % count) as usize;
-        tuple /= count;
-        let axis_name = plan.str(axis.name).to_owned();
-        let val_name = vals.get(idx).copied().unwrap_or_default().to_owned();
-        out.push((axis_name, val_name));
-    }
+    let mut out: Vec<_> = plan
+        .axes
+        .iter()
+        .rev()
+        .map(|axis| {
+            let vals: Vec<&str> = plan.str(axis.values).split('|').collect();
+            let count = (vals.len() as u32).max(1);
+            let idx = (tuple % count) as usize;
+            tuple /= count;
+            (
+                plan.str(axis.name).to_owned(),
+                vals.get(idx).copied().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
     out.reverse();
     out
+}
+
+fn build_snapshot(
+    plan: Arc<Plan>,
+    index: &PlanIndex,
+    eval: EvalState,
+    journal: &[String],
+    root_font: Option<f32>,
+) -> Result<DevStyleSnapshot, String> {
+    let mut builder = Builder::new(&plan, index, &eval);
+    builder.journal.extend_from_slice(journal);
+    builder.build_roots();
+    let mut tree = StyleTree::new();
+    if let Some(pt) = root_font {
+        tree.set_root_font_size(pt)?;
+    }
+    if !builder.ops.is_empty() {
+        tree.apply(&builder.ops)
+            .map_err(|e| format!("style snapshot apply failed: {e}"))?;
+    }
+    let Builder {
+        sites,
+        tokens,
+        tuples,
+        collections,
+        active_regions,
+        journal,
+        ..
+    } = builder;
+    let max_view = sites.len() as u32;
+    Ok(DevStyleSnapshot {
+        plan,
+        tree,
+        mapping: NodeMapping::Identity(max_view),
+        sites,
+        tokens,
+        tuples,
+        collections,
+        active_regions,
+        viewport_dark: false,
+        journal,
+        eval,
+    })
 }
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
@@ -932,162 +1026,139 @@ where
             .session
             .as_ref()
             .ok_or("open a URL before reading development facts")?;
-        let authored = self.plan().clone();
-
-        let slots = (0..authored.slots.len())
-            .map(|i| session.slot(SlotsId(i as u32)).cloned().unwrap_or_default())
-            .collect();
-
-        let n = authored.resources.len();
-        let mut resources = Vec::with_capacity(n);
-        let mut resource_is_placeholder = Vec::with_capacity(n);
-        let mut pending_resources = vec![false; n];
-        let mut current_resources = vec![false; n];
-        let mut failed_resources = vec![None; n];
-        for i in 0..n {
-            let Some((pending, placeholder, current, value, failure)) =
-                session.resource_snapshot_at(i)
-            else {
-                let (values, placeholders) = static_resources(&authored);
-                resources = values.into_iter().map(OnceCell::from).collect();
-                resource_is_placeholder = placeholders;
-                current_resources = authored
-                    .resources
-                    .iter()
-                    .map(|r| {
-                        r.initial.len != 0
-                            || authored.str(r.source) == exact_plan_analysis::viewport::SOURCE
-                    })
-                    .collect();
-                break;
-            };
-            resources.push(value.map(|v| OnceCell::from(Some(v))).unwrap_or_default());
-            resource_is_placeholder.push(placeholder);
-            pending_resources[i] = pending;
-            current_resources[i] = current;
-            failed_resources[i] = failure;
-        }
-        let (pending_mutations, mutation_failures) = authored
-            .mutations
-            .iter()
-            .map(|m| {
-                session
-                    .mutation_snapshot(authored.str(m.name))
-                    .unwrap_or((false, Value::NONE))
-            })
-            .unzip();
+        let authored_arc = Arc::clone(&self.plan);
+        let authored: &Plan = &authored_arc;
 
         let routes = authored
             .router
             .is_some()
-            .then(|| Routes::for_window(&authored, self.window.rooted).map(Rc::new))
+            .then(|| Routes::for_window(authored, self.window.rooted).map(Rc::new))
             .transpose()?;
-        let tail = authored
-            .resource_pages
-            .iter()
-            .filter_map(|row| {
-                let name = authored.str(authored.resource(row.resource).name);
-                Some((row.resource.0 as usize, session.resource_tail(name)?))
-            })
-            .collect();
-        let authored_arc = Arc::new(authored);
         let index = Rc::new(PlanIndex::new(Arc::clone(&authored_arc)));
-        let mut eval = EvalState {
-            slots,
-            resources,
-            resource_is_placeholder,
-            pending_resources,
-            tail,
-            current_resources,
-            failed_resources,
-            pending_mutations,
-            mutation_failures,
-            routes,
-            now_ms: session.now(),
-            index: Rc::clone(&index),
-            cached_derives: RefCell::new(vec![None; authored_arc.derives.len()]),
-        };
+        let mut eval = EvalState::new(&index, routes, session.now());
+        for (i, slot) in eval.slots.iter_mut().enumerate() {
+            *slot = session.slot(SlotsId(i as u32)).cloned().unwrap_or_default();
+        }
+        for i in 0..authored.resources.len() {
+            let Some((pending, placeholder, current, value, failure)) =
+                session.resource_snapshot_at(i)
+            else {
+                eval.load_static_resources(false);
+                break;
+            };
+            eval.resources[i] = value.map(|v| OnceCell::from(Some(v))).unwrap_or_default();
+            eval.resource_is_placeholder[i] = placeholder;
+            eval.pending_resources[i] = pending;
+            eval.current_resources[i] = current;
+            eval.failed_resources[i] = failure;
+        }
+        for (i, m) in authored.mutations.iter().enumerate() {
+            if let Some((pending, failure)) = session.mutation_snapshot(authored.str(m.name)) {
+                eval.pending_mutations[i] = pending;
+                eval.mutation_failures[i] = failure;
+            }
+        }
+        for row in &authored.resource_pages {
+            let name = authored.str(authored.resource(row.resource).name);
+            if let Some(t) = session.resource_tail(name) {
+                eval.tail.insert(row.resource.0 as usize, t);
+            }
+        }
         // Initialize owned (scoped/arm) slots from their plan initializers so expressions
         // inside mounted regions/component uses evaluate against real values.
-        for (i, s) in authored_arc.slots.iter().enumerate() {
-            if s.owner.is_some() && s.init.len > 0 {
-                if let Ok(val) = eval.eval_in(&authored_arc, s.init, &[]) {
-                    eval.slots[i] = val;
-                }
-            }
-        }
+        eval.init_slots(|_, s| s.owner.is_some());
 
-        let mut builder = Builder::new(&authored_arc, &index, &eval);
-        builder.journal.extend_from_slice(session.journal());
-        builder.build_roots();
+        let mut snap = build_snapshot(
+            authored_arc,
+            &index,
+            eval,
+            session.journal(),
+            Some(session.core().body_font().points()),
+        )?;
+        let view_count = snap.sites.len();
 
-        let mut tree = StyleTree::new();
-        tree.set_root_font_size(session.core().body_font().points())?;
-        if !builder.ops.is_empty() {
-            tree.apply(&builder.ops)
-                .map_err(|e| format!("dev style snapshot apply failed: {e}"))?;
-        }
-
-        // Pair CoreEngine Node IDs with snapshot ViewIds by (authored NodesId, row_keys) in tree order.
-        let core = session.core();
-        let reader = session.reader();
-        let mut core_entries: HashMap<(u32, Vec<String>), Vec<(Node, exact_core::SlotId)>> =
-            HashMap::new();
-        let mut stack: Vec<exact_core::SlotId> =
-            self.view.sites.roots.iter().rev().copied().collect();
-        while let Some(id) = stack.pop() {
-            if let Some((_, site)) = self.view.sites.site(core, id) {
-                if site.declaration != exact_core_plan::lists::VIEW {
-                    if let Some(node) = self.view.numbers.held(id).or_else(|| reader.number(id)) {
-                        let keys = row_keys_for(core, id);
-                        let orig = site.declaration;
-                        core_entries
-                            .entry((orig, keys))
-                            .or_default()
-                            .push((node, id));
-                    }
-                }
-            }
-            let order = reader.child_order(id);
-            for i in (0..order.len()).rev() {
-                if let Some(child) = order.get(i) {
-                    stack.push(child);
-                }
-            }
-        }
-
-        let mut snap_entries: HashMap<(u32, Vec<String>), Vec<ViewId>> = HashMap::new();
-        let mut rstack = tree.roots();
-        rstack.reverse();
-        while let Some(view) = rstack.pop() {
-            let Some(shown) = tree.node(view) else {
-                continue;
+        let empty_keys: Rc<[String]> = Rc::from([]);
+        let to_rc = |v: Vec<String>| {
+            (!v.is_empty())
+                .then(|| Rc::from(v))
+                .unwrap_or_else(|| Rc::clone(&empty_keys))
+        };
+        // `(cursor, first, overflow)`: zero heap allocs for unique `(site, keys)` entries.
+        let mut snap_entries: HashMap<(u32, Rc<[String]>), (usize, ViewId, Vec<ViewId>)> =
+            HashMap::with_capacity(view_count);
+        let mut last_frames: Option<(usize, Rc<[String]>)> = None;
+        for (idx, (site, frames)) in snap.sites.iter().enumerate() {
+            let view = (idx + 1) as ViewId;
+            let ptr = Rc::as_ptr(frames) as *const () as usize;
+            let keys = if frames.is_empty() {
+                Rc::clone(&empty_keys)
+            } else if let Some((_, k)) = last_frames.as_ref().filter(|(p, _)| *p == ptr) {
+                Rc::clone(k)
+            } else {
+                let row_key = |f: &Rc<DevFrame>| match &f.kind {
+                    FrameKind::Row { key, .. } => Some(key.clone()),
+                    _ => None,
+                };
+                let rc = to_rc(frames.iter().filter_map(row_key).collect());
+                last_frames = Some((ptr, Rc::clone(&rc)));
+                rc
             };
-            if let Some((site, frames)) = builder.sites.get(&view) {
-                let keys = frames
-                    .iter()
-                    .filter_map(|frame| match frame.as_ref() {
-                        DevFrame::Row { key, .. } => Some(key.clone()),
-                        _ => None,
-                    })
-                    .collect();
-                snap_entries.entry((site.0, keys)).or_default().push(view);
-            }
-            rstack.extend(shown.children().into_iter().rev());
+            snap_entries
+                .entry((site.0, keys))
+                .and_modify(|(_, _, rest)| rest.push(view))
+                .or_insert((0, view, Vec::new()));
         }
 
-        let mut core_to_kernel = HashMap::new();
-        let mut kernel_to_core = HashMap::new();
+        let (core, reader) = (session.core(), session.reader());
+        let mut core_to_kernel = HashMap::with_capacity(view_count);
+        let mut kernel_to_core = vec![None; view_count];
         let mut live_overrides = Vec::new();
-        for (key, core_nodes) in core_entries {
-            if let Some(snap_nodes) = snap_entries.get(&key) {
-                for ((c, slot_id), r) in core_nodes.into_iter().zip(snap_nodes.iter().copied()) {
+        let mut last_addr: Option<(String, Rc<[String]>)> = None;
+        let mut stack: Vec<_> = self.view.sites.roots.iter().rev().copied().collect();
+        while let Some(slot_id) = stack.pop() {
+            let pair = self
+                .view
+                .sites
+                .site(core, slot_id)
+                .filter(|(_, s)| s.declaration != exact_core_plan::lists::VIEW)
+                .and_then(|(_, s)| {
+                    let c = self
+                        .view
+                        .numbers
+                        .held(slot_id)
+                        .or_else(|| reader.number(slot_id))?;
+                    Some((s.declaration, c))
+                });
+            if let Some((decl, c)) = pair {
+                let keys = with_row_address(core, slot_id, |addr| {
+                    if let Some((_, k)) = last_addr.as_ref().filter(|(p, _)| p == addr) {
+                        return Rc::clone(k);
+                    }
+                    let rc = to_rc(parse_core_row_keys(addr).unwrap_or_default());
+                    last_addr = Some((addr.to_owned(), Rc::clone(&rc)));
+                    rc
+                })
+                .unwrap_or_else(|| Rc::clone(&empty_keys));
+                let popped = snap_entries
+                    .get_mut(&(decl, keys))
+                    .and_then(|(cur, first, rest)| {
+                        let out = if *cur == 0 {
+                            *first
+                        } else {
+                            *rest.get(*cur - 1)?
+                        };
+                        *cur += 1;
+                        Some(out)
+                    });
+                if let Some(r) = popped {
                     core_to_kernel.insert(c, r);
-                    kernel_to_core.insert(r, c);
+                    if let Some(slot) = kernel_to_core.get_mut(r.wrapping_sub(1) as usize) {
+                        *slot = Some(c);
+                    }
                     if let Some(row) = reader.get(slot_id) {
                         use exact_core::scene_delta::{columns::Value as Column, StringProperty};
                         use exact_kernel_style::{PropId, PropValue};
-                        let props = tree.node(r).unwrap().props;
+                        let props = snap.tree.node(r).unwrap().props;
                         let mut set = |prop, value: Option<PropValue>| {
                             if props.get(prop) != value.as_ref() {
                                 live_overrides.push(match value {
@@ -1096,23 +1167,22 @@ where
                                 });
                             }
                         };
-                        if let Some(value) = row.properties.string(StringProperty::Value) {
-                            value.with_str(|text| set(PropId::Value, Some(text.into())));
+                        if let Some(v) = row.properties.string(StringProperty::Value) {
+                            v.with_str(|t| set(PropId::Value, Some(t.into())));
                         }
                         if props.contains(PropId::Start) || props.contains(PropId::End) {
-                            let columns = row.properties.carried();
+                            let cols = row.properties.carried();
                             for prop in [PropId::Start, PropId::End, PropId::Max] {
-                                let value = match columns.as_ref().and_then(|c| c.get(prop as u16))
-                                {
-                                    Some(Column::Float(bits)) => Some(f64::from_bits(*bits).into()),
-                                    Some(Column::Str(text)) => Some(text.with_str(|s| s.into())),
+                                let val = match cols.as_ref().and_then(|c| c.get(prop as u16)) {
+                                    Some(Column::Float(b)) => Some(f64::from_bits(*b).into()),
+                                    Some(Column::Str(t)) => Some(t.with_str(|s| s.into())),
                                     _ => None,
                                 };
-                                set(prop, value);
+                                set(prop, val);
                             }
                         }
-                        if let Some(reservation) = session.text_reservation(slot_id) {
-                            set(PropId::TextReservation, Some(reservation.into()));
+                        if let Some(res) = session.text_reservation(slot_id) {
+                            set(PropId::TextReservation, Some(res.into()));
                         }
                         row.text.with_str(|text| {
                             if !text.is_empty() && props.str(PropId::Text) != Some(text) {
@@ -1122,35 +1192,14 @@ where
                     }
                 }
             }
+            let order = reader.child_order(slot_id);
+            stack.extend((0..order.len()).rev().filter_map(|i| order.get(i)));
         }
         if !live_overrides.is_empty() {
-            tree.apply(&live_overrides)?;
+            snap.tree.apply(&live_overrides)?;
         }
-
-        let Builder {
-            sites,
-            tokens,
-            tuples,
-            collections,
-            active_regions,
-            journal,
-            ..
-        } = builder;
-
-        Ok(DevStyleSnapshot {
-            plan: authored_arc,
-            tree,
-            core_to_kernel,
-            kernel_to_core,
-            sites,
-            tokens,
-            tuples,
-            collections,
-            active_regions,
-            viewport_dark: false,
-            journal,
-            eval,
-        })
+        snap.mapping = NodeMapping::Mapped(core_to_kernel, kernel_to_core);
+        Ok(snap)
     }
 }
 
@@ -1175,43 +1224,19 @@ pub fn project_static_snapshot_indexed(
     slot_overrides: &[(&str, Value)],
 ) -> Result<DevStyleSnapshot, String> {
     let plan = &index.plan;
-    let routes = match cached_routes {
-        Some(r) => Some(r),
-        None => plan
-            .router
-            .is_some()
-            .then(|| Routes::new(plan).map(Rc::new))
-            .transpose()?,
-    };
-    let (resources, resource_is_placeholder) = static_resources(plan);
-    let pending_resources = resource_is_placeholder.clone();
-    let current_resources = resource_is_placeholder.iter().map(|p| !*p).collect();
-    let mut eval = EvalState {
-        slots: vec![Value::Unit; plan.slots.len()],
-        resources: resources.into_iter().map(OnceCell::from).collect(),
-        resource_is_placeholder,
-        pending_resources,
-        current_resources,
-        tail: HashMap::new(),
-        failed_resources: vec![None; plan.resources.len()],
-        pending_mutations: vec![false; plan.mutations.len()],
-        mutation_failures: vec![Value::NONE; plan.mutations.len()],
-        routes,
-        now_ms: 0.0,
-        index: Rc::clone(index),
-        cached_derives: RefCell::new(vec![None; plan.derives.len()]),
-    };
+    let routes = cached_routes
+        .map(Ok)
+        .or_else(|| plan.router.map(|_| Routes::new(plan).map(Rc::new)))
+        .transpose()?;
+    let mut eval = EvalState::new(index, routes, 0.0);
+    if !plan.resources.is_empty() {
+        eval.load_static_resources(true);
+    }
     if let (Some(router_slot), Some(r)) = (plan.router, eval.routes.as_deref()) {
         let initial = r.launch(url).or_else(|_| r.launch("/"))?;
         eval.slots[router_slot.0 as usize] = initial;
     }
-    for (i, s) in plan.slots.iter().enumerate() {
-        if Some(SlotsId(i as u32)) != plan.router && s.init.len > 0 {
-            if let Ok(val) = eval.eval_in(plan, s.init, &[]) {
-                eval.slots[i] = val;
-            }
-        }
-    }
+    eval.init_slots(|i, _| Some(SlotsId(i as u32)) != plan.router);
     for &(name, ref val) in slot_overrides {
         for (i, s) in plan.slots.iter().enumerate() {
             if s.owner.is_none() && plan.str(s.name) == name {
@@ -1219,42 +1244,7 @@ pub fn project_static_snapshot_indexed(
             }
         }
     }
-    let mut builder = Builder::new(plan, index, &eval);
-    builder.build_roots();
-    let mut tree = StyleTree::new();
-    if !builder.ops.is_empty() {
-        tree.apply(&builder.ops)
-            .map_err(|e| format!("static style tree apply failed: {e}"))?;
-    }
-    let mut core_to_kernel = HashMap::new();
-    let mut kernel_to_core = HashMap::new();
-    for &view in builder.sites.keys() {
-        core_to_kernel.insert(view, view);
-        kernel_to_core.insert(view, view);
-    }
-    let Builder {
-        sites,
-        tokens,
-        tuples,
-        collections,
-        active_regions,
-        journal,
-        ..
-    } = builder;
-    Ok(DevStyleSnapshot {
-        plan: Arc::clone(plan),
-        tree,
-        core_to_kernel,
-        kernel_to_core,
-        sites,
-        tokens,
-        tuples,
-        collections,
-        active_regions,
-        viewport_dark: false,
-        journal,
-        eval,
-    })
+    build_snapshot(Arc::clone(plan), index, eval, &[], None)
 }
 
 /// Project a static [`Plan`] (at its initial state, or with explicit root slot overrides) into a
@@ -1264,25 +1254,4 @@ pub fn project_static_snapshot(
     slot_overrides: &[(&str, Value)],
 ) -> Result<DevStyleSnapshot, String> {
     project_static_snapshot_at(plan, "/", None, slot_overrides)
-}
-
-#[test]
-fn views_in_one_row_share_a_frame() {
-    let plan = contract::compile(
-        r#"component App:
-  view:
-    column:
-      for item in ["a", "b"] key=item:
-        column testId=item:
-          text item
-"#,
-    )
-    .unwrap();
-    let snapshot = project_static_snapshot(&plan, &[]).unwrap();
-    let frame = |view| -> &DevFrame { snapshot.sites[&view].1.last().unwrap() };
-    let a = snapshot.find_views_by_test_id("a")[0];
-    let b = snapshot.find_views_by_test_id("b")[0];
-    let child = snapshot.view_node(a).unwrap().children()[0];
-    assert!(std::ptr::eq(frame(a), frame(child)));
-    assert!(!std::ptr::eq(frame(a), frame(b)));
 }

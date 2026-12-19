@@ -467,8 +467,7 @@ pub(crate) fn project_plan<'p>(
                     .map_err(unsupported)?;
             crate::control::activate(plan, &mut page).map_err(unsupported)?;
             let before = page.activation.len();
-            let prefix = nodes::runtime(plan, &mut page.activation, context.census.development)
-                .map_err(unsupported)?;
+            let prefix = nodes::runtime(plan, &mut page.activation).map_err(unsupported)?;
             page.shift_activation_view(prefix);
             if let Some(view) = &page.activation_view {
                 let suffix = page.activation.len() - before - prefix;

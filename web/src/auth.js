@@ -1,95 +1,220 @@
 const accountApp=/*account.app*/'',accountIssuer=/*account.issuer*/'',accountSession=/*account.session*/'',accountRows=/*account.rows*/[],accountScoped=/*account.scoped*/[],accountSignIn=/*account.sign-in*/-1,accountSignOut=/*account.sign-out*/-1;
-// What each source and send held before any login asked: a fence puts these back.
 const accountBlank=resources.map(row=>row.value),accountUnsent=mutations.map(m=>m.value);
-// A name for this tab and for the request session: outside a secure context `randomUUID` is
-// missing.
+// Names this tab and the request session. Outside a secure context `randomUUID` is missing.
 function accountId(){return typeof crypto.randomUUID==='function'?crypto.randomUUID():Math.random().toString(36).slice(2)+Date.now().toString(36);}
 const accountTab=accountId();
-// The login this page holds: null until the session confirms one, '' signed out, else the
-// partition key [issuer, subject]. `accountWait` is a login another tab named, until the
-// session confirms it; `accountHold` keeps every account-scoped source unasked and send
-// unsent meanwhile. A page with no reader numbers its session asks; a reply is applied only
-// if it is newer than the last applied and than the last fence.
-let accountGen=0,accountKey=null,accountWait=null,accountHold=false,accountPart=null,accountOpening=Promise.resolve(null),accountAnswer=null,accountSeenNow=null,accountStage=0,accountAsked=0,accountApplied=0,accountRefusals=0,accountRetryTimer=null;
-const accountPendingLeaves=new Map(),accountLeaveTtl=15000,accountMaxRefusals=3;
-function accountClearLeaves(){for(const id of accountPendingLeaves.values())if(id!=null)clearTimeout(id);accountPendingLeaves.clear();}
-function accountDropLeave(tab){const id=accountPendingLeaves.get(tab);if(id!=null)clearTimeout(id);return accountPendingLeaves.delete(tab);}
-function accountCancelRetry(){if(accountRetryTimer!=null){clearTimeout(accountRetryTimer);accountRetryTimer=null;}}
-// One channel per app and configured issuer: configurations on one origin never fence each
-// other.
-const accountChannel=(()=>{try{const c=new BroadcastChannel('exact-auth:'+accountApp+':'+accountIssuer);c.onmessage=e=>accountHeard(e.data);return c;}catch{return null;}})();
-if(typeof addEventListener==='function')addEventListener('pagehide',e=>{if(!e.persisted){accountClearLeaves();accountCancelRetry();accountChannel?.close();}});
-for(const i of accountScoped){const row=resources[i],gate=row.gate;row.gate=()=>!accountHold&&gate();}
-// Readers ask nothing while a sign-out's request is in flight; it settles before the session
-// is asked again.
-for(const i of accountRows){const row=resources[i],gate=row.gate;row.gate=()=>!accountLeaving()&&gate();}
-function accountLeaving(){return mutations.some(m=>m.active.some(e=>e.source===accountSignOut));}
-// An account-scoped send, refused while the login is fenced.
-function accountSend(){if(accountHold)throw Error('signed out');}
-// The public account record a session answers (LLP 1172.009 E5), checked before any login
-// changes.
+// `accountLogin` is the session's generation (LLP 1172.009 E5, E15): 'none' signed out, null
+// until confirmed. It stays in this closure: never in storage, a URL, a message or a log.
+const initial=read(),loginHeader='Exact-Login',locks=navigator.locks;
+let accountGen=0,accountLogin=null,accountRejected=null,accountWait=null,accountHold=true,accountPart=null;
+let accountOpening=Promise.resolve(null),accountStage=0,accountAsked=0,accountSeenNow=null,accountTell='arrival';
+let accountLease=null,accountPaused=false,accountRefusals=0,accountRetryTimer=null,accountCheck=null,accountVerify=false,accountSubject='';
+const accountPendingLeaves=new Map();
+function accountClearLeaves(){for(const id of accountPendingLeaves.values())clearTimeout(id);accountPendingLeaves.clear();}
+const accountChannel=new BroadcastChannel('exact-auth:'+accountApp+':'+accountIssuer);
+accountChannel.onmessage=e=>accountHeard(e.data);
+
+// A tab holds a shared lock while it uses a login. An account POST queues an exclusive lock
+// before it asks the others to yield, so a tab that missed the notice still reads after it.
+function accountRelease(){
+  accountLease?.end?.();
+  accountLease=null;
+}
+function accountAcquire(){
+  if(accountLease)return;
+  const reader=accountLease={};
+  (locks?locks.request(accountChannel.name,{mode:'shared'},()=>{
+    if(reader!==accountLease)return;
+    return new Promise(end=>{reader.end=end;accountAsk();});
+  }):Promise.reject(Error('auth.web needs Web Locks'))).catch(error=>{
+    if(reader!==accountLease)return;
+    accountRelease();
+    accountFenceTurn(error.message);
+  });
+}
+// A frozen document can miss a login change: it keeps no private answer and asks again.
+addEventListener('pagehide',e=>{
+  accountPaused=true;
+  clearTimeout(accountRetryTimer);
+  accountRelease();
+  accountClearLeaves();
+  if(!e.persisted)accountChannel.close();
+  else accountFenceTurn();
+});
+addEventListener('pageshow',e=>{if(e.persisted){accountPaused=false;accountAsk();}});
+
+function accountGate(indices,blocked){
+  for(const i of indices){
+    const gate=resources[i].gate;
+    resources[i].gate=function(item){return !blocked()&&gate.call(this,item);};
+  }
+}
+accountGate(accountScoped,()=>accountHold);
+accountGate(accountRows,()=>!accountLease?.end||accountPendingLeaves.size||accountLeaving());
+// Whether an account POST of this tab is outstanding; `fresh`, one the running turn made.
+function accountLeaving(fresh=false){return mutations.some(m=>m.active.some(e=>e.request?.change&&(!fresh||!e.capability)));}
+// An account POST fences before it leaves: its answer's headers can already change the cookie.
+// A refused turn takes the POST back and leaves the fence, so the tab fences again and asks.
+function accountSend(request,change=false){
+  if(accountHold)throw Error('login changed');
+  request.login=accountLogin;
+  if(change){
+    accountFence();
+    request.change=true;
+    accountTell=true;
+    queueMicrotask(()=>{
+      if(mutations.some(m=>m.active.some(e=>e.request===request)))return;
+      accountHold=accountTell=false;
+      accountFenceTurn();
+      accountAsk();
+    });
+  }
+  return request;
+}
+// Checks an answer from the page's own origin before its body is read. The header goes on a
+// copy, so the development request trace never holds it.
+async function accountFetch(request,options){
+  const url=new URL(request.url,location.href);
+  const send=()=>fetch(url.href,options);
+  if(url.origin!==location.origin)return send();
+  if(request.check)request.ask=++accountAsked;
+  else options.headers=[...options.headers,[loginHeader,request.login]];
+  const gen=accountGen;
+  let response;
+  if(request.change){
+    accountRelease();
+    const result=locks.request(accountChannel.name,{signal:options.signal},send);
+    accountChannel.postMessage({tab:accountTab,subject:'',sure:false});
+    response=await result;
+  }else response=await send();
+  const value=response.headers.get(loginHeader);
+  if(request.check){
+    if(!value||!/(^|,)\s*no-store\s*(,|$)/i.test(response.headers.get('Cache-Control')))
+      throw Error('the session answer needs an Exact-Login header and Cache-Control: no-store');
+    request.login=value;
+  }else if(value!==request.login){
+    if(gen===accountGen&&!options.signal.aborted){
+      accountRejected=request.login;
+      accountTell=false;
+      accountFenceTurn();
+      accountChannel.postMessage({tab:accountTab,changed:true});
+      accountAsk();
+    }
+    throw Error('the answer did not confirm Exact-Login');
+  }
+  return response;
+}
 function accountValid(raw){
-  if(!raw||typeof raw!=='object'||Array.isArray(raw)||!['state','subject','error'].every(k=>typeof raw[k]==='string'))throw Error('expected the account record {state, subject, error}');
-  return raw;
+  if(!raw||!['state','subject','error'].every(k=>typeof raw[k]==='string')||(raw.state==='signed-in')!==!!raw.subject)
+    throw Error('expected the account record {state, subject, error}');
 }
-// The partition key of `subject` under the configured issuer: '' when signed out.
 function accountKeyOf(subject){return subject?JSON.stringify([accountIssuer,subject]):'';}
-function accountOut(i){try{return resources[i].decode({state:'signed-out',subject:'',error:''});}catch{return accountBlank[i];}}
-// The fence, inside a turn: a new login generation, the partition closed, every account
-// reader signed out and every account-scoped answer and send put back, so what the previous
-// login asked lands nowhere (LLP 1172.009 E15). Account-scoped sources stay unasked until
-// the session confirms the login.
-function accountFence(){
-  accountGen++;accountApplied=accountAsked;accountPart=null;accountOpening=Promise.resolve(null);accountHold=true;
-  for(const i of accountRows)Object.assign(resources[i],{value:accountOut(i),pending:false,failed:false,failure:null,active:null});
-  for(const i of accountScoped)Object.assign(resources[i],{value:accountBlank[i],pending:false,failed:false,failure:null,active:null});
-  mutations.forEach((m,i)=>{m.value=accountUnsent[i];Object.assign(m,{failure:null,active:[],waiting:[],due:Infinity,next:Infinity,stalled:null});});
+function accountReaders(raw){
+  for(const i of accountRows){
+    const row=resources[i],failure=raw.error?['error',raw.error,'']:null;
+    const state={value:row.decode(raw),pending:false,failed:!!failure,failure,active:null};
+    Object.assign(row,state);
+    for(const j of row.members||[])Object.assign(resources[j],state);
+  }
 }
-// Asks the session who is signed in: through the page's account readers, or itself when the
-// page has none, never while a sign-out is in flight.
+// A draft can copy any answer, so a fence resets state, visit locals and cached bindings with
+// the answers. A queued or outstanding send fails as login-changed and is never sent again.
+function accountFence(error=''){
+  if(!accountHold){
+    restore(initial);
+    if(typeof routeLocals!=='undefined')routeLocals.clear();
+    if(typeof bindingVersions!=='undefined')bindingVersions=bindingVersions.map(v=>v+1);
+  }
+  accountGen++;
+  accountAsked++;
+  accountCheck?.abort();
+  accountPart=null;
+  accountOpening=Promise.resolve(null);
+  accountHold=true;
+  accountLogin=null;
+  accountReaders({state:error?'error':'signed-out',subject:'',error});
+  for(const i of accountScoped){
+    const row=resources[i],blank={value:accountBlank[i],pending:false,failed:false,failure:null,active:null};
+    Object.assign(row,blank);
+    for(const j of row.members||[])Object.assign(resources[j],blank,{value:row.initial()});
+  }
+  mutations.forEach((m,i)=>{
+    const cancelled=m.waiting?.length||m.active.length||m.failure?.[0]==='login-changed';
+    const failure=cancelled?['login-changed','login changed','']:null;
+    m.value=accountUnsent[i];
+    Object.assign(m,{failure,active:[],waiting:[],due:Infinity,next:Infinity,stalled:null});
+  });
+}
+// A fence holds even when its turn cannot commit: the state is fenced without a view, every
+// request of the login is retired and the account reports an error. The document keeps its
+// last frame until a turn commits.
+function accountFenceTurn(error=''){
+  const result=turn(()=>accountFence(error));
+  if(result!=='CommitRefused')return result;
+  accountHold=false;
+  accountFence(error||'the page could not show a login change');
+  release();
+  console.error('auth.web: a fence could not commit: '+turn.error?.message);
+  return turn(()=>{});
+}
 function accountAsk(){
+  if(accountPaused||accountPendingLeaves.size||accountLeaving())return;
+  if(!accountLease?.end)return accountAcquire();
   if(accountRows.length){turn(()=>{for(const i of accountRows)forced.add(i);});return;}
-  if(accountLeaving())return;
-  const ask=++accountAsked;
-  fetch(accountSession,{headers:{Accept:'application/json'},credentials:'same-origin',cache:'no-store',redirect:'error'})
+  accountCheck?.abort();
+  accountCheck=new AbortController();
+  const request={url:accountSession,check:true};
+  accountFetch(request,{headers:{Accept:'application/json'},credentials:'same-origin',cache:'no-store',redirect:'error',signal:accountCheck.signal})
     .then(response=>response.ok?response.json():null)
-    .then(raw=>{
-      if(!raw||ask<=accountApplied)return;
-      let valid;try{valid=accountValid(raw);}catch{return;}
-      if(accountCommit(turn(()=>accountSeen(valid)))!=='CommitRefused'){accountApplied=Math.max(accountApplied,ask);land();}
-    })
-    .catch(()=>{});
+    .then(raw=>accountConfirm(request,raw),error=>accountConfirm(request,null,error.message));
 }
-// A session answer, inside the turn that accepts it: every reader shows it, and a login
-// other than the one held fences first (a first login raises the generation). Once the
-// session confirms the login, every account-scoped source is asked again in this turn.
-function accountSeen(raw){
-  const subject=raw.state==='signed-in'?raw.subject:'',key=accountKeyOf(subject),moved=key!==accountKey,held=accountHold;
-  if(moved){if(accountKey!==null)accountFence();else accountGen++;}
-  for(const i of accountRows){try{resources[i].value=resources[i].decode(raw);}catch{}}
-  if(moved)accountKey=key;
-  accountWait=null;accountClearLeaves();
-  accountSeenNow={key,subject,moved,tell:moved||held};
+function accountConfirm(request,raw,error){
+  if(request.ask!==accountAsked)return;
+  const login=request.login;
+  try{
+    if(error)throw Error(error);
+    accountValid(raw);
+    if(raw.subject?login.length%4===1||!/^[A-Za-z0-9_-]{22,}$/.test(login):login!=='none')
+      throw Error('Exact-Login is "none" signed out and at least 22 base64url characters signed in');
+    if(login===accountRejected)throw Error('the session still answers the Exact-Login a source rejected');
+    if(accountWait!==null&&raw.subject!==accountWait)throw Error('the session contradicts a login change that was just confirmed');
+  }catch(e){
+    console.error('auth.web: '+e.message);
+    return accountFenceTurn(e.message);
+  }
+  const result=accountCommit(turn(()=>accountSeen(raw,login)));
+  if(result==='Accepted')land();
+  return result;
+}
+function accountSeen(raw,login){
+  const moved=accountLogin!==login;
+  if(moved&&!accountHold){accountFence();accountTell=!accountVerify;}
+  accountReaders(raw);
+  accountLogin=login;
+  accountSubject=raw.subject;
+  accountVerify=false;
+  accountRejected=accountWait=null;
+  accountSeenNow={subject:raw.subject,moved};
   if(accountHold){accountHold=false;for(const i of accountScoped)forced.add(i);}
 }
-// After the turn that took a session answer: once it committed, a new login opens its own
-// partition and a new or confirmed one is told to the app's other tabs; a refused turn is
-// fenced and retried with bounded exponential backoff.
+// A new document or a changed login is told to the other tabs only once its turn committed.
 function accountCommit(result){
-  const seen=accountSeenNow;accountSeenNow=null;
-  if(!seen)return result;
+  const seen=accountSeenNow;
+  accountSeenNow=null;
+  clearTimeout(accountRetryTimer);
   if(result==='CommitRefused'){
-    turn(()=>{accountFence();accountKey=null;});
-    if(accountRefusals<accountMaxRefusals){
-      const delay=Math.min(250*2**accountRefusals++,4000);
-      accountCancelRetry();
-      accountRetryTimer=setTimeout(()=>{accountRetryTimer=null;accountAsk();},delay);
-    }
+    accountFenceTurn();
+    if(accountRefusals<3)accountRetryTimer=setTimeout(accountAsk,250*2**accountRefusals++);
     return result;
   }
-  accountRefusals=0;accountCancelRetry();
-  if(seen.moved){accountOpening=seen.key?accountOpen(accountGen,seen.key):Promise.resolve(null);accountOpening.catch(()=>{});}
-  if(seen.tell)accountChannel?.postMessage({tab:accountTab,subject:seen.subject,sure:true});
+  if(result!=='Accepted')return result;
+  accountRefusals=0;
+  if(seen.moved&&seen.subject){
+    accountOpening=accountOpen(accountGen,accountKeyOf(seen.subject));
+    accountOpening.catch(()=>{});
+  }
+  if(accountTell)accountChannel.postMessage({tab:accountTab,subject:seen.subject,sure:true,arrival:accountTell==='arrival'});
+  accountTell=false;
   return result;
 }
 async function accountOpen(gen,key){
@@ -101,53 +226,61 @@ async function accountOpen(gen,key){
   }catch(error){throw Error('account storage is unavailable: '+(error?.message||error),{cause:error});}
   return gen===accountGen?accountPart={gen,name,dir}:null;
 }
-// A sign-out, inside the turn that sends it: fenced before its request leaves, shown signed
-// out and told to the app's other tabs. Sources stay unasked until it settles.
-function accountLeave(){accountFence();accountKey='';accountClearLeaves();accountWait=null;accountChannel?.postMessage({tab:accountTab,subject:'',sure:false});}
-// Another tab's login, the subject its session named: a different one fences at once, then
-// the session is asked to confirm it. Every pending sign-out is tracked by its originating tab
-// with a bounded TTL so a tab that closes mid-sign-out cannot permanently fence live peers.
-// A tab whose own sign-out is in flight hears nothing until its own request settles.
+// Another tab's notice, never repeated: only a tab that changed the login itself still owes
+// its confirmation. `sure:false` precedes that tab's account POST.
 function accountHeard(data){
-  if(!data||data.tab===accountTab||typeof data.subject!=='string'||accountLeaving())return;
-  const key=accountKeyOf(data.subject);
-  if(!data.sure&&!key){
-    accountDropLeave(data.tab);
-    const id=setTimeout(()=>{if(accountPendingLeaves.delete(data.tab)&&!accountPendingLeaves.size&&accountHold)accountAsk();},accountLeaveTtl);
+  if(!data||data.tab===accountTab||accountLeaving()||accountPaused)return;
+  if(accountTell!==true)accountTell=false;
+  if(data.sure===false){
+    clearTimeout(accountPendingLeaves.get(data.tab));
+    const id=setTimeout(()=>{if(accountPendingLeaves.delete(data.tab))accountAsk();},15000);
     accountPendingLeaves.set(data.tab,id);
-    turn(()=>{accountFence();accountKey='';accountWait='';});land();return;
+    accountFenceTurn();
+    accountRelease();
+    return;
   }
-  if(accountPendingLeaves.size&&(!data.sure||!accountDropLeave(data.tab)||accountPendingLeaves.size))return;
-  if(key===accountKey||key===accountWait){if(data.sure&&accountHold)accountAsk();return;}
-  turn(()=>{accountFence();accountKey=key?null:'';accountWait=key;});
-  if(data.sure)accountAsk();
-  land();
+  // A new document's first confirmation ends every wait: a provider returns in another
+  // document. Under this tab's subject it may be only a tab opening, so a ready tab keeps
+  // its work and reads the session, which fences it if the generation differs.
+  if(data.arrival){
+    accountClearLeaves();
+    if(!accountHold&&data.subject===accountSubject){accountVerify=true;return accountAsk();}
+  }else if(accountPendingLeaves.size){
+    clearTimeout(accountPendingLeaves.get(data.tab));
+    if(!accountPendingLeaves.delete(data.tab)||accountPendingLeaves.size)return;
+  }
+  accountWait=data.changed?null:data.subject;
+  accountFenceTurn();
+  accountAsk();
 }
-// After a delivery: a session answer takes effect, and a sign-in or sign-out that settled
-// asks the session again (a sign-out's readers were asked in its own turn).
-function accountAfter(entry,result){
-  const answer=accountAnswer;accountAnswer=null;
-  if(accountCommit(result)==='CommitRefused')return result;
-  if(answer&&entry.mutation!==undefined&&(entry.source===accountSignIn||entry.source===accountSignOut)){
-    if(entry.source===accountSignIn&&!answer.failure)accountContinue(answer.raw);
-    if(entry.source===accountSignIn||!accountRows.length)accountAsk();
+function accountReceive(entry,reply,apply){
+  const answer=decodeReply(entry,reply),request=entry.request;
+  if(request.check)return accountConfirm(request,answer.raw,answer.failure?.[1]);
+  const result=turn(apply(answer));
+  if(request.change){
+    if(entry.source===accountSignIn&&!answer.failure&&accountContinue(answer.raw))return result;
+    if(entry.source===accountSignOut&&answer.raw?.ok===true)accountWait='';
+    accountAsk();
   }
   return result;
 }
-// A sign-in that succeeded may continue at another page, a provider's authorization page:
-// one on this page's origin or the configured issuer's, whose own URL is HTTPS or HTTP to a
-// loopback host (a `blob:` URL carries the origin inside it). Every other origin and scheme
-// is refused.
+// A sign-in that succeeded may continue at a provider's authorization page: one on this
+// page's origin or the configured issuer's, over HTTPS or HTTP to a loopback host (a `blob:`
+// URL carries the origin inside it). Every other origin and scheme is refused.
 function accountContinue(raw){
   if(!raw||raw.ok!==true||typeof raw.location!=='string')return;
   let next,issuer;
   try{next=new URL(raw.location,location.href);issuer=new URL(accountIssuer);}catch{return;}
   const web=next.protocol==='https:'||next.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(next.hostname);
-  if(web&&(next.origin===location.origin||next.origin===issuer.origin))location.assign(next.href);
+  if(web&&(next.origin===location.origin||next.origin===issuer.origin)){
+    // A continuation belongs to the server. Skip the router's link interception.
+    /*routed{*/publishing++;
+    try{location.assign(next.href);}finally{publishing--;}/*}else{*/location.assign(next.href);/*}routed*/
+    return true;
+  }
 }
 function accountStill(gen){if(gen!==accountGen)throw Error('signed out');}
-// The open partition of the login that holds, with its generation. A partition that cannot
-// open rejects with why storage is unavailable (LLP 1172.009 E11).
+// The confirmed login's partition. One that cannot open rejects with why (LLP 1172.009 E11).
 async function accountFile(name){
   if(name!==undefined&&(typeof name!=='string'||!name||name.startsWith('.')||/[/\\\0]/.test(name)))throw TypeError('a note name is a file name not beginning with "."');
   const gen=accountGen,part=await accountOpening;
@@ -171,10 +304,9 @@ r.exactAccount=Object.freeze({
     accountStill(gen);
     return text;
   },
-  // A write is staged under a hidden name and moved into place only while the login it began
+  // A write is staged under a hidden name, moved into place only while the login it began
   // under holds, and checked again once in place. A refused write removes its stage, and the
-  // name too once it was placed or created, from the directory of the login it began under,
-  // so the name it would have written never appears.
+  // name too once it was placed or created, so the name it would have written never appears.
   async write(name,text){
     const {gen,part}=await accountFile(name),stage='.stage-'+accountTab+'-'+ ++accountStage;
     const put=async handle=>{
@@ -214,4 +346,4 @@ r.exactAccount=Object.freeze({
     }
   },
 });
-if(!accountRows.length)accountAsk();
+accountAsk();

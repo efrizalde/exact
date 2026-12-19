@@ -77,7 +77,10 @@ pub fn text_method(name: &str) -> Option<TextMethod> {
 
 /// Commands whose host is an AppKit window. Bare focus is shared with other hosts.
 pub fn appkit_command(name: &str) -> bool {
-    matches!(name, "hideWindow" | "setWindowOpacity" | "exitFullscreen")
+    matches!(
+        name,
+        "hideWindow" | "setWindowOpacity" | "exitFullscreen" | PAGE_ZOOM_COMMAND
+    )
 }
 
 #[cfg(not(exact_core_no_std))]
@@ -111,10 +114,11 @@ pub use exact_scroll_placement::{
 #[cfg(not(exact_core_no_std))]
 pub use state::hooks::{ActionHook, CanonicalPlanOptions, RootSettings};
 pub use state::{
-    boot_linked, boot_product, boot_selected, direct, geometry_keyboard, geometry_vertical_bar,
-    geometry_view, is_carryable_root_slot, mouse_record, needs_session, plain_text_root,
-    types_compatible, ActionError, Admitted, CarryReport, NativeBand, OwnerBlock, Session,
-    TabGuardVerdict, TerminalCarry, WindowFeedback, MAX_CLOCK,
+    boot_linked, boot_product, boot_selected, direct, geometry_bar, geometry_chrome,
+    geometry_keyboard, geometry_keyboard_guide, geometry_keyboard_tracking, geometry_view,
+    is_carryable_root_slot, mouse_record, needs_session, plain_text_root, types_compatible,
+    ActionError, Admitted, CarryReport, NativeBand, OwnerBlock, Session, TabGuardVerdict,
+    TerminalCarry, WindowFeedback, MAX_CLOCK,
 };
 pub use state::{PLACEMENT_PIXEL, PLACES};
 pub use vocab::Column as StyleColumn;
@@ -161,13 +165,13 @@ pub fn unmounted_geometry(
 /// Maximum number of due items a single clock advance may fire.
 pub const TIMER_FIRE_LIMIT: usize = 4096;
 
-/// A single observation of a mounted list, shared by direct and worker presentation.
+/// A mounted list's logical row count and end tolerance, shared by direct and worker
+/// presentation. Its placement reaches a host as scene requests (LLP 1172.002.001).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ListPlacement {
+pub struct ListRows {
     pub count: usize,
-    /// Cumulative displacement of the reading row across keyed edits and measurements.
-    pub shift: f64,
-    /// Exclusive distance from the native end that follows growth. Zero disables following.
+    /// Exclusive distance from the native end within which a reader follows it. Zero for
+    /// a list that does not follow its end.
     pub end_slack: f64,
 }
 
@@ -470,10 +474,10 @@ impl Links {
     }
 
     fn admission_host(self) -> AdmissionHost {
-        // Linux builds with embedded views use native rows and still select GTK.
-        #[cfg(any(not(exact_native), target_os = "linux"))]
-        if let Some(native) = self.native {
-            return native.host;
+        // The test runner can select UIKit without a presenter. Linux can select GTK.
+        #[cfg(any(not(exact_core_product), not(exact_native), target_os = "linux"))]
+        if let Some(host) = self.native.and_then(|t| t.host) {
+            return host;
         }
         AdmissionHost::CURRENT
     }
@@ -486,6 +490,7 @@ impl Links {
         self,
         host: AdmissionHost,
     ) -> impl Fn(&str) -> Option<Lower> {
+        let host = host.presenter();
         let appkit = host == AdmissionHost::AppKit;
         let uikit = native_tables::uikit_scene(host, self.style_column);
         let routes = appkit || (uikit && cfg!(any(not(exact_native), exact_key_routes)));
@@ -498,10 +503,10 @@ impl Links {
         move |key| {
             // Only the authored runner installs UIKIT_TEST. A native presenter
             // still needs its own source of resize events.
-            #[cfg(not(exact_native))]
+            #[cfg(any(not(exact_native), not(exact_core_product)))]
             if host == AdmissionHost::UIKit
                 && key == "handlers.event.resize"
-                && self.native.is_some_and(|t| t.host == AdmissionHost::UIKit)
+                && self.native.and_then(|t| t.host) == Some(AdmissionHost::UIKit)
             {
                 return Some(Lower::Metadata);
             }
@@ -660,6 +665,7 @@ impl Links {
 pub mod lists;
 mod rows;
 mod support;
+pub use support::PAGE_ZOOM_COMMAND;
 mod tags;
 mod terminal;
 mod translate;

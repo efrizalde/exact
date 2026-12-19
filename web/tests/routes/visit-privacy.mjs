@@ -572,7 +572,7 @@ async function replacementPresentation(context, kind) {
   assert.deepEqual(page.errors(),[]);
 }
 
-const awaitedReplacement = "another writer's replacement of an entry";
+const replacedEntry = "another writer's replacement of an entry";
 
 async function publicationWriter(context, archived, seed) {
   const {page, frame, toolbar, server, site, root, mode}=context;
@@ -755,10 +755,7 @@ async function replacedCapture(context) {
   const entry=await page.evaluate('navigation.currentEntry.key');
   await page.evaluate(`(async()=>{
     matrix.node('refuse').focus({preventScroll:true});
-    matrix.replacing=true;
-    try {
-      await navigation.navigate('#kept',{history:'replace',state:navigation.currentEntry.getState()}).finished;
-    } finally {matrix.replacing=false;}
+    await navigation.navigate('#kept',{history:'replace',state:navigation.currentEntry.getState()}).finished;
     document.activeElement.blur();
   })()`);
   assert.deepEqual(await page.evaluate("[navigation.currentEntry.key,location.hash,document.activeElement===document.body]"),
@@ -768,7 +765,7 @@ async function replacedCapture(context) {
   await frame(page);
   assert.deepEqual(page.errors(),[]);
   assert.equal(await page.evaluate('navigation.currentEntry.key'),entry,'Back returns to the replaced entry');
-  assert.equal(await page.evaluate('document.activeElement.dataset.testid'),'inside',awaitedReplacement);
+  assert.equal(await page.evaluate('document.activeElement.dataset.testid'),'inside',replacedEntry);
 }
 
 async function compactRowPath({page, frame, toolbar}) {
@@ -1279,10 +1276,10 @@ export function visitPrivacyTests(test, run, record, attachProbe, deadline) {
       error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='the unversioned writer does not adopt the saved router'),deadline);
     const replacedOptions={fixture:'private-paths-stack'};
     record(replacedCapture,mode,replacedOptions,`presentation record replacement without capture/${mode}`);
-    test(`history commits presentation record replacement without capture seed/${mode}`,()=>run(replacedCapture,mode,{
-      ...replacedOptions,
-      seed:html=>attachProbe(html,'const node=document.activeElement,focus=routePath(node);','if(matrix.replacing)return;',true),
-    }),deadline);
+    test(`history commits presentation record replacement without capture seed/${mode}`,()=>assert.rejects(
+      ()=>run(replacedCapture,mode,{...replacedOptions,
+        seed:html=>html.replace("if(e.navigationType!=='replace'||!e.destination.sameDocument)routeCapture(e);","routeCapture(e);"),
+      }),error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]===replacedEntry),deadline);
     const refusalOptions={fixture:'private-paths-focus'};
     for(const [prior,label,assertion] of [
       [true,'refused capture','a refused capture keeps the earlier focus'],

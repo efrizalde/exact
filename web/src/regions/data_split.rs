@@ -85,7 +85,7 @@ pub(crate) fn tab_panel_active_expr(
 ) -> Option<String> {
     let (_, depth) = crate::route_scroll::entry_frame(plan, region_id).flatten()?;
     let row = plan.region(region_id);
-    let parent = crate::route_scroll::dom_parent(plan, row.parent, row.arm)?;
+    let parent = crate::mode::dom_parent(plan, row.parent, row.arm)?;
     if !crate::output::is_tabpanel(plan, parent.0 as usize) {
         return None;
     }

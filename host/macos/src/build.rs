@@ -142,18 +142,10 @@ fn swift_imports(work: &Path) -> Vec<String> {
 
 fn frameworks(s: &SelectedPlan) -> Vec<String> {
     let mut names = vec!["AppKit", "CoreText", "QuartzCore", "Security"];
-    if s.archive_plan.images {
-        names.push("ImageIO");
-    }
-    if s.webview {
-        names.push("WebKit");
-    }
-    if s.video || s.worlds {
-        names.push("AVFoundation");
-    }
-    if s.video_controls {
-        names.push("AVKit");
-    }
+    names.extend(s.archive_plan.images.then_some("ImageIO"));
+    names.extend(s.webview.then_some("WebKit"));
+    names.extend((s.video || s.worlds).then_some("AVFoundation"));
+    names.extend(s.video_controls.then_some("AVKit"));
     if s.worlds {
         names.extend(["Metal", "MetalPerformanceShaders", "GameController"]);
     }
@@ -180,6 +172,7 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
         (s.workspace, "Documents"),
         (calls, "Calls"),
         (s.scroll, "Scroll"),
+        (s.scroll, "ScrollReports"),
         (s.scroll, "RowRecycle"),
         (s.router, "Router"),
         (s.dialogs, "Dialogs"),
@@ -276,6 +269,7 @@ fn write_host_headers(
     write("Links.swift", &swift)?;
     let mut bridge = String::from(if template { "#pragma once\n" } else { "" });
     for (enabled, name) in [
+        (plan.geometry_observers, "EXACT_GEOMETRY_OBSERVERS"),
         (selected.native_hints, "NATIVE_HINTS"),
         (selected.scene_admission, "SCENE_ADMISSION"),
         (plan.images, "IMAGES"),
@@ -546,6 +540,8 @@ fn build_compiled(
         selected.custom_fonts = false;
     }
 
+    let linked = crate::links_optional::list_placement_prefix(&selected).is_some();
+    crate::admit::check_list_placement(plan, linked).map_err(|r| r.message)?;
     let mut out_dir = options
         .out_dir
         .clone()
@@ -631,16 +627,9 @@ fn build_compiled(
     let archive = if let Some(envelope) = origin {
         let (archive, header, swift) = build_target_origin_archive_with_options(
             &work_dir,
-            macos_target_triple(),
-            Some(&config.minimum_os),
             envelope,
             selected.clock,
-            &selected.archive_plan.catalogue,
-            selected.archive_plan.images,
-            selected.archive_plan.literal_colours,
-            options.release,
-            // Native Origin links use the AppKit dialog receiver, including mouse-only plans.
-            selected.native_hints,
+            &selected.archive_plan,
         )
         .map_err(|e| format!("build macOS Origin staticlib: {e:?}"))?;
         links_h.push_str(&header);

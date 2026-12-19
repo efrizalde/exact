@@ -86,13 +86,25 @@ component App
 fn geometry_resource_selects_only_the_requested_owner_measurements() {
     for (field, keyboard) in [
         ("keyboard: Keys?", true),
+        ("keyboard: Guide?", true),
+        ("keyboard: Near?", true),
+        ("keyboard: Away?", true),
+        ("keyboard: Occupancy?", true),
         ("observations: Observed?", true),
+        ("observations: Floating?", true),
         ("observations: Minimum?", false),
     ] {
         let source = r#"
 type Keys = { docked: bool? }
+type Guide = { guide: Rect? }
+type Near = { near: Flags? }
+type Away = { away: Flags? }
+type Flags = { bottom: bool }
+type Occupancy = { occupancy: Rect? }
+type Rect = { x: number }
 type Insets = { bottom: number }
 type Observed = { keyboard: Insets? }
+type Floating = { keyboardUndocked: Insets? }
 type Minimum = { systemMinimumLayoutMargins: Insets? }
 type Box = { available: bool, FIELD }
 component App
@@ -106,6 +118,23 @@ component App
         let policy = owner_policy(&plan);
         assert!(policy.enabled, "{field}");
         assert_eq!(policy.owner_keyboard, keyboard, "{field}");
+        let tracking = matches!(field, "keyboard: Near?" | "keyboard: Away?");
+        let followed = tracking
+            || matches!(
+                field,
+                "observations: Floating?" | "keyboard: Guide?" | "keyboard: Keys?"
+            );
+        assert_eq!(policy.samples_bands(), followed, "{field}");
+        let mut out = String::new();
+        crate::build::swift_hooks::SwiftHooks {
+            owner: policy,
+            viewport: true,
+            ..Default::default()
+        }
+        .emit(&mut out);
+        assert_eq!(out.contains("KeyboardHost.keyboardGuide(in:"), followed);
+        assert_eq!(out.contains("activeWhenNearEdge:"), tracking, "{field}");
+        assert_eq!(out.contains("activeWhenAwayFrom:"), tracking, "{field}");
         assert!(!policy.regions && !policy.chain && !policy.inset_padding);
     }
 }
@@ -211,10 +240,16 @@ fn authored_scroll_policy_selects_the_existing_viewport_writer() {
 }
 
 #[test]
-fn vertical_bar_read_selects_a_controller_even_without_a_chain_reader() {
-    for (field, enabled) in [
-        ("verticalBarEdge: string?", true),
-        ("overscan: string?", false),
+fn chrome_read_selects_only_requested_controller_measurements() {
+    for (field, edge, sidebar) in [
+        ("verticalBarEdge: string?", true, false),
+        ("sidebarAvailable: bool?", false, true),
+        (
+            "verticalBarEdge: string?, sidebarAvailable: bool?",
+            true,
+            true,
+        ),
+        ("overscan: string?", false, false),
     ] {
         let plan = contract::compile(
             &r#"
@@ -229,8 +264,10 @@ component App
         )
         .unwrap();
         let policy = owner_policy(&plan);
-        assert_eq!(policy.enabled, enabled, "{field}");
-        assert_eq!(policy.vertical_bar, enabled);
+        assert_eq!(policy.enabled, edge || sidebar, "{field}");
+        assert_eq!(policy.vertical_bar, edge);
+        assert_eq!(policy.sidebar, sidebar);
+        assert!(!policy.bar_width);
         assert!(!policy.chain);
         assert!(!policy.owner_keyboard && !policy.regions && !policy.inset_padding);
         assert!(!selection::native_chain(&plan));
@@ -480,4 +517,24 @@ fn inline_editor_uses_only_selected_scroll_credit() {
             assert_eq!(out.contains("?.reorder.edges"), field && !attr.is_empty());
         }
     }
+}
+
+#[test]
+fn bar_width_selects_only_the_allocation_and_edge_changes() {
+    let plan = contract::compile(
+        r#"
+type Insets = { left: number, right: number }
+type Observed = { bar: Insets? }
+type Box = { available: bool, observations: Observed? }
+component App
+  resource box = exactGeometry("probe") as shape Box
+  view
+    text `${box.available}` id="probe"
+"#,
+    )
+    .unwrap();
+    let policy = owner_policy(&plan);
+    assert!(policy.enabled && policy.bar_width && policy.samples_bands());
+    assert!(!policy.chain && !policy.sidebar && !policy.keyboard_guide);
+    assert!(!policy.regions && !policy.inset_padding);
 }

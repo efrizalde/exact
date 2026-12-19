@@ -1,4 +1,4 @@
 {
   "app": { "name": "Links", "id": "org.example.links" },
-  "host": { "macos": { "window": { "minWidth": 820, "minHeight": 540 } } }
+  "host": { "macos": { "window": { "minWidth": 820, "minHeight": 540, "keepRunning": true } } }
 }

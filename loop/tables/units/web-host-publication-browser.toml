@@ -1,12 +1,11 @@
 prepare = """
 bun install --frozen-lockfile &&
-cargo rustc --locked --release --target wasm32-unknown-unknown -p exact-web-motion --lib --crate-type cdylib &&
 CARGO_INCREMENTAL=0 cargo build --locked -p exact-cli --bin exact &&
 CARGO_INCREMENTAL=0 cargo test --locked -p exact-static-web --lib --test tx_split_adoption --no-run
 """
 check = "CARGO_INCREMENTAL=0 CHROME_NO_SANDBOX=1 bun test web/tests/keyframes-browser.test.mjs web/tests/live-replies-browser.test.mjs web/tests/media-native-views-browser.test.mjs web/tests/mounted-taps-browser.test.mjs web/tests/routed-input-mutation-browser.test.mjs web/tests/tx-split-adoption-browser.test.mjs web/tests/viewport-composition-browser.test.mjs web/tests/world-bundle-browser.test.mjs"
 
-builds = "Build the publishers and motion module before the browser fixtures start their timers."
+builds = "Build the publishers before the browser fixtures start. The gesture publisher manages its own motion.wasm cache."
 exclusive = ["build-directory", "browser", "bun-install"]
 
 gate = false

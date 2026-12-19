@@ -50,7 +50,7 @@ fn policy_precedes_the_append_and_leaves_a_reader_away_from_the_end_alone() {
     assert_eq!(s.window_position(id), Some((80., 80.)));
     s.action(ActionsId(1), &[]).unwrap();
     assert_eq!(s.window_position(id), Some((80., 100.)));
-    assert_eq!(s.list_placement(id).unwrap().end_slack, 0.);
+    assert_eq!(s.list_rows(id).unwrap().end_slack, 0.);
     settle(&mut s, id, 100.);
     s.action(ActionsId(1), &[]).unwrap();
     assert_eq!(s.window_position(id), Some((120., 120.)));
@@ -87,7 +87,7 @@ fn seeded_non_boolean_follow_reader_is_refused() {
 const CONDITION: &str = "(pane == 1 && !finding && !folded)";
 
 fn following(s: &Session, id: SlotId) -> bool {
-    s.list_placement(id).unwrap().end_slack > 0.
+    s.list_rows(id).unwrap().end_slack > 0.
 }
 
 #[test]
@@ -276,24 +276,25 @@ fn follow_and_padding_change_in_the_same_turn() {
 fn pausing_preserves_the_issued_sequence_and_late_answers_cannot_retire_a_newer_end() {
     use exact_scroll_placement::{Ack, Payload};
     let (mut s, id) = chat(CHAT);
-    let place = |s: &mut Session| {
+    let place = |s: &mut Session, changed: bool| {
         settle(s, id, s.window_position(id).unwrap().0);
-        s.place_list(id, PLACEMENT_PIXEL);
+        assert_eq!(s.publish_list(id, PLACEMENT_PIXEL, false), changed);
+        assert!(!s.placements_moved(false));
         s.list_request(id).unwrap()
     };
-    s.place_list(id, PLACEMENT_PIXEL);
+    assert!(!s.publish_list(id, PLACEMENT_PIXEL, false));
     s.report_list(id, 60., 60., true, PLACEMENT_PIXEL);
     s.report_list(id, 60., 60., false, PLACEMENT_PIXEL);
     s.action(ActionsId(0), &[]).unwrap();
-    let first = place(&mut s);
+    let first = place(&mut s, true);
     assert_eq!(first.payload, Payload::End);
     s.action(ActionsId(1), &[]).unwrap();
-    assert_eq!(place(&mut s), first);
+    assert_eq!(place(&mut s, false), first);
     assert_eq!(s.list_end_pending(id), None);
     assert_eq!(s.window_position(id), Some((80., 100.)));
     settle(&mut s, id, 100.);
     s.action(ActionsId(1), &[]).unwrap();
-    let second = place(&mut s);
+    let second = place(&mut s, true);
     assert_eq!(second.payload, Payload::End);
     assert!(second.sequence > first.sequence);
     let answer = |sequence, offset| Ack {
@@ -306,9 +307,13 @@ fn pausing_preserves_the_issued_sequence_and_late_answers_cannot_retire_a_newer_
     };
     assert!(!s.acknowledge_list(id, answer(first.sequence, 80.)));
     assert_eq!(s.list_request(id), Some(second));
+    assert!(!s.placements_moved(false));
     assert!(s.acknowledge_list(id, answer(second.sequence, 120.)));
     assert!(!s.acknowledge_list(id, answer(first.sequence, 80.)));
     assert_eq!(s.list_request(id), None);
+    assert!(s.placements_moved(false));
+    assert!(s.publish_list(id, PLACEMENT_PIXEL, false));
+    assert!(!s.placements_moved(false));
 }
 
 fn with_paged_code(mut p: Plan) -> Plan {

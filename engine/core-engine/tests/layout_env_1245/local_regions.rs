@@ -218,7 +218,7 @@ fn panes() -> (CoreEngine, Snapshot) {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/duo-lab/app.contract");
     let plan = contract::compile_path(&path).unwrap();
     let viewport = sample_at(951., 669.);
-    let mut engine = CoreEngine::new(&plan, 1, host(viewport.viewport())).unwrap();
+    let mut engine = grouped::uikit(&plan, host(viewport.viewport()));
     engine.open("/panes").unwrap();
     let mut scene = Snapshot::default();
     sync_snapshot(&mut engine, &mut scene);
@@ -443,7 +443,7 @@ fn duo_arrange_options_follow_the_visit_and_release_with_the_capability() {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/duo-lab/app.contract");
     let plan = contract::compile_path(&path).unwrap();
     let mut viewport = sample_at(951., 669.);
-    let mut engine = CoreEngine::new(&plan, 1, host(viewport.viewport())).unwrap();
+    let mut engine = grouped::uikit(&plan, host(viewport.viewport()));
     engine.open("/arrangement").unwrap();
     let mut scene = Snapshot::default();
     sync_snapshot(&mut engine, &mut scene);
@@ -667,7 +667,7 @@ fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/duo-lab/app.contract");
     let plan = contract::compile_path(&path).unwrap();
-    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(466., 678.).viewport())).unwrap();
+    let mut engine = grouped::uikit(&plan, host(sample_at(466., 678.).viewport()));
     engine.open("/safe-areas/scroll-policies").unwrap();
     let mut scene = Snapshot::default();
     sync_snapshot(&mut engine, &mut scene);
@@ -682,6 +682,10 @@ fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
         edge(&mut engine, &scene),
         "Preferred vertical bar edge  unavailable"
     );
+    assert_eq!(
+        node_text(&mut engine, &scene, "sa-scroll-sidebar"),
+        "Sidebar  No reading"
+    );
     let top = 82.;
     let bottom = 34.;
     let safe_area = SafeAreaInsets {
@@ -694,6 +698,7 @@ fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
         frame: [0., 0., 466., 678.],
         insets: [top, 84., bottom, 0.],
         vertical_bar_edge: 2,
+        sidebar_available: 1,
         available: 1,
         ..Default::default()
     };
@@ -720,6 +725,10 @@ fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
         edge(&mut engine, &scene),
         "Preferred vertical bar edge  leading"
     );
+    assert_eq!(
+        node_text(&mut engine, &scene, "sa-scroll-sidebar"),
+        "Sidebar  Unavailable"
+    );
     let read = |engine: &mut CoreEngine, scene: &Snapshot| {
         node_text(engine, scene, "sa-scroll-adjusted-verdict")
     };
@@ -730,13 +739,23 @@ fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
             bottom: b,
             ..Default::default()
         };
+        let sample = exact_engine_api::ScrollMeasurement {
+            adjusted: inset,
+            frame: exact_engine_api::SegmentRect::new(0., 0., 466., 678.),
+            content: exact_engine_api::SegmentRect::new(0., 0., 466., 1340.5),
+        };
         assert_eq!(
-            engine.update_scroll_geometry(scene.header.revision, port, Some(inset)),
+            engine.update_scroll_geometry(scene.header.revision, port, Some(sample)),
             Verdict::Accepted
         );
         sync_snapshot(engine, scene);
     };
+    assert_eq!(engine.next_scroll_geometry(&mut 0), Some((port, 7)));
     supply(&mut engine, &mut scene, top, bottom);
+    assert_eq!(
+        node_text(&mut engine, &scene, "sa-scroll-guides"),
+        "Frame height 678, content height 1340.5"
+    );
     assert_eq!(read(&mut engine, &scene), "as expected");
     for (name, mode, extra) in [
         ("sa-scroll-mode-scrollable-axes", 2, 0.),
@@ -1025,4 +1044,263 @@ component App:
         sync_snapshot(&mut e, &mut s);
         assert_eq!(node_frame(&mut e, &s, "peer"), frame);
     }
+}
+
+#[test]
+fn geometry_resource_tracks_keyboard_guide_without_resizing_the_owner() {
+    use exact_core_plan::NativeBand;
+    let plan = compile(
+        r#"
+type Rect = { x: number, y: number, width: number, height: number }
+type Sides = { top: number, right: number, bottom: number, left: number }
+type Observed = { keyboardUndocked: Sides?, keyboard: Sides? }
+type Keys = { guide: Rect?, occupancy: Rect?, docked: bool? }
+type Box = { observations: Observed?, keyboard: Keys? }
+fn describe(b: Box) -> string = match b.keyboard { case some(k) => match k.guide { case some(r) => `${r.x},${r.y},${r.width},${r.height}`, case none => "none" }, case none => "absent" }
+fn overlap(b: Box) -> string = match b.observations { case some(o) => match o.keyboardUndocked { case some(i) => `${i.top},${i.right},${i.bottom},${i.left}`, case none => "none" }, case none => "absent" }
+fn depth(b: Box) -> number = match b.keyboard { case some(k) => match k.occupancy { case some(r) => r.height, case none => -1 }, case none => -2 }
+fn docking(b: Box) -> string = match b.keyboard { case some(k) => match k.docked { case some(d) => (d ? "docked" : "free"), case none => "unknown" }, case none => "absent" }
+routes nav
+  home "/"
+component App
+  resource card = exactGeometry("card") as shape Box
+  view
+    main width="100%" height="100%" viewport-fit="cover" interactive-widget="overlays-content"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` position="absolute" inset=0 testId="owner"
+          column id="card" position="absolute" top=50 left=20 width=100 height=80
+          text `${describe(card)} ${overlap(card)} ${depth(card)}` testId="result"
+          text docking(card) testId="docking"
+"#,
+    );
+    let sample = sample_at(390., 844.);
+    let mut engine = CoreEngine::new(&plan, 1, host(sample.viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let owner = mounted(&mut engine, &scene, "owner");
+    let measured = |keyboard_kind, keyboard_frame| NativeBand {
+        available: 1,
+        keyboard_kind,
+        keyboard_frame,
+        ..Default::default()
+    };
+    let window = measured(3, [60., 100., 90., 70.]);
+    assert_eq!(
+        engine.resize_placed_chain(sample, 0., &[window]),
+        Verdict::Accepted
+    );
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(
+        node_text(&mut engine, &scene, "result"),
+        "60,100,90,70 0,60,30,0 0"
+    );
+    let report = OwnerSample {
+        width: 280.,
+        height: 180.,
+        cover: 1,
+        safe_area: SafeAreaInsets::default(),
+    };
+    let send = |engine: &mut CoreEngine, band, depth| {
+        engine.update_controller_chain(
+            owner,
+            report,
+            Some(depth),
+            [0.; 2],
+            Default::default(),
+            &[band],
+        )
+    };
+    for (kind, rect, depth, expected) in [
+        (0, [0.; 4], 0., "none none 0"),
+        (1, [0.; 4], 0., "20,130,100,0 0,0,0,0 0"),
+        (
+            3,
+            [-10.5, 40., 80., 40.],
+            0.,
+            "-10.5,40,80,40 30,0,0,49.5 0",
+        ),
+        (3, [20., 70., 100., 40.], 0., "20,70,100,40 0,0,0,0 0"),
+        (3, [40., 80., 30., 60.], 0., "40,80,30,60 0,0,50,0 0"),
+        (2, [-5., 205., 390., 250.], 0., "-5,205,390,250 0,0,0,0 0"),
+        (3, [130., 50., 40., 20.], 0., "130,50,40,20 0,0,0,0 0"),
+        (
+            2,
+            [-5., 100., 390., 250.],
+            80.,
+            "-5,100,390,250 0,0,30,0 80",
+        ),
+        (1, [0.; 4], 0., "20,130,100,0 0,0,0,0 0"),
+    ] {
+        let band = measured(kind, rect);
+        assert_eq!(send(&mut engine, band, depth), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(node_text(&mut engine, &scene, "result"), expected);
+        assert_eq!(
+            node_text(&mut engine, &scene, "docking"),
+            if kind == 2 { "docked" } else { "free" }
+        );
+        assert_eq!(send(&mut engine, band, depth), Verdict::Idle);
+    }
+    for bad in [
+        measured(4, [0.; 4]),
+        measured(1, [1.; 4]),
+        measured(3, [0., 0., -1., 40.]),
+        measured(2, [f32::NAN, 0., 80., 20.]),
+    ] {
+        assert_eq!(send(&mut engine, bad, 0.), Verdict::AppRefused);
+    }
+    assert_eq!(send(&mut engine, measured(1, [0.; 4]), 0.), Verdict::Idle);
+}
+
+#[test]
+fn geometry_keyboard_tracking_is_measured_independently_of_frame_and_depth() {
+    use exact_core_plan::NativeBand;
+    let plan = compile(
+        r#"
+type Edges = { top: bool, right: bool, bottom: bool, left: bool }
+type Tracking = { near: Edges?, away: Edges? }
+type Box = { keyboard: Tracking?, generation: number }
+fn flags(e: Edges?) -> string = match e { case some(v) => `${v.top ? "T" : "-"}${v.right ? "R" : "-"}${v.bottom ? "B" : "-"}${v.left ? "L" : "-"}`, case none => "none" }
+fn describe(b: Box) -> string = match b.keyboard { case some(k) => `${flags(k.near)} ${flags(k.away)}`, case none => "absent" }
+component App
+  resource card = exactGeometry("card") as shape Box
+  view
+    main viewport-fit="cover" width="100%" height="100%"
+      column id="card" width=100 height=80
+      text describe(card) testId="result"
+      text `${card.generation}` testId="generation"
+"#,
+    );
+    let sample = sample_at(390., 844.);
+    let mut engine = CoreEngine::new(&plan, 1, host(sample.viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    let mut band = NativeBand {
+        available: 1,
+        keyboard_kind: 1,
+        ..Default::default()
+    };
+    let mut last = String::new();
+    for (tracking, near, away, expected) in [
+        (0, 0, 0, "none none"),
+        (1, 0, 0, "---- ----"),
+        (1, 4, 1, "--B- T---"),
+        (1, 10, 5, "-R-L T-B-"),
+        (1, 9, 2, "T--L -R--"),
+        (0, 0, 0, "none none"),
+    ] {
+        band.keyboard_tracking = tracking;
+        band.keyboard_near = near;
+        band.keyboard_away = away;
+        assert_eq!(
+            engine.resize_placed_chain(sample, 0., &[band]),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(node_text(&mut engine, &scene, "result"), expected);
+        let generation = node_text(&mut engine, &scene, "generation");
+        assert_ne!(generation, last);
+        last = generation;
+        assert_eq!(
+            engine.resize_placed_chain(sample, 0., &[band]),
+            Verdict::Idle
+        );
+    }
+    // Only the edge states are requested. Moving the guide alone must leave
+    // the answer and its generation unchanged.
+    band.keyboard_kind = 3;
+    band.keyboard_frame = [50., 90., 200., 100.];
+    assert_eq!(
+        engine.resize_placed_chain(sample, 0., &[band]),
+        Verdict::Accepted
+    );
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_text(&mut engine, &scene, "generation"), last);
+    assert!(!NativeBand::valid_chain(&[NativeBand {
+        available: 1,
+        keyboard_tracking: 1,
+        ..Default::default()
+    }]));
+    for (present, near, away) in [(0, 1, 0), (0, 0, 2), (2, 0, 0), (1, 16, 0), (1, 0, 128)] {
+        band.keyboard_tracking = present;
+        band.keyboard_near = near;
+        band.keyboard_away = away;
+        assert_eq!(
+            engine.resize_placed_chain(sample, 0., &[band]),
+            Verdict::AppRefused
+        );
+    }
+}
+
+#[test]
+fn geometry_bar_tracks_the_adjoining_controller_even_inside_a_narrow_reader() {
+    use exact_core_plan::NativeBand;
+    let plan = compile(
+        r#"
+type Insets = { top: number, right: number, bottom: number, left: number }
+type Observed = { bar: Insets? }
+type Box = { observations: Observed?, generation: number }
+fn describe(b: Box) -> string = match b.observations { case some(o) => match o.bar { case some(v) => `${v.top} ${v.right} ${v.bottom} ${v.left}`, case none => "none" }, case none => "absent" }
+component App
+  resource card = exactGeometry("card") as shape Box
+  view
+    main viewport-fit="cover" width="100%" height="100%"
+      column id="card" position="absolute" top=100 left=126 width=32 height=32
+      text describe(card) testId="result"
+      text `${card.generation}` testId="generation"
+"#,
+    );
+    let sample = sample_at(390., 844.);
+    let mut engine = CoreEngine::new(&plan, 1, host(sample.viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    let mut band = NativeBand {
+        available: 1,
+        ..Default::default()
+    };
+    let mut last = String::new();
+    for (side, width, expected) in [
+        (0, 0., "none"),
+        (1, 0., "0 0 0 0"),
+        (2, 84.5, "0 0 0 84.5"),
+        (3, 84.5, "0 84.5 0 0"),
+        (3, 72., "0 72 0 0"),
+        (1, 0., "0 0 0 0"),
+        (0, 0., "none"),
+    ] {
+        band.bar_side = side;
+        band.bar_width = width;
+        assert_eq!(
+            engine.resize_placed_chain(sample, 0., &[band]),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(node_text(&mut engine, &scene, "result"), expected);
+        let generation = node_text(&mut engine, &scene, "generation");
+        assert_ne!(generation, last);
+        last = generation;
+        assert_eq!(
+            engine.resize_placed_chain(sample, 0., &[band]),
+            Verdict::Idle
+        );
+    }
+    for (side, width) in [
+        (0, 1.),
+        (1, 1.),
+        (2, 0.),
+        (3, -1.),
+        (4, 1.),
+        (2, f32::NAN),
+        (3, f32::INFINITY),
+    ] {
+        band.bar_side = side;
+        band.bar_width = width;
+        assert!(!NativeBand::valid_chain(&[band]));
+    }
+    band.bar_side = 2;
+    band.bar_width = 80.;
+    assert!(!NativeBand::valid_chain(&[band, band]));
+    band.available = 0;
+    assert!(!NativeBand::valid_chain(&[band]));
 }

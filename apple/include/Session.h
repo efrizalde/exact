@@ -137,9 +137,16 @@ int32_t exact_session_update_controller(void *, ExactContentOwnerId, const Exact
 typedef struct {
     ExactSafeAreaInsets reach, overlap, keyboard;
 } ExactScrollTerms;
-// Start cursor at zero. Report the mounted port's adjustment or pass null on detachment.
-bool exact_session_next_scroll_geometry(void *, size_t *cursor, ExactContentOwnerId *);
-int32_t exact_session_update_scroll_geometry(void *, uint64_t, ExactContentOwnerId, const ExactSafeAreaInsets *);
+typedef struct { float x, y, width, height; } ExactSegmentRect;
+typedef struct {
+    ExactSafeAreaInsets adjusted;
+    ExactSegmentRect frame, content;
+} ExactScrollMeasurement;
+// Start cursor at zero. Bits 0, 1 and 2 request adjustment, frame and content.
+// Bits 3 and 4 select the moving frame origin (x, y). Zero ends the walk.
+// Pass a null report on detachment.
+uint8_t exact_session_next_scroll_geometry(void *, size_t *cursor, ExactContentOwnerId *);
+int32_t exact_session_update_scroll_geometry(void *, uint64_t, ExactContentOwnerId, const ExactScrollMeasurement *);
 // Returns false without writing for an obsolete revision or a non-scroll node.
 bool exact_session_scroll_terms(void *, uint64_t, uint32_t, ExactScrollTerms *);
 // Scroll padding supplied by a matching window, owner or keyboard inset.
@@ -157,7 +164,6 @@ typedef struct {
 bool exact_session_navigation_clearance(void *, uint64_t, uint32_t, ExactNavigationClearance *);
 
 #ifdef NATIVE_HINTS
-typedef struct { float x, y, width, height; } ExactSegmentRect;
 typedef struct {
     uint8_t posture;
     uint8_t cols;
@@ -178,10 +184,16 @@ uint8_t exact_session_next_view_geometry(void *, size_t *cursor, ExactContentOwn
 int32_t exact_session_update_view_geometry(void *, uint64_t, ExactContentOwnerId, const ExactLayoutRegions *, const ExactSafeAreaInsets *);
 typedef struct {
     uint32_t relation;
-    uint16_t kinds, vertical_bar_edge;
+    uint16_t kinds;
+    uint8_t vertical_bar_edge, sidebar_available;
     uint32_t available;
     ExactSegmentRect frame;
     ExactSafeAreaInsets insets;
+    uint8_t keyboard_kind; // Unreported, resting, docked or floating on the first entry.
+    uint8_t keyboard_tracking, keyboard_near, keyboard_away; // Presence and two masks in top, right, bottom, left order.
+    ExactSegmentRect keyboard_frame; // Allocation coordinates, before clipping.
+    uint32_t bar_side; // Unreported, clear, left or right on the first entry.
+    float bar_width;
 } ExactNativeBand;
 int32_t exact_session_update_controller_chain(void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *, const ExactNativeBand *, size_t);
 // Submit a controller's regions in the same placement report as its safe area.

@@ -1,8 +1,7 @@
 tool_build = "cargo build --locked -p exact-cli --bin exact"
-prepare = "cargo rustc --locked --release --target wasm32-unknown-unknown --lib -p exact-web-motion --crate-type cdylib"
 check = "bun test web/tests/apple-gestures-parity.test.mjs web/tests/motion-gesture-e2e.test.mjs"
 
-builds = "Build the publisher and motion module before the gesture tests start their timers."
+builds = "Build the publisher once and let it select or compile motion.wasm for both gesture suites."
 exclusive = ["build-directory"]
 
 gate = false
