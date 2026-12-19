@@ -175,6 +175,7 @@ pub struct TerminalNodeMeta {
     pub has_press: bool,
     pub has_hover: bool,
     pub has_pan: bool,
+    pub has_drop: bool,
     pub sticky: bool,
     pub has_key: bool,
     pub has_submit: bool,
@@ -953,6 +954,32 @@ where
         )
     }
 
+    /// Files dropped on a node: its drop handler hears the
+    /// DragEvent with the dropped paths as file handles.
+    pub fn terminal_drop(
+        &mut self,
+        node: u32,
+        x: f64,
+        y: f64,
+        files: &[String],
+    ) -> Result<(), String> {
+        use exact_plan::Value;
+        let record = Value::record(vec![
+            Value::Number(x),
+            Value::Number(y),
+            Value::list(files.iter().map(|f| Value::str(f)).collect()),
+            Value::Bool(false),
+            Value::Bool(false),
+            Value::Bool(false),
+            Value::Bool(false),
+            Value::Number(x),
+            Value::Number(y),
+            Value::list(vec![Value::str("Files")]),
+            Value::list(Vec::new()),
+        ]);
+        self.companion_event(node, exact_plan::EventKind::Drop, Some(record))
+    }
+
     pub fn terminal_hover(&mut self, node: u32, entered: bool) -> Result<(), String> {
         self.companion_event(
             node,
@@ -1153,6 +1180,7 @@ where
                             exact_plan::EventKind::Press => meta.has_press = true,
                             exact_plan::EventKind::Hover => meta.has_hover = true,
                             exact_plan::EventKind::Pan => meta.has_pan = true,
+                            exact_plan::EventKind::Drop => meta.has_drop = true,
                             exact_plan::EventKind::Key => meta.has_key = true,
                             exact_plan::EventKind::Submit => meta.has_submit = true,
                             _ => {}

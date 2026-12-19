@@ -61,6 +61,17 @@ where
         self.settle()
     }
 
+    /// Files dropped at a point: the topmost control there hears
+    /// the drop, where it declares a drop handler.
+    pub fn drop_files(&mut self, x: f32, y: f32, files: &[String]) -> Result<(), String> {
+        let Some(node) = self.hit(x, y) else {
+            return Ok(());
+        };
+        self.engine.terminal_drop(node, x as f64, y as f64, files)?;
+        self.posted = true;
+        self.settle()
+    }
+
     pub fn pointer_up(&mut self, x: f32, y: f32) -> Result<(), String> {
         self.pan_at = None;
         match self.pressed.take() {

@@ -438,7 +438,7 @@ impl Links {
                         .then_some(Lower::Metadata)
                 })
                 .or_else(|| ((uikit || appkit || host == AdmissionHost::Windows) && matches!(key, "handlers.event.pan" | "handlers.event.pancancel")).then_some(Lower::Metadata))
-                .or_else(|| metadata(host == AdmissionHost::Windows && matches!(key, "handlers.event.paste" | "handlers.event.selectionchange")))
+                .or_else(|| metadata(host == AdmissionHost::Windows && matches!(key, "handlers.event.paste" | "handlers.event.selectionchange" | "handlers.event.drop" | "handlers.event.dragenter" | "handlers.event.dragover" | "handlers.event.dragleave" | "handlers.drop-target")))
                 .or_else(|| metadata(matches!(host, AdmissionHost::Gtk | AdmissionHost::Windows) && key.strip_prefix("command.").and_then(text_method).is_some()))
                 .or_else(|| metadata(host == AdmissionHost::Windows && key == "command.showOpenFilePicker"))
                 .or_else(|| (SELECT & CARRIED != 0).then(|| support::screen(host, key, self.property_mask)).flatten())

@@ -278,6 +278,8 @@ pub enum Input {
     Char(char),
     /// Clipboard text (Ctrl+V): appended to the focused field.
     Paste(String),
+    /// Files dropped on the window at client coordinates.
+    DropFiles(i32, i32, Vec<String>),
     Expose,
     Tick,
     Close,
@@ -704,6 +706,10 @@ fn dispatch_frame<
                 host.paste_text(field, &text, &[])?;
                 host.notify_selection(field)?;
             }
+        }
+        Input::DropFiles(px, py, files) => {
+            let (x, y) = position(host, view.as_deref(), px, py);
+            host.drop_files(x, y, &files)?;
         }
         Input::Close => return Ok(false),
         // A tick is the mailbox wake: settle delivers async
@@ -1214,6 +1220,7 @@ mod fetch_paste_tests {
              \x20 state pasted = \"none\"\n\
              \x20 state caret = -1\n\
              \x20 state width = 100\n\
+             \x20 state dropped = \"none\"\n\
              \x20 action editDraft(v: string)\n\
              \x20   draft = v\n\
              \x20 action onPaste(e: ClipboardEvent)\n\
@@ -1222,11 +1229,15 @@ mod fetch_paste_tests {
              \x20   caret = e.selectionStart\n\
              \x20 action resize(dx: number, dy: number)\n\
              \x20   width = width + dx\n\
+             \x20 action onDrop(e: DragEvent)\n\
+             \x20   dropped = e.files.join(\",\")\n\
              \x20 view\n\
              \x20   column\n\
              \x20     textarea value=draft input=editDraft paste=onPaste \
              selectionchange=onCaret testId=\"composer\" aria-label=\"Message\" height=60\n\
              \x20     column width=\"6px\" height=40 pan=resize testId=\"grip\" aria-label=\"Resize\"\n\
+             \x20     column height=40 drop=onDrop dragenter=onDrop testId=\"zone\" aria-label=\"Drop\"\n\
+             \x20     text dropped testId=\"dropped\"\n\
              \x20     text pasted testId=\"pasted\"\n\
              \x20     text caret testId=\"caret\"\n\
              \x20     text width testId=\"width\"\n",
@@ -1281,5 +1292,17 @@ mod fetch_paste_tests {
             .dispatch(Input::Up(grip.x + 32, grip.y + 4), &mut show)
             .unwrap();
         assert_eq!(display.host.text("width").as_deref(), Some("130"));
+        // Drop a file on the zone: the handler hears its path.
+        let zone = rect_of(&display, "zone");
+        display
+            .dispatch(
+                Input::DropFiles(zone.x + 4, zone.y + 4, vec!["C:\\tmp\\a.txt".into()]),
+                &mut show,
+            )
+            .unwrap();
+        assert_eq!(
+            display.host.text("dropped").as_deref(),
+            Some("C:\\tmp\\a.txt")
+        );
     }
 }

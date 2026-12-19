@@ -71,6 +71,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Controls_Dialogs",
+    "Win32_UI_Shell",
 ] }
 
 [dev-dependencies]

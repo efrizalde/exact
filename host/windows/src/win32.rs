@@ -15,7 +15,10 @@ use windows_sys::{
         Graphics::Gdi::*,
         System::{DataExchange::*, Memory::*},
         System::{LibraryLoader::GetModuleHandleW, Ole::*},
-        UI::{Controls::Dialogs::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        UI::{
+            Controls::Dialogs::*, HiDpi::*, Input::KeyboardAndMouse::*, Shell::*,
+            WindowsAndMessaging::*,
+        },
     },
 };
 
@@ -137,6 +140,7 @@ unsafe fn window(
     if hwnd.is_null() {
         return Err(error("CreateWindowExW"));
     }
+    DragAcceptFiles(hwnd, 1);
     let result = initial_size(hwnd).and_then(|()| pump(hwnd));
     DestroyWindow(hwnd);
     UnregisterClassW(class.lpszClassName, class.hInstance);
@@ -264,6 +268,23 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     let x = lparam as i16 as i32;
     let y = (lparam >> 16) as i16 as i32;
     match message {
+        WM_DROPFILES => {
+            let drop = wparam as HDROP;
+            let mut point = POINT::default();
+            DragQueryPoint(drop, &mut point);
+            let count = DragQueryFileW(drop, u32::MAX, null_mut(), 0);
+            let mut files = Vec::new();
+            for index in 0..count {
+                let len = DragQueryFileW(drop, index, null_mut(), 0);
+                let mut buf = vec![0u16; len as usize + 1];
+                DragQueryFileW(drop, index, buf.as_mut_ptr(), buf.len() as u32);
+                files.push(String::from_utf16_lossy(&buf[..len as usize]));
+            }
+            DragFinish(drop);
+            if !files.is_empty() {
+                post(Input::DropFiles(point.x, point.y, files));
+            }
+        }
         WM_CLOSE => post(Input::Close),
         WM_QUERYENDSESSION => return 1,
         WM_ENDSESSION if wparam != 0 => post(Input::Close),
