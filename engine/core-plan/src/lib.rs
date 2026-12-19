@@ -468,10 +468,14 @@ impl Links {
             {
                 return Some(Lower::Metadata);
             }
+            #[cfg(any(not(exact_core_product), exact_delivery_check))]
+            if host == AdmissionHost::UIKit && key == DELIVERY_CHECK_KEY {
+                return Some(Lower::Metadata);
+            }
             #[cfg(feature = "gtk-live")]
             if host == AdmissionHost::Gtk
                 && self.native.is_some_and(|tables| tables.live_delivery)
-                && key == "command.deliveryCheck"
+                && key == DELIVERY_CHECK_KEY
             {
                 return Some(Lower::Metadata);
             }
@@ -621,6 +625,7 @@ impl Links {
 pub mod lists;
 mod rows;
 mod support;
+pub use support::{DELIVERY_CHECK, DELIVERY_CHECK_KEY};
 mod tags;
 mod terminal;
 mod translate;

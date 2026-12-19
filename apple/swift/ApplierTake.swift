@@ -57,6 +57,7 @@ extension SessionView {
     #endif
     guard acknowledgement == nil, let session = session else {
       drainHapticCommands(self)
+      drainDeliveryChecks(self)
       drainClipboardWrites(self)
       rearmWakeIfClock()
       return
@@ -78,6 +79,7 @@ extension SessionView {
       let queuedEdits = fieldEditsQueued(session)
     #endif
     drainHapticCommands(self)
+    drainDeliveryChecks(self)
     drainClipboardWrites(self)
     syncScreenRequests(self)
     guard let raw = taken else {
@@ -445,6 +447,7 @@ extension SessionView {
           self.take()
         } else {
           drainHapticCommands(self)
+          drainDeliveryChecks(self)
           drainClipboardWrites(self)
           if ready && accepted { self.drainWorldCommands() }
         }
@@ -473,6 +476,7 @@ extension SessionView {
 private func markDeliveryFirstPixel<T: UIView>(_: T) {}
 @inline(__always)
 private func pumpIbexCarrier<T: UIView>(_: T) -> Bool { false }
+@inline(__always) private func drainDeliveryChecks<T: UIView>(_: T) {}
 @inline(__always) private func drainHapticCommands<T: UIView>(_: T) {}
 @MainActor @inline(__always)
 private func resumeImageLoadHost<T: UIView>(_: T) {}

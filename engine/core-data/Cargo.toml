@@ -12,4 +12,4 @@ exact-core-eval = { path = "../core-eval" }
 exact-plan = { path = "../../plan" }
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_core_no_std)', 'cfg(exact_core_product)', 'cfg(exact_host_appkit)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_core_no_std)', 'cfg(exact_core_product)', 'cfg(exact_delivery_check)', 'cfg(exact_host_appkit)'] }

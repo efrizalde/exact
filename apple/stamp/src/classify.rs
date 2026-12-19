@@ -596,6 +596,26 @@ fn module_link(plan: &Plan, reasons: &[NativeReason]) -> bool {
     })
 }
 
+/// Stamped and resident hosts cannot link the app's signed bootstrap.
+pub fn unlinked_delivery(plan: &Plan) -> Option<(&'static str, &'static str)> {
+    let key =
+        if exact_core_plan::any_command(plan, |name, _| name == exact_core_plan::DELIVERY_CHECK) {
+            exact_core_plan::DELIVERY_CHECK_KEY
+        } else if plan.resources.iter().any(|row| {
+            plan.str(row.source) == "exactDelivery"
+                && plan
+                    .type_(row.ty)
+                    .fields
+                    .iter()
+                    .any(|id| plan.str(plan.field(id).name) == "checkStatus")
+        }) {
+            "resource.exactDelivery"
+        } else {
+            return None;
+        };
+    Some((key, "To use deliveryCheck() or checkStatus on iOS, add a signed delivery.json beside app.contract and build a standalone app."))
+}
+
 /// An initial end position requires a host that answers placement requests
 /// (LLP 1172.002.001). Following later appends is independent.
 pub fn unlinked_list_placement(plan: &Plan) -> Option<(&'static str, &'static str)> {
@@ -686,6 +706,7 @@ fn classify_plan(
         contract_reason(reasons, "uikit_popover_unsupported", message);
     }
     for (kind, check) in [
+        ("delivery_check_unlinked", unlinked_delivery(plan)),
         ("list_placement_unlinked", unlinked_list_placement(plan)),
         ("orientationlock_unlinked", unlinked_orientationlock(plan)),
         ("wakelock_unlinked", unlinked_wakelock(plan)),

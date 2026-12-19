@@ -254,6 +254,11 @@ pub fn check_ios_plan(
     if let Err(message) = crate::build::clipboard::select(plan, &manifest.json, standalone) {
         refusals.push(app_error(Some("command.copyText".into()), message, None));
     }
+    if let Some((key, message)) =
+        crate::build::delivery::check_ios(plan, || crate::build::delivery::configured(app_dir))
+    {
+        refusals.push(app_error(Some(key.into()), message, None));
+    }
     let mut check = |refusal: Option<(&str, &str)>| {
         if let Some((key, message)) = refusal {
             refusals.push(app_error(Some(key.into()), message.into(), None));

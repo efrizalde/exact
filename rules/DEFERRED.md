@@ -120,6 +120,11 @@ Without one of the two, a reviewer refuses the change.
   in the default `en-US` locale. Explicit fraction digits, other styles and
   other format locales remain deferred for live calls.
 
+- **Manual iOS update checks** (LLP 1207 D8, LLP 1172.014 E8), granted 2026-12-18 under the owner's delegation, pending ratification.
+  The food log settings screen can call `deliveryCheck()` when the app
+  links signed delivery. It reads the result through `exactDelivery()`.
+  The host keeps the installed origin and the next-launch policy.
+
 - **Request counts and header presence in authored tests** (LLP 1172.025.000 §1.1). Granted on
   2026-12-18 under the owner's delegation for the backlog run, pending the
   owner's ratification. A hostless test may count HTTP requests by URL

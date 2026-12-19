@@ -1,6 +1,7 @@
 import UIKit
 
 final class SceneAdmissionObserver {
+  private var deliveryRevision: UInt64?
   private var rotating = false
   private var portraitRequested = false
   private var rotationError: String?
@@ -32,6 +33,20 @@ final class SceneAdmissionObserver {
   #endif
 
   func read(_ observer: FrameObserver, _ controller: ScreenController, _ name: String) -> Bool {
+    if name.hasPrefix("delivery-"), let session = controller.sessions.first {
+      let press = observer.document(name + ".press")
+      if FileManager.default.fileExists(atPath: press.path),
+        let button = control("Check Now", in: session)
+      {
+        try? FileManager.default.removeItem(at: press)
+        button.sendActions(for: .touchUpInside)
+      }
+      if let revision = session.snapshot?.header.revision, revision != deliveryRevision {
+        deliveryRevision = revision
+        observer.write(name, controller)
+      }
+      return true
+    }
     guard CommandLine.arguments.contains("--scene-admission") else { return false }
     guard let window = controller.view.window else { return true }
     #if VIEWPORT

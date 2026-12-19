@@ -36,6 +36,8 @@ struct PublishedMeta {
     wakelock: Option<exact_apple_session::WakeRecord>,
     #[cfg(any(test, feature = "worker-haptics"))]
     haptics: Vec<u8>,
+    #[cfg(exact_delivery_check)]
+    delivery_check: bool,
     #[cfg(feature = "clipboard-writer")]
     clipboard: Vec<String>,
     #[cfg(not(exact_host_appkit))]
@@ -122,6 +124,8 @@ impl SharedClock {
 enum WorkerSignal {
     #[cfg(exact_button_metrics)]
     Buttons(exact_apple_session::button_metrics::Snapshot),
+    #[cfg(exact_delivery_check)]
+    Delivery(u8, u64, bool),
     Deadline(ArmedDeadline, f64),
     #[cfg(exact_wall_clock)]
     WallClock,
@@ -271,6 +275,10 @@ impl WorkerCore {
                             Ok(()) => Verdict::Accepted,
                             Err(_) => Verdict::CommitRefused,
                         }
+                    }
+                    #[cfg(exact_delivery_check)]
+                    Some(WorkerSignal::Delivery(status, seq, staged)) => {
+                        self.loaded.engine.delivery_checked(status, seq, staged)
                     }
                     Some(WorkerSignal::Deadline(arm, now_ms)) => {
                         self.loaded.engine.post_deadline(arm, now_ms)

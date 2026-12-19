@@ -55,6 +55,7 @@ pub(super) struct Selected {
     gestures: bool,
     ibex_carrier: bool,
     worker_haptics: bool,
+    pub(super) delivery_check: bool,
     pub(super) clipboard_writer: bool,
     /// The plan binds `wakelock`: the archive compiles its holders (`exact_wakelock`) and
     /// the app links `Wakelock.swift`.
@@ -212,6 +213,7 @@ impl Selected {
             gestures: false,
             ibex_carrier: false,
             worker_haptics: false,
+            delivery_check: false,
             clipboard_writer: false,
             wakelock: false,
             orientationlock: false,
@@ -584,6 +586,7 @@ impl Selected {
             app_modules: self.packages.calls,
             app_module_views: self.packages.local_views(),
             worker_haptics: self.worker_haptics,
+            delivery_check: self.delivery_check,
             clipboard_writer: self.clipboard_writer,
             wakelock: self.wakelock,
             orientationlock: self.orientationlock,
@@ -864,6 +867,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
     if let Some(links) = links {
         flags.extend(["--cfg", SELECTS]);
         for (enabled, flag) in [
+            (plan.delivery_check, "exact_delivery_check"),
             (plan.button_metrics, "exact_button_metrics"),
             (plan.wall_clock, "exact_wall_clock"),
             (plan.select_control, "exact_select_control"),
@@ -1019,6 +1023,7 @@ pub struct CoreArchivePlan {
     pub app_modules: bool,
     pub app_module_views: bool,
     pub worker_haptics: bool,
+    pub delivery_check: bool,
     pub clipboard_writer: bool,
     pub wakelock: bool,
     pub orientationlock: bool,

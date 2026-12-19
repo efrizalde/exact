@@ -225,6 +225,15 @@ entry!(exact_account_view_take(v) -> *mut c_void {
         .map_or(std::ptr::null_mut(), |revision| Box::into_raw(Box::new(revision)).cast())
 });
 
+entry!(exact_account_view_take_delivery_check(v) -> bool {
+    let mount = v.mount;
+    v.origin().engine_for(mount).is_ok_and(|engine| engine.take_delivery_check())
+});
+
+entry!(exact_account_view_delivery_checked(v, status: u8, seq: u64, staged: bool) -> bool {
+    v.verdict("check the delivery state", |engine| engine.delivery_checked(status, seq, staged), &[Verdict::Accepted])
+});
+
 entry!(exact_account_view_take_haptics(v, context: *mut c_void, emit: exact_apple_session::HapticEmit) -> () {
     let mount = v.mount;
     if let (Some(emit), Ok(engine)) = (emit, v.origin().engine_for(mount)) {

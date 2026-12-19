@@ -37,10 +37,6 @@ private final class WindowDelivery {
   WindowDelivery.current()?.plan
 }
 
-func markDeliveryFirstPixel(_ view: SessionView) {
-  DeliveryHost.attached(to: view)?.notifyFirstPixelAndScheduleHealth()
-}
-
 func closeDeliveryHost(_ view: SessionView) {
   // Windows borrow the launch. Closing one must not cancel another's health check.
   DeliveryHost.attach(nil, to: view)

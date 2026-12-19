@@ -27,7 +27,6 @@ func prepareDeliveryHost(_ view: SessionView) {
 func loadDeliveryPlan(_ view: SessionView) -> Data? {
   DeliveryHost.loadPlan(attachedTo: view)
 }
-func markDeliveryFirstPixel(_ view: SessionView) { DeliveryHost.attached(to: view)?.notifyFirstPixelAndScheduleHealth() }
 func closeDeliveryHost(_ view: SessionView) { DeliveryHost.detach(from: view) }
 ";
 

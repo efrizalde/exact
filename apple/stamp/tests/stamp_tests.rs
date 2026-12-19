@@ -495,6 +495,16 @@ fn delivery_bootstrap_selects_per_app_link() {
         }),
     };
     assert!(classify(&request).unwrap().stampable);
+    fs::write(
+        app.path().join("app.contract"),
+        "component App:\n  action check:\n    deliveryCheck()\n  view:\n    button \"Check\" press=check\n",
+    ).unwrap();
+    let unlinked = classify(&request).unwrap();
+    assert!(!unlinked.stampable);
+    assert!(unlinked
+        .native_reasons
+        .iter()
+        .any(|r| r.kind == "delivery_check_unlinked"));
     fs::write(app.path().join("delivery.json"), b"{}").unwrap();
     let classified = classify(&request).unwrap();
     assert!(!classified.stampable);

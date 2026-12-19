@@ -459,5 +459,7 @@ admission! {
     }
 }
 
+// Only a signed UIKit product or a live GTK presenter has an updater.
+const DELIVERY_CHECK: &str = "deliveryCheck";
 // This command changes layout in the action's own turn.
 const ROOT_FONT_COMMAND: &str = "setRootFontSize";

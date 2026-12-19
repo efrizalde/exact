@@ -273,6 +273,32 @@ where
         Ok(())
     }
 
+    /// A check has no arguments. All requests in a turn join the same transfer.
+    pub fn take_delivery_check(&mut self) -> bool {
+        self.session.as_mut().is_some_and(|session| {
+            !session
+                .drain_command_overloads(|name, n| {
+                    name == exact_core_plan::DELIVERY_CHECK && n == 0
+                })
+                .is_empty()
+        })
+    }
+
+    pub fn delivery_checked(&mut self, status: u8, seq: u64, staged: bool) -> Verdict {
+        if !DATA {
+            return Verdict::Accepted;
+        }
+        match self.try_update_host_facts(|facts| {
+            facts.delivery.check_status = status;
+            facts.delivery.seq = seq;
+            facts.delivery.staged = staged;
+            Ok(())
+        }) {
+            Ok(()) => Verdict::Accepted,
+            Err(_) => Verdict::CommitRefused,
+        }
+    }
+
     /// Deliver each committed clipboard argument in action order.
     pub fn take_clipboard_writes(&mut self, mut write: impl FnMut(&str)) {
         if let Some(session) = self.session.as_mut() {

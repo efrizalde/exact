@@ -23,6 +23,7 @@ bool exact_delivery_suspend(void *);
 bool exact_delivery_resume(void *);
 bool exact_delivery_abandon(void *);
 bool exact_delivery_reject_launch(void *);
+uint64_t exact_delivery_launch_sequence(const void *);
 bool exact_delivery_is_staged(const void *);
 bool exact_delivery_has_boot_attempt(const void *);
 bool exact_delivery_report_unhealthy(void *, const uint8_t *, size_t, uint64_t, const uint8_t **, size_t *);

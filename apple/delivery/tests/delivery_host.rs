@@ -2,13 +2,13 @@ use exact_apple_delivery::{
     activate_with_clock, apply_update_with_clock, exact_delivery_abandon, exact_delivery_activate,
     exact_delivery_apply_update, exact_delivery_close, exact_delivery_crash_marker_mark,
     exact_delivery_crash_marker_release, exact_delivery_crash_marker_retain, exact_delivery_error,
-    exact_delivery_has_boot_attempt, exact_delivery_is_staged, exact_delivery_mark_abnormal_exit,
-    exact_delivery_mark_clean_exit, exact_delivery_mark_first_pixel, exact_delivery_mark_healthy,
-    exact_delivery_open, exact_delivery_open_asset, exact_delivery_open_bootstrap,
-    exact_delivery_open_with_prior, exact_delivery_reject_launch, exact_delivery_report_unhealthy,
-    exact_delivery_resume, exact_delivery_stage_blob_file, exact_delivery_stage_metadata,
-    exact_delivery_status, exact_delivery_suspend, BootstrapTrust, HostConfig, SignedUpdateBundle,
-    SignedUpdateMetadata,
+    exact_delivery_has_boot_attempt, exact_delivery_is_staged, exact_delivery_launch_sequence,
+    exact_delivery_mark_abnormal_exit, exact_delivery_mark_clean_exit,
+    exact_delivery_mark_first_pixel, exact_delivery_mark_healthy, exact_delivery_open,
+    exact_delivery_open_asset, exact_delivery_open_bootstrap, exact_delivery_open_with_prior,
+    exact_delivery_reject_launch, exact_delivery_report_unhealthy, exact_delivery_resume,
+    exact_delivery_stage_blob_file, exact_delivery_stage_metadata, exact_delivery_status,
+    exact_delivery_suspend, BootstrapTrust, HostConfig, SignedUpdateBundle, SignedUpdateMetadata,
 };
 use exact_delivery::{encode_hex, BinaryEnvelope, Blob, BundleManifest, DeliveryBootstrap, Schema};
 use ring::signature::{Ed25519KeyPair, KeyPair};
@@ -737,6 +737,11 @@ fn apple_delivery_c_abi_lifecycle_crash_marker_rollback_and_seeded_refusals() {
             manifest_sha.as_ptr(),
             manifest_sha.len()
         ));
+        assert_eq!(
+            exact_delivery_launch_sequence(h),
+            0,
+            "activation keeps the embedded plan running"
+        );
         exact_delivery_close(h);
     }
 
@@ -749,6 +754,7 @@ fn apple_delivery_c_abi_lifecycle_crash_marker_rollback_and_seeded_refusals() {
         let status: serde_json::Value = serde_json::from_slice(read_c_bytes(p, n)).unwrap();
         assert_eq!(status["kind"], "staged");
         assert_eq!(status["sequence"], 2);
+        assert_eq!(exact_delivery_launch_sequence(h), 2);
         if resume_first {
             assert!(exact_delivery_suspend(h));
             assert!(exact_delivery_resume(h));

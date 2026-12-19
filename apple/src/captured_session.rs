@@ -63,6 +63,28 @@ macro_rules! core_entries {
         ) -> bool {
             $crate::exact_session_orientationlock(raw, sample, out)
         }
+        /// # Safety
+        /// The session is live and exclusive.
+        #[cfg(not(exact_apple_canvas))]
+        #[export_name = concat!($prefix, "take_delivery_check")]
+        pub unsafe extern "C" fn exact_session_take_delivery_check(
+            raw: *mut $crate::Session,
+        ) -> bool {
+            $crate::exact_session_take_delivery_check(raw)
+        }
+        /// # Safety
+        /// The session is live and exclusive.
+        #[cfg(not(exact_apple_canvas))]
+        #[export_name = concat!($prefix, "delivery_checked")]
+        pub unsafe extern "C" fn exact_session_delivery_checked(
+            raw: *mut $crate::Session,
+            status: u8,
+            seq: u64,
+            staged: bool,
+        ) -> bool {
+            $crate::exact_session_delivery_checked(raw, status, seq, staged)
+        }
+
         // Canvas drains haptics from its drawing session through the unprefixed entry.
         #[cfg(not(exact_apple_canvas))]
         #[export_name = concat!($prefix, "take_haptics")]

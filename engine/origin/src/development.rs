@@ -44,6 +44,14 @@ impl Collecting {
         closed
     }
 
+    pub fn take_delivery_check(&mut self) -> bool {
+        self.engine.take_delivery_check()
+    }
+
+    pub fn delivery_checked(&mut self, status: u8, seq: u64, staged: bool) -> Verdict {
+        self.dispatch(|engine| engine.delivery_checked(status, seq, staged))
+    }
+
     /// Drain committed feedback from the collection's current engine.
     pub fn take_haptics(&mut self, emit: impl FnMut(u8)) {
         self.engine.take_haptics(emit);

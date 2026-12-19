@@ -256,7 +256,8 @@ fn inspect(
     let placement = exact_apple_stamp::classify::unlinked_list_placement(plan);
     let wake = exact_apple_stamp::classify::unlinked_wakelock(plan);
     let orientation = exact_apple_stamp::classify::unlinked_orientationlock(plan);
-    for (_, message) in [command, placement, wake, orientation]
+    let delivery = exact_apple_stamp::classify::unlinked_delivery(plan);
+    for (_, message) in [command, placement, wake, orientation, delivery]
         .into_iter()
         .flatten()
     {

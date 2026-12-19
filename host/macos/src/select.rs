@@ -107,6 +107,7 @@ selection_flags! {
         app_modules: false,
         app_module_views: false,
         worker_haptics: false,
+        delivery_check: false,
         wakelock: false,
         orientationlock: false,
         clipboard_writer: false,
@@ -568,7 +569,6 @@ pub(crate) fn select_with_modules(
         || pointer_or_field_keys;
     let scroll = selection::native(plan, "Scroll");
     let field = selection::native(plan, "Field");
-    let textarea = selection::textarea(plan);
     let tier2 = selection::needs_tier2_text(plan);
     let test_identifiers = selection::test_identifiers(plan);
     let router = plan.router.is_some();
@@ -588,13 +588,12 @@ pub(crate) fn select_with_modules(
         None => "session",
     };
     let catalogue = scene_catalogue(vectors, scene_admission, native_hints, typography, images);
-    let development = !release;
     let ibex_carrier = (!config.store || !config.store_sources.is_empty())
         && exact_core_plan::has_app_sources(plan);
     let mut archive_plan = CoreArchivePlan {
         target: macos_target_triple().to_owned(),
         deployment_target: Some(config.minimum_os.clone()),
-        development,
+        development: !release,
         catalogue,
         piece: piece.to_owned(),
         images,
@@ -618,6 +617,7 @@ pub(crate) fn select_with_modules(
         app_modules,
         app_module_views: local_views,
         worker_haptics: false,
+        delivery_check: false,
         wakelock: exact_core_plan::wakelock_required(plan),
         orientationlock: false,
         clipboard_writer: exact_core_plan::clipboard_writer_required(plan),
@@ -738,7 +738,7 @@ pub(crate) fn select_with_modules(
         field,
         recipient_fields: text_input_has(PropId::Multiple),
         markdown_editor,
-        textarea,
+        textarea: selection::textarea(plan),
         growing_textarea,
         form_controls,
         tab_strips: plan_uses_segments(plan, "tablist", "tab", PropId::AccessibilitySelected),

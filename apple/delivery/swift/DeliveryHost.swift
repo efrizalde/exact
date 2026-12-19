@@ -45,17 +45,22 @@ private final class DeliveryCancelGate: @unchecked Sendable {
 /// goes to memory (small metadata) or, chunk by chunk, to a file (blobs).
 private final class BoundedDeliveryFetcher: NSObject, URLSessionDataDelegate, @unchecked Sendable {
   private let maxBytes: Int
+  private let metadata: Bool
   private let sinkLock = NSLock()
   private var sink: FileHandle?
   private var sinkClosed = false
   private var buffer = Data()
   private var received = 0
-  private var failure: NSError?
+  private var failure: Error?
+  struct NoMetadata: LocalizedError {
+    var errorDescription: String? { "delivery fetch returned HTTP 404" }
+  }
   private var finished = false
   private let semaphore = DispatchSemaphore(value: 0)
 
   private init(maxBytes: Int, sink: FileHandle?) {
     self.maxBytes = maxBytes
+    metadata = sink == nil
     self.sink = sink
   }
 
@@ -183,7 +188,11 @@ private final class BoundedDeliveryFetcher: NSObject, URLSessionDataDelegate, @u
     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
   ) {
     if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-      failure = Self.err("delivery fetch returned HTTP \(http.statusCode)")
+      if metadata && http.statusCode == 404 {
+        failure = NoMetadata()
+      } else {
+        failure = Self.err("delivery fetch returned HTTP \(http.statusCode)")
+      }
       completionHandler(.cancel)
       return
     }
@@ -254,6 +263,11 @@ public final class DeliveryHost: @unchecked Sendable {
   private let marker: UnsafeMutableRawPointer?
   /// The configured update origin, checked once after first pixel.
   public let origin: URL?
+  enum CheckStatus: Sendable { case idle, checking, current, selected, failed }
+  typealias Report = @MainActor @Sendable (CheckStatus, UInt64, Bool) -> Void
+  private var observers: [ObjectIdentifier: Report] = [:]
+  private var status = CheckStatus.idle
+  private var staged = false
   private var checkedLaunch = false
   private var firstPixelRequested = false
   private var healthTimer: DispatchWorkItem?
@@ -379,6 +393,10 @@ public final class DeliveryHost: @unchecked Sendable {
   }
 
   public static func attach(_ host: DeliveryHost?, to owner: AnyObject) {
+    if let previous = attached(to: owner), previous !== host {
+      let id = ObjectIdentifier(owner)
+      previous.queue.async { [weak previous] in previous?.observers[id] = nil }
+    }
     objc_setAssociatedObject(owner, key, host, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
   }
 
@@ -664,6 +682,52 @@ public final class DeliveryHost: @unchecked Sendable {
       metadataURL: metadataURL, blobsBaseURL: blobsBaseURL, nowClock: { nowUnixSeconds })
   }
 
+  /// Each window observes the launch it borrowed. A window opened later receives
+  /// the last result even when the automatic check has already completed.
+  func observeChecks(_ owner: AnyObject, report: @escaping Report) {
+    let id = ObjectIdentifier(owner)
+    queue.async { [weak self] in
+      guard let self, let h = self.raw, self.observers[id] == nil else { return }
+      self.observers[id] = report
+      if self.status != .idle {
+        self.publish(report, h)
+      }
+    }
+  }
+
+  private func publish(_ report: @escaping Report, _ h: UnsafeMutableRawPointer) {
+    let sequence = exact_delivery_launch_sequence(h)
+    DispatchQueue.main.async { [status, staged] in report(status, sequence, staged) }
+  }
+
+  func checkForUpdate() {
+    queue.async { [weak self] in self?.beginCheck() }
+  }
+
+  // The first pixel and manual requests share this latch on the delivery queue.
+  private func beginCheck() {
+    guard firstPixelRequested, status != .checking, let h = raw, let origin else { return }
+    status = .checking
+    for report in observers.values { publish(report, h) }
+    fetchAndApplyUpdate(from: origin) { [weak self] result in
+      guard let self else { return }
+      self.queue.async { [weak self] in
+        guard let self, let h = self.raw else { return }
+        switch result {
+        case .success(let sequence):
+          self.staged = sequence != exact_delivery_launch_sequence(h)
+          self.status = self.staged ? .selected : .current
+        case .failure(is BoundedDeliveryFetcher.NoMetadata):
+          self.status = .current
+        case .failure:
+          self.status = .failed
+        }
+        for report in self.observers.values { self.publish(report, h) }
+      }
+      self.onUpdate?(result)
+    }
+  }
+
   /// Marks first pixel once, schedules the 30-second stability mark, and starts one
   /// background update check from the configured origin. Later calls return at once while
   /// a request is in flight or after first pixel has been recorded; a transient failure
@@ -687,9 +751,7 @@ public final class DeliveryHost: @unchecked Sendable {
       }
       self.healthTimer = work
       self.queue.asyncAfter(deadline: .now() + Self.stabilityDelaySeconds, execute: work)
-      if let origin = self.origin {
-        self.fetchAndApplyUpdate(from: origin) { [weak self] result in self?.onUpdate?(result) }
-      }
+      self.beginCheck()
     }
   }
 

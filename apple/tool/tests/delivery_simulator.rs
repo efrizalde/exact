@@ -294,25 +294,53 @@ fn delivered_hello(app: &Path, root_text: &str, origin: &str, time_floor: u64) -
     for name in ["app.contract", "app.json"] {
         fs::copy(hello.join(name), app.join(name)).unwrap();
     }
+    write_bootstrap(app, root_text, origin, time_floor);
+    build::build_app_from(OPTIONS, "delivery-hello", &app.join("app.contract"))
+        .unwrap_or_else(|e| panic!("delivered Hello: {e}"))
+}
+
+fn write_bootstrap(app: &Path, root_text: &str, origin: &str, time_floor: u64) {
     let bootstrap = json!({
         "domain": DOMAIN, "channel": CHANNEL, "origin": origin, "root_version": 1,
         "root_text": root_text, "time_floor": time_floor, "target": TARGET,
         "runtime_abi": 1, "plan_format": 1, "schema_version": 1,
     });
     fs::write(app.join("delivery.json"), bootstrap.to_string()).unwrap();
-    build::build_app_from(OPTIONS, "delivery-hello", &app.join("app.contract"))
-        .unwrap_or_else(|e| panic!("delivered Hello: {e}"))
 }
 
 /// One launch: its PID, the tree it wrote and the files its standard output and error go to.
 struct Launch {
     pid: i32,
     tree: Value,
+    tree_path: PathBuf,
     stdout: PathBuf,
     stderr: PathBuf,
 }
 
 impl Launch {
+    fn press(&self) {
+        fs::write(self.tree_path.with_extension("press"), []).unwrap();
+    }
+
+    fn screen(&self, expected: &str) -> Vec<String> {
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            let tree: Value = serde_json::from_slice(&fs::read(&self.tree_path).unwrap()).unwrap();
+            let mut texts = Vec::new();
+            collect_texts(&tree["sessions"], &mut texts);
+            if texts.iter().any(|t| t == expected) {
+                eprintln!("Presented {texts:?}");
+                return texts;
+            }
+            assert!(
+                Instant::now() < until,
+                "waiting for {expected}, saw {texts:?}\n{}",
+                self.log()
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     fn texts(&self) -> Vec<String> {
         let mut texts = Vec::new();
         collect_texts(&self.tree["sessions"], &mut texts);
@@ -402,6 +430,7 @@ impl Journey {
         Launch {
             pid,
             tree,
+            tree_path: documents.join(name),
             stdout,
             stderr,
         }
@@ -650,6 +679,16 @@ fn simulator_hello_stages_refuses_and_rolls_back_signed_releases() {
     );
     // The release executable is stripped; its link map says what it took and holds live.
     let (plain, delivered) = (link::link_map(&hello), link::link_map(&app));
+    for symbol in [
+        "take_delivery_check",
+        "delivery_checked",
+        "drainDeliveryChecks",
+    ] {
+        assert!(
+            link::live(&plain, symbol).is_empty(),
+            "plain Hello links {symbol}"
+        );
+    }
     let carried = delivery_carried(&hello.bundle, &plain);
     assert!(carried.is_empty(), "plain Hello carries {carried:?}");
     let carried = delivery_carried(&app.bundle, &delivered);
@@ -829,4 +868,122 @@ fn simulator_hello_stages_refuses_and_rolls_back_signed_releases() {
     );
     journey.stop(&recovered);
     eprintln!("record after the journey: {record}");
+}
+
+#[test]
+#[ignore = "links a signed app and presses Check Now on the Simulator"]
+fn simulator_manual_delivery_check() {
+    let base = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - 120;
+    let keys = Keys::new();
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("app.contract");
+    let screen = |title: &str| {
+        format!(
+            r#"type Delivery = {{ checkStatus: string, staged: bool, seq: number }}
+component App:
+  resource delivery = exactDelivery() as shape Delivery
+  state taps = 0
+  action check:
+    taps = taps + 1
+    deliveryCheck()
+  view:
+    column padding=32 gap=16:
+      text "{title}"
+      text `Release ${{delivery.seq}}`
+      text `Check ${{delivery.checkStatus}} after ${{taps}}`
+      if delivery.staged:
+        text "Ready on next launch"
+      button "Check Now" aria-label="Check Now" press=check
+"#
+        )
+    };
+    fs::write(&source, screen("Successor")).unwrap();
+    let successor = contract::compile_path(&source).unwrap().encode();
+    let release = keys.release(2, base + 20, &successor);
+    let forged = keys
+        .release(3, base + 30, &plan("Forged"))
+        .forged(&keys, 3, base + 30);
+    let origin = Origin::start(BTreeMap::from([release.blob.clone()]));
+    write_bootstrap(
+        dir.path(),
+        &keys.root(base),
+        &format!("http://127.0.0.1:{}/metadata.json", origin.port),
+        base,
+    );
+    fs::write(&source, screen("Embedded")).unwrap();
+    let app = build::build_app_core_from(OPTIONS, "scene-admission", &source).unwrap();
+    let device = Simulator::named("i4842-manual-delivery").unwrap();
+    device.install(&app).unwrap();
+    let mut journey = Journey {
+        device,
+        app,
+        evidence: dir.path().to_owned(),
+        launches: 0,
+    };
+
+    let first = journey.launch();
+    first.screen("Check current after 0");
+    assert_eq!(origin.requests(), ["/metadata.json"]);
+
+    origin.serve(release.json());
+    // Hold the reply until both taps have reached the Contract action.
+    let pending = origin.metadata.lock().unwrap();
+    first.press();
+    first.screen("Check checking after 1");
+    first.press();
+    first.screen("Check checking after 2");
+    drop(pending);
+    let selected = first.screen("Check selected after 2");
+    for text in ["Embedded", "Release 0", "Ready on next launch"] {
+        assert!(selected.iter().any(|t| t == text), "{selected:?}");
+    }
+    assert_eq!(
+        origin.requests(),
+        ["/metadata.json", &format!("/blobs/{}", release.blob.0)]
+    );
+    assert_eq!(sequence(&journey.record()["a"]), Some(2));
+
+    origin.serve(forged);
+    first.press();
+    let failed = first.screen("Check failed after 3");
+    assert!(failed.iter().any(|t| t == "Ready on next launch"));
+    let errors = simctl(&[
+        "spawn",
+        &journey.device.id,
+        "log",
+        "show",
+        "--style",
+        "compact",
+        "--last",
+        "1m",
+        "--predicate",
+        &format!(
+            "processIdentifier == {} AND eventMessage CONTAINS 'ExactDelivery error'",
+            first.pid
+        ),
+    ])
+    .unwrap();
+    eprintln!("{errors}");
+    assert!(errors.contains("InsufficientSignatures"), "{errors}");
+    assert_eq!(origin.requests(), ["/metadata.json"]);
+    assert_eq!(sequence(&journey.record()["a"]), Some(2));
+    journey.stop(&first);
+
+    origin.serve(release.json());
+    let pending = origin.metadata.lock().unwrap();
+    let next = journey.launch();
+    next.screen("Check checking after 0");
+    next.press();
+    next.screen("Check checking after 1");
+    drop(pending);
+    let running = next.screen("Check current after 1");
+    assert!(running.iter().any(|t| t == "Successor"));
+    assert!(running.iter().any(|t| t == "Release 2"));
+    assert!(!running.iter().any(|t| t == "Ready on next launch"));
+    assert_eq!(origin.requests(), ["/metadata.json"]);
+    journey.stop(&next);
 }

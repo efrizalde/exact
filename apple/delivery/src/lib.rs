@@ -391,6 +391,23 @@ pub unsafe extern "C" fn exact_delivery_abandon(raw: *mut c_void) -> bool {
     true
 }
 
+/// The pinned launch stays fixed when activation selects a successor.
+///
+/// # Safety
+/// `raw` is null or a live host with no concurrent mutation.
+#[no_mangle]
+pub unsafe extern "C" fn exact_delivery_launch_sequence(raw: *const c_void) -> u64 {
+    match raw
+        .cast::<AppleDeliveryHost>()
+        .as_ref()
+        .and_then(AppleDeliveryHost::session)
+        .map(HostSession::active_release)
+    {
+        Some(exact_delivery::ActiveRelease::Staged(release)) => release.sequence,
+        _ => 0,
+    }
+}
+
 /// Another launch can own the boot attempt for the staged release.
 ///
 /// # Safety

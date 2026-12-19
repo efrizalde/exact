@@ -75,9 +75,37 @@ update is ready, `staged` turns `true` and `deliveryActivate()` switches
 to it. Standalone Linux apps and `"nextLaunch"` builds refuse both
 commands.
 
-On iOS, Android and macOS, `exact check` accepts the example below and
-refuses `deliveryCheck()`. The version and build number stay empty,
-`staged` stays `false` and `deliveryActivate()` has no effect.
+On iOS, add a signed [`delivery.json`](../toolchain/guides/app.md) beside
+`app.contract` to use `deliveryCheck()`. The app checks automatically
+after its first frame. Check Now uses the same origin and joins any check
+in progress. A verified update runs on the next launch.
+
+```contract
+type Update = { checkStatus: string, staged: bool, seq: number }
+
+component App:
+  resource release = exactDelivery() as shape Update
+  action check:
+    deliveryCheck()
+  view:
+    column:
+      button "Check Now" press=check
+      text release.checkStatus
+      if release.staged:
+        text "Update ready on next launch"
+```
+
+`checkStatus` starts at `"idle"`, becomes `"checking"`, then reports
+`"current"` for no change, `"selected"` for a verified update selected
+for next launch, or `"failed"` for a network or verification failure.
+A missing metadata file (HTTP 404) counts as no change. A failed check
+leaves any earlier selection in place. `staged` tells you whether a
+different release is selected. `seq` identifies the running release,
+with zero for the embedded app.
+
+Android and macOS refuse `deliveryCheck()`. On those hosts and on iOS,
+the version and build number stay empty and `deliveryActivate()` has
+no effect. The following example uses Linux live updates.
 
 ```contract
 type Delivery = {

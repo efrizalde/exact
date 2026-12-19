@@ -679,6 +679,37 @@ pub unsafe extern "C" fn exact_session_text(
     }
 }
 
+/// # Safety
+/// The session is live and exclusive for this call.
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
+pub unsafe extern "C" fn exact_session_take_delivery_check(raw: *mut Session) -> bool {
+    (*raw)
+        .engine
+        .as_mut()
+        .is_some_and(|s| s.engine.take_delivery_check())
+}
+
+/// # Safety
+/// The session is live and exclusive for this call.
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
+pub unsafe extern "C" fn exact_session_delivery_checked(
+    raw: *mut Session,
+    status: u8,
+    seq: u64,
+    staged: bool,
+) -> bool {
+    let session = &mut *raw;
+    let settle = session.settler();
+    let result = session.engine().and_then(|loaded| {
+        if loaded.engine.delivery_checked(status, seq, staged) != Verdict::Accepted {
+            return Err("delivery state refused by exactDelivery()".into());
+        }
+        settle(loaded);
+        Ok(())
+    });
+    session.record(result)
+}
+
 pub type ClipboardEmit = Option<extern "C" fn(*mut c_void, *const u8, usize)>;
 
 /// # Safety

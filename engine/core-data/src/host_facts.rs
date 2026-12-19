@@ -47,6 +47,9 @@ pub fn validate_surface_record(plan: &Plan, name: &str, text: &str) -> bool {
     true
 }
 
+/// Wire order for the generated Swift check status and the Contract projection.
+pub const DELIVERY_CHECK_STATES: [&str; 5] = ["idle", "checking", "current", "selected", "failed"];
+
 /// Host-supplied delivery metadata observed by `exactDelivery()`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeliveryFacts {
@@ -54,6 +57,7 @@ pub struct DeliveryFacts {
     pub seq: u64,
     pub embedded_seq: u64,
     pub staged: bool,
+    pub check_status: u8,
     pub sunset: String,
     pub interpreted: Vec<String>,
     pub compatibility_id: String,
@@ -68,6 +72,7 @@ impl Default for DeliveryFacts {
             seq: 0,
             embedded_seq: 0,
             staged: false,
+            check_status: 0,
             sunset: String::new(),
             interpreted: Vec::new(),
             compatibility_id: String::new(),
@@ -294,6 +299,8 @@ fn project_delivery(plan: &Plan, ty: TypesId, d: &DeliveryFacts) -> Option<Value
                 "seq" => Value::Number(d.seq as f64),
                 "embeddedSeq" => Value::Number(d.embedded_seq as f64),
                 "staged" => Value::Bool(d.staged),
+                #[cfg(any(not(exact_core_product), exact_delivery_check))]
+                "checkStatus" => Value::str(DELIVERY_CHECK_STATES.get(d.check_status as usize)?),
                 "sunset" => Value::str(&d.sunset),
                 "interpreted" => Value::list(d.interpreted.iter().map(|s| Value::str(s)).collect()),
                 "compatibilityId" => Value::str(&d.compatibility_id),
