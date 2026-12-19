@@ -522,7 +522,7 @@ mod tests {
         assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
     }
 
-    const ANDROID_MULTI_WINDOW_APP: &str = r#"
+    pub(super) const ANDROID_MULTI_WINDOW_APP: &str = r#"
 routes nav
   home "/" Home
     secret "/secret" Secret window=reuse

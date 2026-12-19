@@ -306,6 +306,17 @@ impl Site {
             })
     }
 
+    /// The build selects the editor from the same declaration that supplies its field hints.
+    pub fn growing_textarea(p: &Plan, node: &exact_plan::NodesRow) -> bool {
+        node.node_type == NodeType::TextInput as u8
+            && node.bindings.iter().map(|id| p.binding(id)).any(|b| {
+                b.kind == BindingKind::Style
+                    && b.id == crate::vocab::StyleId::FieldSizing as u16
+                    && crate::direct(&p.code_at(b.expr), Opcode::Str)
+                        .is_some_and(|s| p.str(StrId(s)) == "content")
+            })
+    }
+
     /// The site with the product's style and clip links; admission through the same
     /// links has refused a plan that needs one the product lacks.
     pub fn with_styles(
@@ -320,13 +331,7 @@ impl Site {
             node_type: node.node_type,
             clips: axes(clips, p, &node) == [true, true],
             #[cfg(exact_native)]
-            content_sizing: node.node_type == NodeType::TextInput as u8
-                && node.bindings.iter().map(|id| p.binding(id)).any(|b| {
-                    b.kind == BindingKind::Style
-                        && b.id == crate::vocab::StyleId::FieldSizing as u16
-                        && crate::direct(&p.code_at(b.expr), Opcode::Str)
-                            .is_some_and(|s| p.str(StrId(s)) == "content")
-                }),
+            content_sizing: Self::growing_textarea(p, &node),
             placeholder_colour: node
                 .bindings
                 .iter()

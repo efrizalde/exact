@@ -940,6 +940,14 @@ final class SessionView: UIView {
           let clearance = inset.left + inset.right - appliedScrollMarginWidth(self, id)
           size.width = min(size.width, max(0, scroll.bounds.width - clearance))
         }
+        // With no declared vertical travel, full-height cards and their
+        // strip share one edge. Use its mounted height after pixel alignment.
+        if scroll.maximumZoomScale == 1, let scrollRow, scrollRow.height == 0,
+          scrollRow.width > 0, size.height != scroll.bounds.height,
+          snapshot.node(id)?.frame.height == size.height
+        {
+          size.height = scroll.bounds.height
+        }
         resize(scroll, id, size)
         #if APPEARANCE
           (scroll as? SceneScroll)?.hasFocusableChildren = scrollContainsFocusable(id, snapshot)

@@ -490,8 +490,8 @@
         "drops-viewless-accessibility"
       ],
       "infrastructure": false,
-      "find": "          if let view = views[id] { return view }\n          guard let (parent, frame) = placement(id) else {\n            return nil\n",
-      "replace": "          if let view = views[id] { return view }\n          guard !seeded(\"drops-viewless-accessibility\"), let (parent, frame) = placement(id) else {\n            return nil\n"
+      "find": "          if let view = views[id] { return view }\n          guard let node = snapshot.node(id), let (parent, frame) = placement(id) else {\n            return nil\n",
+      "replace": "          if let view = views[id] { return view }\n          guard !seeded(\"drops-viewless-accessibility\"), let node = snapshot.node(id), let (parent, frame) = placement(id) else {\n            return nil\n"
     },
     {
       "file": "Applier.swift",

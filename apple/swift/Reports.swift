@@ -432,8 +432,6 @@ extension SessionView: UIScrollViewDelegate {
   }
 }
 @inline(__always)
-private func setRowRasterScrolling<T: UIView>(_: T, _: Bool) {}
-@inline(__always)
 private func setRowRasterScrollerActive<T: UIView>(_: T, _: UInt32, _: Bool) {}
 @inline(__always)
 private func checkRowRasterPendingScroll<T: UIView>(_: T, _: UIScrollView) {}

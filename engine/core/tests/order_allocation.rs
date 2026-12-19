@@ -1115,3 +1115,72 @@ fn each_field_run_needs_only_its_directory_entry() {
         }
     }
 }
+
+#[test]
+fn a_fresh_child_only_copies_its_label_into_the_scene() {
+    use exact_core::{
+        keyed::{instances::Instances, text::Row, tree, Scalar},
+        layout_seam::LayoutKind,
+        CoreSession,
+    };
+
+    for name in [None, Some(""), Some("a/b:β")] {
+        let mut s = CoreSession::new(17);
+        s.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
+        let label = "長".repeat(337);
+        let node = tree::Node {
+            row: Row {
+                key: "key".into(),
+                text: Some(label.clone()),
+                test_id: name.map(str::to_owned),
+            },
+            declaration: 42,
+            kind: LayoutKind::Text,
+            fields: vec![],
+            children: vec![],
+        };
+        let parent = s
+            .turn(|turn| {
+                let id = turn.layout_node(
+                    "",
+                    None,
+                    LayoutKind::Container,
+                    Default::default(),
+                    Default::default(),
+                )?;
+                REQUEST.set(Some((label.len(), usize::MAX)));
+                let result = tree::reconcile(
+                    turn,
+                    id,
+                    vec![node],
+                    &Instances::default(),
+                    &mut Instances::default(),
+                    String::as_str,
+                    String::eq,
+                    |_, _, _, _| Ok(()),
+                );
+                let (_, left) = REQUEST.replace(None).unwrap();
+                result?;
+                assert_eq!(usize::MAX - left, 1);
+                Ok(id)
+            })
+            .unwrap();
+        let rows = s.collection(parent).unwrap();
+        let child = rows.iter().next().unwrap();
+        let row = rows.row(child).unwrap();
+        assert_eq!(rows.base().version, 1);
+        assert_eq!(row.text_role(), Some((true, name)));
+        assert_eq!(
+            row.fields(),
+            &[
+                Scalar::Utf8("key".into()),
+                Scalar::Utf8(label),
+                Scalar::Bool(name.is_some()),
+                Scalar::Utf8(name.unwrap_or_default().into()),
+                Scalar::Bool(true),
+                Scalar::U32(42),
+                Scalar::U32(LayoutKind::Text as u32)
+            ]
+        );
+    }
+}

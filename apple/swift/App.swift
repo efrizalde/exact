@@ -510,17 +510,18 @@ class ScreenController: LaunchScreen {
             return entry
           }
           if let view = views[id] { return view }
-          guard let (parent, frame) = placement(id) else {
+          guard let node = snapshot.node(id), let (parent, frame) = placement(id) else {
             return nil
           }
           #if NOTES && DEVELOPMENT && !RESIDENT
             let element = ComparedAccessibilityElement(id, parent: parent)
           #else
-            let element = UIAccessibilityElement(accessibilityContainer: parent)
+            let element = rowAccessElement(self, node, parent)
           #endif
+          element.isAccessibilityElement = role != .list && role != .listitem
           element.accessibilityIdentifier = testIdentifier(id) ?? String(id)
           element.accessibilityLabel = snapshot.name(id)
-          element.accessibilityTraits = role.traits(for: snapshot.node(id)?.kind)
+          element.accessibilityTraits = role.traits(for: node.kind)
           element.accessibilityFrameInContainerSpace =
             frame.origin.x.isFinite && frame.origin.y.isFinite && frame.size.width.isFinite
               && frame.size.height.isFinite ? frame : .zero
@@ -639,6 +640,11 @@ private func destroySharedExactApp<T: UIResponder>(_: T, _ slot: inout UnsafeMut
 private func floatingSearchEditor<T: UIViewController>(_: T) -> UIView? { nil }
 @inline(__always)
 private func appendTabBarAccessibility<T: UIView>(_: T, _ base: [Any]) -> [Any] { base }
+@MainActor @inline(__always)
+private func rowAccessElement<T: UIView, N>(_: T, _: N, _ parent: UIView) -> UIAccessibilityElement
+{
+  UIAccessibilityElement(accessibilityContainer: parent)
+}
 @inline(__always)
 private func sceneContentDidLayoutHook<T: UIView>(_: T, _: UIView) {}
 @inline(__always) private func keepsViewportHeight<T: UIView>(_: T) -> Bool { false }

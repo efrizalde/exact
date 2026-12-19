@@ -646,8 +646,7 @@ func makeMacVideoView(_ id: UInt32) -> NSView { NSView() }
 func isWorldSceneKind(_ k: UInt32) -> Bool { false }
 func isMacWorldView(_ v: NSView) -> Bool { false }
 func makeMacWorldView() -> NSView { NSView() }
-func matchesMacFormControlView(_ v: NSView, kind: UInt32) -> Bool { false }
-func makeMacFormControlView(_ id: UInt32, kind: UInt32, host: SessionView) -> NSView { NSView() }
+func macFormControlView(_ kind: UInt32, _ old: NSView?, _ id: UInt32) -> NSView? { nil }
 func hasGlyphLinesRow(_ s: Snapshot, _ id: UInt32) -> Bool { false }
 func isMacGlyphTextView(_ v: NSView) -> Bool { false }
 func makeMacGlyphTextView() -> NSView { NSView() }
@@ -680,7 +679,10 @@ func configureMacNativeView(_ v: NSView, _ h: SessionView, _ n: ExactSceneNode, 
 func configureMacReader(
   _ v: NSView, _ id: UInt32, _ n: ExactSceneNode, _ s: Snapshot, _ h: SessionView, _ i: String?
 ) -> Bool { false }
-func configureMacVideoView(_ v: NSView, _ id: UInt32, _ s: Snapshot, _ i: String?) -> Bool { false }
+func configureMacVideoView(
+  _ v: NSView, _ host: SessionView, _ id: UInt32, _ s: Snapshot, _ i: String?, _ disabled: Bool,
+  _ pointerNone: Bool
+) -> Bool { false }
 func configureMacWorldView(
   _ v: NSView, _ id: UInt32, _ s: Snapshot, _ h: SessionView, _ i: String?
 ) -> Bool { false }

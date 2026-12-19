@@ -22,7 +22,6 @@ mod margin;
 use margin::Margin;
 
 /// Keyed collection geometry. Only a selected window links it.
-#[allow(dead_code)]
 pub(crate) mod index {
     include!("lists/index/geometry.rs");
 }

@@ -529,7 +529,10 @@ fn cover_saves_scroll_attachment_before_resize_without_inset_padding() {
         .split_once("guard scroll.contentSize != size else { return }")
         .unwrap();
     let (before, _) = resize.split_once("scroll.contentSize = size").unwrap();
-    let guard = "if positions[id] == nil, scrollInsets.cover || usesScrollPadding(self) { positions[id] = .init(scroll) }";
+    let guard = concat!(
+        "if positions[id] == nil, scrollInsets.cover || usesScrollPadding(self) { ",
+        "positions[id] = .init(scroll, sameChildren: oldChildren[id] == nil) }"
+    );
     let captures = |s: &str| {
         s.split_whitespace()
             .collect::<Vec<_>>()
@@ -538,6 +541,7 @@ fn cover_saves_scroll_attachment_before_resize_without_inset_padding() {
     };
     assert!(captures(before));
     assert!(!captures(&before.replace("scrollInsets.cover || ", "")));
+    assert!(!captures(&before.replace("oldChildren[id] == nil", "true")));
 }
 
 #[test]

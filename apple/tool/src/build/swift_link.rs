@@ -232,14 +232,7 @@ pub(super) fn select_opt_in_hosts(
     let video = host(exact_core_link::plan_uses_video(plan), "<video>")?;
     if video {
         sources.push(root().join("apple/video/VideoView.swift"));
-        if resident
-            || plan.bindings.iter().any(|b| {
-                b.kind == exact_plan::BindingKind::Prop
-                    && b.id == exact_schema::PropId::Controls as u16
-                    && exact_core_plan::literal_value(plan, &b)
-                        != Some(exact_plan::Value::Bool(false))
-            })
-        {
+        if resident || exact_core_link::plan_uses_video_controls(plan) {
             sources.push(root().join("apple/video/PlaybackControls.swift"));
         }
     }

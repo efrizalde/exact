@@ -1484,6 +1484,7 @@ fn android_predictive_back_structural_and_p9_isolation_contracts_hold() {
         "app/src/main/java/exact/android/predictiveback/ExactPredictiveBack.kt",
         "app/src/main/java/exact/android/predictiveback/ExactPredictiveBackRenderer.kt",
         "app/src/main/java/exact/android/dialogs/ExactDialogHost.kt",
+        "app/src/main/java/exact/android/dialogs/SheetDetentState.kt",
         "app/src/main/java/exact/android/dialogs/SheetPredictiveBackState.kt",
         "app/src/main/java/exact/android/ExactDialogHostStub.kt",
     ] {

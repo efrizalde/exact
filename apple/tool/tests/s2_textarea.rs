@@ -832,8 +832,11 @@ struct TextAreaProbeMain {
       let before = g_posted_texts.count
       if soft {
         let shift = sourceEditor.keyCommands?.first { $0.input == "\r" && $0.modifierFlags == .shift }
-        check(shift?.wantsPriorityOverSystemBehavior == true, "missing Shift-Return command")
-        UIApplication.shared.sendAction(shift!.action, to: sourceEditor, from: shift, for: nil)
+        guard let action = shift?.action, shift?.wantsPriorityOverSystemBehavior == true else {
+          fatalError("missing Shift-Return command")
+        }
+        check(UIApplication.shared.sendAction(action, to: sourceEditor, from: shift, for: nil),
+          "Shift-Return did not reach the editor")
       } else {
         sourceEditor.insertText("\n")
       }
