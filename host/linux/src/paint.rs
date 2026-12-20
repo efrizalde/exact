@@ -596,6 +596,7 @@ fn node<'scene, const HARDWARE: bool>(
                 || meta.is_some_and(|m| m.has_gesture || m.height_owner)));
     // The corners of the node's own shape, and its padding edge if it has a border.
     let (mut radii, mut widths) = (SQUARE, [0; 4]);
+    let mut styled = None;
     if let Some(p) = fill.filter(|_| !moving && !navigation.transparent(id)) {
         let mut paint = palette.resolve(snapshot, id, *p);
         radii = corners(&paint);
@@ -611,6 +612,20 @@ fn node<'scene, const HARDWARE: bool>(
             batch,
             native,
         );
+        // The authored box is already painted above; the control's face
+        // must not paint its plain ground and frame over it. A background
+        // the author left transparent reaches the scene as no background
+        // at all, so only a coloured ground counts as authored here.
+        let ground = paint.background_light & 255 != 0;
+        styled = Some(Styled {
+            radii,
+            widths,
+            ground,
+            ink: match ground {
+                true => ink(),
+                false => palette.text_ink(snapshot, id).unwrap_or(INK),
+            },
+        });
     }
     let source = meta.and_then(|m| m.image_source.as_deref());
     if let Some(picture) = source.and_then(|key| view.pictures.get(key).filter(|_| alpha != 0)) {
@@ -638,7 +653,7 @@ fn node<'scene, const HARDWARE: bool>(
     if kind.drawn_by_role() && !delegated {
         let disabled = record.flags & flag::DISABLED != 0;
         radii = face::<HARDWARE>(
-            view, out, id, kind, rect, from.clip, alpha, disabled, batch, native,
+            view, out, id, kind, rect, from.clip, alpha, disabled, styled, batch, native,
         );
     } else if kind == Kind::Text && !delegated {
         if let Some((_, text)) = snapshot.row::<Text>(id) {
@@ -1010,6 +1025,18 @@ fn boxed<const HARDWARE: bool>(
     widths
 }
 
+/// What the author styled on a control, already painted as its box: the
+/// face keeps it and supplies only what was left unsaid.
+#[derive(Clone, Copy)]
+struct Styled {
+    radii: Radii,
+    widths: [i32; 4],
+    /// The author coloured the ground, so it is not the host's to fill.
+    ground: bool,
+    /// The ink its text is written in.
+    ink: u32,
+}
+
 /// A control the scene leaves to its host, drawn plainly (above). Returns the
 /// corners its shape has.
 #[allow(clippy::too_many_arguments)]
@@ -1022,25 +1049,53 @@ fn face<const HARDWARE: bool>(
     layout_clip: Clip,
     alpha: u32,
     disabled: bool,
+    styled: Option<Styled>,
     batch: &mut Option<&mut Vec<Quad>>,
     native: &mut impl Native,
 ) -> Radii {
-    let (ground, ink) = match disabled {
+    let (ground, host_ink) = match disabled {
         true => (DISABLED_GROUND, DISABLED_INK),
         false => (GROUND, INK),
     };
-    let (ground, ink) = (faded(ground, alpha), faded(ink, alpha));
+    let ink = match styled {
+        Some(styled) if !disabled => styled.ink,
+        _ => host_ink,
+    };
+    let (ground, host_ink, ink) = (
+        faded(ground, alpha),
+        faded(host_ink, alpha),
+        faded(ink, alpha),
+    );
     let frame = &mut out.frame;
     let grid = native.grid();
     let rect = grid.rect(bounds);
     let clip = grid.clip(layout_clip);
     let border = grid.widths(bounds, [1; 4]);
     let middle = rect.y + (rect.h - font::LINE as i32) / 2;
+    // The shape the face is drawn in, and where its plain ground goes:
+    // nowhere over an authored ground, inside an authored frame, and
+    // otherwise the whole box inside the host's own frame.
+    let plain = match kind {
+        Kind::Field | Kind::Progress => SQUARE,
+        _ => CONTROL_RADII,
+    };
+    let corners = styled.map_or(plain, |styled| styled.radii);
+    let shape = grid.radii(corners);
+    let authored_ground = styled.is_some_and(|styled| styled.ground);
+    let framed = styled.is_some_and(|styled| styled.widths != [0; 4]);
+    let inside = match styled.filter(|_| framed) {
+        Some(styled) => inner(rect, shape, grid.widths(bounds, styled.widths)),
+        None => inner(rect, shape, border),
+    };
     match kind {
         Kind::Progress => {
             finish::<HARDWARE>(frame, batch, native);
-            frame.fill(rect, SQUARE, clip, ground);
-            frame.border(rect, SQUARE, border, [ink; 4], clip);
+            if !authored_ground {
+                frame.fill(inside.0, inside.1, clip, ground);
+                if !framed {
+                    frame.border(rect, shape, border, [host_ink; 4], clip);
+                }
+            }
             let authored = view.snapshot.row::<Authored>(id).map(|(row, _)| *row);
             if let Some(row) = authored.filter(|row| row.state & state::VALUED != 0) {
                 let inside = grid.rect(bounds.inset([2; 4]));
@@ -1051,17 +1106,27 @@ fn face<const HARDWARE: bool>(
                 };
                 frame.fill(bar, SQUARE, clip, ink);
             }
-            SQUARE
+            corners
         }
         Kind::Field => {
             finish::<HARDWARE>(frame, batch, native);
-            frame.fill(rect, SQUARE, clip, ground);
-            frame.border(rect, SQUARE, border, [ink; 4], clip);
+            if !authored_ground {
+                frame.fill(inside.0, inside.1, clip, ground);
+                if !framed {
+                    frame.border(rect, shape, border, [host_ink; 4], clip);
+                }
+            }
             let meta = view.companion.nodes.get(&id);
             let value = field_value(view.snapshot, view.companion, view.typed, id);
             let placeholder = meta.and_then(|m| m.placeholder.as_deref()).unwrap_or("");
             let (shown, colour) = match (value.is_empty(), meta.is_some_and(|m| m.secure)) {
-                (true, _) => (placeholder.to_string(), faded(DISABLED_INK, alpha)),
+                (true, _) => (
+                    placeholder.to_string(),
+                    match authored_ground {
+                        true => faded(ink, 128),
+                        false => faded(DISABLED_INK, alpha),
+                    },
+                ),
                 (false, true) => ("*".repeat(value.chars().count()), ink),
                 (false, false) => (value.to_string(), ink),
             };
@@ -1164,21 +1229,22 @@ fn face<const HARDWARE: bool>(
                 };
                 frame.fill(bar, SQUARE, inside, ink);
             }
-            SQUARE
+            corners
         }
         _ => {
-            let radii = grid.radii(CONTROL_RADII);
             // For an opaque control the border is the outer fill minus its inset.
-            if !HARDWARE
-                || !batch.as_mut().is_some_and(|quads| {
-                    let (inset, corners) = inner(rect, radii, border);
-                    solid(quads, rect, radii, clip, ink)
-                        && control_inset(quads, inset, corners, clip, ground)
-                })
+            if !authored_ground
+                && (!HARDWARE
+                    || !batch.as_mut().is_some_and(|quads| {
+                        (framed || solid(quads, rect, shape, clip, host_ink))
+                            && control_inset(quads, inside.0, inside.1, clip, ground)
+                    }))
             {
                 finish::<HARDWARE>(frame, batch, native);
-                frame.fill(rect, radii, clip, ground);
-                frame.border(rect, radii, border, [ink; 4], clip);
+                frame.fill(inside.0, inside.1, clip, ground);
+                if !framed {
+                    frame.border(rect, shape, border, [host_ink; 4], clip);
+                }
             }
             let label = label(view.snapshot, id);
             let clip = clip.within(rect);
@@ -1196,11 +1262,11 @@ fn face<const HARDWARE: bool>(
                 },
                 batch,
             ) {
-                return CONTROL_RADII;
+                return corners;
             }
             let left = rect.x + (rect.w - font::width(&label) as i32) / 2;
             caption::<HARDWARE>(frame, batch, &label, (left, middle), 1, clip, ink);
-            CONTROL_RADII
+            corners
         }
     }
 }
