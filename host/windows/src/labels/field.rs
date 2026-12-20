@@ -13,7 +13,7 @@ use windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
 /// The gap inside a field's frame, as the shared painter insets it.
 const PAD: i32 = 4;
 
-fn style(field: &FieldStyle) -> Style {
+fn label_style(field: &FieldStyle) -> Style {
     Style {
         size: field.size,
         weight: field.weight,
@@ -85,7 +85,7 @@ fn pitch(layout: &IDWriteTextLayout) -> Result<(f32, f32)> {
 
 impl Measurer {
     fn field_layout(&self, text: &str, style: &FieldStyle) -> Result<IDWriteTextLayout> {
-        self.layout(text, &style(style), (16_777_216., 16_777_216.))
+        self.layout(text, &label_style(style), (16_777_216., 16_777_216.))
     }
 
     /// The caret's place in the field's face (x, line top, line
@@ -163,7 +163,7 @@ impl Labels {
                 h: ((y + h) * sy).round() as i32 - y0,
             }
         };
-        let mut fill = |frame: &mut Frame, x: f32, y: f32, w: f32, h: f32, ink: u32| {
+        let fill = |frame: &mut Frame, x: f32, y: f32, w: f32, h: f32, ink: u32| {
             frame.fill(device(x, y, w, h), SQUARE, clip, ink);
         };
         if let Some((from, to)) = field.selection {
@@ -205,7 +205,7 @@ impl Labels {
             }
         }
         let ink = |layout: IDWriteTextLayout, x: f32, y: f32, colour: u32, bounds: Rect| {
-            let [r, g, b, a] = colour.to_be_bytes().map(|v| f32::from(v) / 255.);
+            let [r, g, b, _a] = colour.to_be_bytes().map(|v| f32::from(v) / 255.);
             Ink {
                 layout,
                 transform: Matrix3x2::scale(sx, sy) * Matrix3x2::translation(x * sx, y * sy),
