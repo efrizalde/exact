@@ -78,15 +78,26 @@ fn navigation(row: &TextNode) -> Option<Box<NavigationFacts>> {
     Some(Box::new(NavigationFacts { bar, scroll }))
 }
 
-fn tint(row: &TextNode, paint: &exact_core_plan::paint::PaintInputs<'_>) -> Option<[u32; 2]> {
+fn tint(
+    row: &TextNode,
+    paint: Option<&exact_core_plan::paint::PaintInputs<'_>>,
+) -> Option<[u32; 2]> {
     use exact_core_plan::paint::Tint;
-    match paint.tint? {
-        Tint::Pair(pair) => Some(pair),
-        Tint::Current => {
+    match paint.and_then(|p| p.tint) {
+        Some(Tint::Pair(pair)) => Some(pair),
+        Some(Tint::Current) => {
             let l = row.layout?;
             (l.text.colour() && !l.text.role_ink()).then(|| l.text.ink(l.color, l.dark))
         }
-        Tint::Role(_) => None,
+        Some(Tint::Role(_)) => None,
+        // A symbol is drawn in its `color`, authored or inherited,
+        // whether or not a tint was authored beside it.
+        None => row
+            .image(|source| source)
+            .ok()
+            .flatten()
+            .filter(|image| image.kind == 2)
+            .and_then(|image| image.tint),
     }
 }
 
@@ -499,7 +510,7 @@ where
                 || paint.as_ref().map_or(0, |p| p.object_fit) != prev.object_fit
                 || carried_str(row, PropId::BackgroundMaterial) != prev.background_material
                 || paint.as_ref().and_then(|p| p.glass_tint) != prev.glass_tint
-                || paint.as_ref().and_then(|p| tint(row, p)) != prev.tint
+                || tint(row, paint.as_ref()) != prev.tint
                 || paint.as_ref().and_then(|p| p.colour_scope()) != previous.scopes.get(&node_num).copied()
                 || carried_bool(row, PropId::Destructive) != prev.destructive
             {
@@ -740,7 +751,7 @@ where
         eligible: impl Fn(u32) -> bool,
         normalize: impl Fn(&str) -> Option<K>,
     ) -> Vec<DesktopCommand<K>> {
-        use exact_scene::{Authored, flag, state};
+        use exact_scene::{flag, state, Authored};
         let Some(session) = self.session.as_ref() else {
             return Vec::new();
         };
@@ -1260,7 +1271,7 @@ where
             meta.object_fit = paint.as_ref().map_or(0, |p| p.object_fit);
             meta.background_material = carried_str(&row, PropId::BackgroundMaterial);
             meta.glass_tint = paint.as_ref().and_then(|p| p.glass_tint);
-            meta.tint = paint.as_ref().and_then(|p| tint(&row, p));
+            meta.tint = tint(&row, paint.as_ref());
             meta.preferences = preferences(&row, paint.as_ref().and_then(|p| p.placeholder));
             meta.dialog_command =
                 carried_str(&row, PropId::Command).zip(carried_str(&row, PropId::Commandfor));
@@ -1285,7 +1296,7 @@ where
                     sheets.push(owner);
                 }
             }
-            use exact_scene::{Kind, flag};
+            use exact_scene::{flag, Kind};
             let active = flag::EDITABLE | flag::FOCUSABLE | flag::PRESSABLE | flag::SCROLLS;
             if SPARSE
                 && Kind::of(item.node.kind) == Some(Kind::Box)
@@ -1380,12 +1391,10 @@ component App
 
         // Changing only z-index on a statically positioned child leaves scene and opacity equal.
         assert!(engine.dispatch_terminal_key(None, None, "z").unwrap());
-        assert!(
-            engine
-                .take_revision_with_terminal(Some(&comp1))
-                .unwrap()
-                .is_none()
-        );
+        assert!(engine
+            .take_revision_with_terminal(Some(&comp1))
+            .unwrap()
+            .is_none());
 
         assert!(engine.dispatch_terminal_key(None, None, "t").unwrap());
         let (rev2, comp2) = engine
@@ -1410,12 +1419,10 @@ component App
             }),
             Verdict::Accepted
         );
-        assert!(
-            engine
-                .take_revision_with_terminal(Some(&comp2))
-                .unwrap()
-                .is_none()
-        );
+        assert!(engine
+            .take_revision_with_terminal(Some(&comp2))
+            .unwrap()
+            .is_none());
     }
 
     #[test]

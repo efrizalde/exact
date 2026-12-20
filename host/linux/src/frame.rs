@@ -535,6 +535,20 @@ impl Frame {
     }
 
     pub(crate) fn paint_picture(&mut self, picture: &Picture, rect: Rect, clip: Clip, alpha: u32) {
+        self.paint_picture_tinted(picture, rect, clip, alpha, None);
+    }
+
+    /// As `paint_picture`, with every pixel recoloured to `tint`'s
+    /// ink at the pixel's own coverage: a symbol glyph (or a raster
+    /// silhouette) is drawn in its colour, not the provider's.
+    pub(crate) fn paint_picture_tinted(
+        &mut self,
+        picture: &Picture,
+        rect: Rect,
+        clip: Clip,
+        alpha: u32,
+        tint: Option<u32>,
+    ) {
         self.materialize();
         let (w, h) = (picture.width as usize, picture.height as usize);
         let seen = rect.intersect(clip.rect).intersect(self.bounds());
@@ -546,7 +560,14 @@ impl Frame {
             let row = &picture.pixels[src_y * w..][..w];
             for x in seen.x..seen.x + seen.w {
                 let src_x = (x - rect.x) as usize * w / rect.w as usize;
-                self.row(clip, y, x, x + 1, faded(row[src_x], alpha));
+                let pixel = match tint {
+                    Some(ink) => {
+                        let coverage = (row[src_x] & 255) * (ink & 255) / 255;
+                        (ink & !255) | coverage
+                    }
+                    None => row[src_x],
+                };
+                self.row(clip, y, x, x + 1, faded(pixel, alpha));
             }
         }
     }

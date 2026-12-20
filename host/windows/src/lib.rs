@@ -475,10 +475,12 @@ impl Display {
             move || engine_wake(),
             platform,
         )?;
+        let image_wake = wake.clone();
         host.wake_with(Box::new(move || wake()));
         // Fork slice (images): decode data:/symbol: image sources
-        // for the shared CPU painter, cached per source.
-        let mut pictures = images::Images::default();
+        // for the shared CPU painter, cached per source; http(s)
+        // sources fetch off-thread and wake the loop on landing.
+        let mut pictures = images::Images::with_wake(Arc::new(move || image_wake()));
         host.pictures_with(Box::new(move |source| pictures.picture(source)));
         // Fork slice (svg): inline drawings, rasterized per site.
         let vectors = images::inline_vectors(program.app.plan());

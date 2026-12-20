@@ -13,20 +13,26 @@
 //! - `data:image/png|jpeg|webp;base64` URLs: decoded with the `image`
 //!   crate, the Linux raster pipeline's codec set and limits.
 //! - `symbol:<role>` sources: the schema's portable glyph paths,
-//!   rasterized in a fixed neutral ink. The provider only sees the
-//!   source string, so a node's tint cannot follow; that stays a
-//!   known gap, named rather than faked.
+//!   rasterized in a fixed neutral ink. The ink is coverage only:
+//!   the shared painter recolours a symbol to its node's `color`.
+//! - `http(s)://` URLs: fetched off the window thread (the carrier's
+//!   agent shape: no redirects, bounded deadlines, platform
+//!   certificates) and decoded by the same raster/SVG routes. The
+//!   first ask answers nothing and starts the fetch; completion
+//!   wakes the loop, whose next settle asks again and paints it.
 //!
-//! Anything else (http(s) URLs, asset paths) decodes to nothing and
-//! the box stays empty. A decode failure is cached
-//! too: a broken source is not re-parsed on every settle.
+//! Anything else (asset paths) decodes to nothing and the box stays
+//! empty. A decode or fetch failure is cached too: a broken source
+//! is not re-parsed or re-fetched on every settle.
 
 use display::Picture;
 use exact_kernel_style::{PropValue, StyleValue};
 use exact_plan::{asm::Asm, builder::PlanBuilder, BindingKind, BindingsRow};
 use exact_svg_file::SvgOp;
 use exact_vector::record::{Align, Cap, Geometry, Join, Paint, Record, Seg, Shape};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// A source longer than this is not decoded (daemon images are data
 /// URLs; the Linux raster cap is 8 MiB of decoded bytes).
@@ -39,28 +45,124 @@ const MAX_PIXELS: u32 = 4 * 1024 * 1024;
 /// Small artwork (icons) is rasterized up to about this side so the
 /// painter's nearest-neighbour fit has pixels to pick from.
 const ICON_SIDE: f32 = 96.0;
-/// Ink for `currentColor` and symbol glyphs: a mid tone that reads on
-/// light and dark surfaces (the tint cannot reach the provider).
+/// Ink for `currentColor` and symbol glyphs: coverage the painter
+/// recolours to the node's ink (a mid tone where it does not).
 const NEUTRAL_INK: u32 = 0x8a8f_98ff;
+/// Fetches in flight at once; further http(s) sources wait for a
+/// completion wake to ask again, so a transcript full of remote
+/// images cannot spawn a thread per row.
+const MAX_FETCHES: usize = 8;
+
+#[derive(Default)]
+struct Shared {
+    cache: HashMap<String, Option<Picture>>,
+    pending: HashSet<String>,
+}
 
 /// The picture provider: decode once per source, cache hits and
 /// misses, clone the cached picture on each ask (the host compares
 /// and only repaints on change).
 #[derive(Default)]
 pub struct Images {
-    cache: HashMap<String, Option<Picture>>,
+    shared: Arc<Mutex<Shared>>,
+    /// Wakes the window loop when a fetch lands, so the settle it
+    /// posts asks for the picture again. Absent in tests that poll.
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Images {
+    pub fn with_wake(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self {
+            shared: Arc::default(),
+            wake: Some(wake),
+        }
+    }
+
     pub fn picture(&mut self, source: &str) -> Option<Picture> {
         if source.len() > MAX_SOURCE {
             return None;
         }
-        self.cache
-            .entry(source.to_owned())
-            .or_insert_with(|| decode(source))
-            .clone()
+        let remote = source.starts_with("http://") || source.starts_with("https://");
+        {
+            let mut shared = self.shared.lock().unwrap();
+            if let Some(cached) = shared.cache.get(source) {
+                return cached.clone();
+            }
+            if !remote {
+                let picture = decode(source);
+                shared.cache.insert(source.to_owned(), picture.clone());
+                return picture;
+            }
+            if shared.pending.contains(source) || shared.pending.len() >= MAX_FETCHES {
+                return None;
+            }
+            shared.pending.insert(source.to_owned());
+        }
+        let shared = self.shared.clone();
+        let wake = self.wake.clone();
+        let url = source.to_owned();
+        std::thread::spawn(move || {
+            let picture = fetch(&url);
+            {
+                let mut shared = shared.lock().unwrap();
+                shared.pending.remove(&url);
+                shared.cache.insert(url, picture);
+            }
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+        None
     }
+}
+
+/// One http(s) image: the carrier's agent shape (no redirects, so a
+/// redirecting URL stays an empty box rather than following a chain
+/// the daemon carrier would refuse), body capped at the raster
+/// limit, decoded by content sniffing like a data URL.
+fn fetch(url: &str) -> Option<Picture> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .timeout_global(Some(Duration::from_secs(15)))
+        .proxy(None)
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .build()
+        .into();
+    let mut response = agent.get(url).call().ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let svg = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("image/svg+xml"));
+    let bytes = response
+        .body_mut()
+        .with_config()
+        .limit(MAX_BYTES as u64)
+        .read_to_vec()
+        .ok()?;
+    decode_bytes(&bytes, svg)
+}
+
+fn decode_bytes(bytes: &[u8], svg: bool) -> Option<Picture> {
+    if bytes.len() > MAX_BYTES {
+        return None;
+    }
+    let text = std::str::from_utf8(bytes).ok();
+    if svg || text.is_some_and(|text| text.trim_start().starts_with('<')) {
+        let (size, record) = svg_record(text?).ok()?;
+        return Some(rasterize(&record, size));
+    }
+    raster(bytes)
 }
 
 /// Inline `svg` subtrees, lowered from the plan the way the
@@ -771,7 +873,7 @@ mod tests {
             "glyph has ink"
         );
         assert!(images.picture("symbol:no-such-role").is_none());
-        assert!(images.picture("https://example.com/x.png").is_none());
+        assert!(images.picture("asset:icon.png").is_none());
         assert!(images.picture("data:image/gif;base64,R0lGODlh").is_none());
     }
 
@@ -803,6 +905,100 @@ mod tests {
         let timer = images.picture("symbol:timer").expect("timer decodes");
         assert!(pixel(&timer, 48, 48) & 0xff > 0x80, "timer hand ink");
         assert!(pixel(&timer, 48, 10) & 0xff > 0x80, "timer stem ink");
+    }
+
+    /// An http(s) source fetches off-thread: the first ask is empty,
+    /// completion wakes the loop, and the next ask paints the decoded
+    /// picture from cache without re-fetching. A 404 caches as empty.
+    #[test]
+    fn an_http_image_fetches_then_caches() {
+        use std::io::{Read as _, Write as _};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let png = exact_data_seam::encoding::unbase64(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==",
+        )
+        .expect("png fixture");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let requests = Arc::new(AtomicUsize::new(0));
+        let served = requests.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                served.fetch_add(1, Ordering::SeqCst);
+                let mut request = [0u8; 1024];
+                let read = stream.read(&mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..read]);
+                let (status, mime, body): (&str, &str, &[u8]) = if request.contains("/red.png") {
+                    ("200 OK", "image/png", &png)
+                } else if request.contains("/icon.svg") {
+                    (
+                            "200 OK",
+                            "image/svg+xml",
+                            b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect x='0' y='0' width='24' height='24' fill='#00ff00'/></svg>",
+                        )
+                } else {
+                    ("404 Not Found", "text/plain", b"no")
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: {mime}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(body);
+            }
+        });
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let woken = wakes.clone();
+        let mut images = Images::with_wake(Arc::new(move || {
+            woken.fetch_add(1, Ordering::SeqCst);
+        }));
+        let mut landed = |images: &mut Images, url: &str| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Some(picture) = images.picture(url) {
+                    return Some(picture);
+                }
+                if std::time::Instant::now() > deadline {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let red = format!("http://{addr}/red.png");
+        assert!(images.picture(&red).is_none(), "first ask starts the fetch");
+        let picture = landed(&mut images, &red).expect("fetched png decodes");
+        assert_eq!((picture.width, picture.height), (1, 1));
+        assert!((pixel(&picture, 0, 0) >> 24) > 0xf0, "red pixel");
+        assert!(
+            wakes.load(Ordering::SeqCst) >= 1,
+            "completion woke the loop"
+        );
+        let before = requests.load(Ordering::SeqCst);
+        assert_eq!(images.picture(&red), Some(picture), "cached picture");
+        assert_eq!(requests.load(Ordering::SeqCst), before, "no re-fetch");
+
+        let icon =
+            landed(&mut images, &format!("http://{addr}/icon.svg")).expect("fetched svg decodes");
+        assert_eq!(pixel(&icon, 48, 48), 0x00ff_00ff);
+
+        // A missing image settles empty and stays cached empty: the
+        // wake fires, and later asks neither paint nor re-fetch.
+        let missing = format!("http://{addr}/missing.png");
+        let wakes_before = wakes.load(Ordering::SeqCst);
+        assert!(images.picture(&missing).is_none());
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while wakes.load(Ordering::SeqCst) == wakes_before {
+            assert!(std::time::Instant::now() < deadline, "404 fetch landed");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let before = requests.load(Ordering::SeqCst);
+        assert!(images.picture(&missing).is_none());
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            before,
+            "404 not re-fetched"
+        );
     }
 
     /// End to end: a plan whose image source is an SVG data URL is

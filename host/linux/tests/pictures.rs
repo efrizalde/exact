@@ -24,6 +24,8 @@ const CLEAR: u32 = 0;
 #[derive(Default)]
 struct Drawn {
     next: Option<Picture>,
+    /// Given for every source asked, where set.
+    repeat: Option<Picture>,
     asked: Vec<String>,
 }
 
@@ -35,7 +37,7 @@ fn boot(page: &str) -> (Host, Rc<RefCell<Drawn>>) {
     host.pictures_with(Box::new(move |source| {
         let mut drawn = app.borrow_mut();
         drawn.asked.push(source.to_string());
-        drawn.next.take()
+        drawn.repeat.clone().or_else(|| drawn.next.take())
     }));
     (host, drawn)
 }
@@ -199,11 +201,32 @@ fn current_color_follows_each_image_through_a_change_of_ink() {
     let ink = |host: &Host| {
         ["first", "second", "photo"].map(|id| host.companion().nodes[&host.find(id).unwrap()].tint)
     };
-    drawn.borrow_mut().next = Some(picture([GREY; 8]));
+    drawn.borrow_mut().repeat = Some(picture([GREY; 8]));
     let pair = Some([0x2222_22ff, 0xeeee_eeff]);
-    assert_eq!(at(&mut host, 0, 0), 0x80_8080);
+    // The tinted picture paints in its ink, not the provider's grey;
+    // the untinted photo below it keeps its pixels.
+    assert_eq!(at(&mut host, 0, 0), 0xff_0000);
+    assert_eq!(at(&mut host, 0, 8), 0x80_8080, "the photo is untinted");
     assert_eq!(ink(&host), [Some([0xff00_00ff; 2]), pair, None]);
     host.key(Key::Named("x")).unwrap();
-    assert_eq!(at(&mut host, 0, 0), 0x80_8080);
+    assert_eq!(at(&mut host, 0, 0), 0x00_00ff, "the ink follows the change");
     assert_eq!(ink(&host), [Some([0x0000_ffff; 2]), pair, None]);
+}
+
+#[test]
+fn a_symbol_paints_in_its_colour_not_the_providers_ink() {
+    let (mut host, drawn) = boot(
+        r##"component App
+  view
+    column color="#0000ff"
+      image "symbol:heart" width=8 height=4 aria-label="Inherited"
+      image "symbol:heart" width=8 height=4 color="#ff0000" aria-label="Authored"
+      image "symbol:heart" width=8 height=4 color="light-dark(#222222, #eeeeee)" aria-label="Paired"
+"##,
+    );
+    // The provider's neutral ink is coverage only.
+    drawn.borrow_mut().next = Some(picture([GREY; 8]));
+    assert_eq!(at(&mut host, 0, 0), 0x00_00ff, "inherited colour");
+    assert_eq!(at(&mut host, 0, 4), 0xff_0000, "authored colour");
+    assert_eq!(at(&mut host, 0, 8), 0x22_2222, "light side of the pair");
 }

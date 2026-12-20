@@ -646,7 +646,16 @@ fn node<'scene, const HARDWARE: bool>(
         let [x, y, w, h] = crate::frame::image_box(fit, rect.w, rect.h, iw, ih).map(|n| n as f32);
         let dest = grid.rect(Rect::snap(rect.x as f32 + x, rect.y as f32 + y, w, h));
         let clip = grid.clip(from.clip.within(rect));
-        out.frame.paint_picture(picture, dest, clip, alpha);
+        // A symbol is drawn in its `color` (inherited where unauthored),
+        // and an authored tint paints a raster's silhouette; the
+        // provider's own ink is only coverage for either. An untinted
+        // raster keeps its pixels.
+        let tint = meta
+            .and_then(|m| m.tint)
+            .map(|pair| palette.pick(pair))
+            .or_else(|| source.is_some_and(|s| s.starts_with("symbol:")).then(ink));
+        out.frame
+            .paint_picture_tinted(picture, dest, clip, alpha, tint);
     }
     if kind == Kind::Svg && alpha != 0 {
         if let Some(picture) = view.vectors.get(&id) {
