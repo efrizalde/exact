@@ -175,10 +175,45 @@ fn raster(bytes: &[u8]) -> Option<Picture> {
     })
 }
 
+/// Roles the schema's portable table does not carry yet, drawn here
+/// in the same style (24-unit box, stroked outline) so a plan naming
+/// them does not render a blank box on Windows. Fork-local: adding
+/// them to the schema table would change the schema digest every
+/// plan is checked against.
+const FORK_GLYPHS: &[(&str, &str)] = &[
+    // Globe: outer circle, equator, and a meridian ellipse.
+    (
+        "globe",
+        "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18\
+         M16 12a4 9 0 1 1-8 0 4 9 0 0 1 8 0Z",
+    ),
+    // Timer: a stopwatch — top button and stem, dial, one hand.
+    (
+        "timer",
+        "M10 2h4M12 2v4M20 14a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z\
+         M12 14v-4",
+    ),
+];
+
 /// A `symbol:` role's portable glyph, as the Linux package compiler
 /// builds it (`artwork::glyph`), in neutral ink.
 fn symbol(role: &str) -> Option<Picture> {
-    let art = exact_schema::symbol_path(role)?;
+    let art = match exact_schema::symbol_path(role) {
+        Some(art) => art,
+        None => {
+            // The Apple name of a fork glyph is the role itself, so
+            // `sf/globe` draws what `globe` draws, as a portable
+            // role's Apple name does in the schema table.
+            let name = role.strip_prefix("sf/").unwrap_or(role);
+            let (_, d) = FORK_GLYPHS.iter().find(|(role, _)| *role == name)?;
+            exact_schema::SymbolPath {
+                d,
+                filled: false,
+                even_odd: false,
+                view_box: "0 0 24 24",
+            }
+        }
+    };
     let mut record = exact_vector::lower::template(art.view_box, art.d, art.even_odd).ok()?;
     if !art.filled {
         for shape in record
@@ -738,6 +773,36 @@ mod tests {
         assert!(images.picture("symbol:no-such-role").is_none());
         assert!(images.picture("https://example.com/x.png").is_none());
         assert!(images.picture("data:image/gif;base64,R0lGODlh").is_none());
+    }
+
+    /// The fork-local glyphs (settings machines/background icons)
+    /// rasterize with real ink, not a blank box: ink on the outline
+    /// and interior strokes, clear corners, and `sf/` spellings draw
+    /// the same picture as the bare role.
+    #[test]
+    fn fork_glyphs_globe_and_timer_have_ink() {
+        let mut images = Images::default();
+        for role in ["globe", "timer"] {
+            let picture = images
+                .picture(&format!("symbol:{role}"))
+                .unwrap_or_else(|| panic!("symbol:{role} decodes"));
+            assert_eq!((picture.width, picture.height), (96, 96), "{role}");
+            let ink = picture.pixels.iter().filter(|p| *p & 0xff > 0x80).count();
+            assert!(ink > 200, "{role} glyph has ink: {ink} pixels");
+            assert_eq!(pixel(&picture, 1, 1) & 0xff, 0, "{role} corner clear");
+            let sf = images
+                .picture(&format!("symbol:sf/{role}"))
+                .unwrap_or_else(|| panic!("symbol:sf/{role} decodes"));
+            assert_eq!(sf, picture, "{role} sf/ spelling matches");
+        }
+        // Globe interior: the equator crosses the centre.
+        let globe = images.picture("symbol:globe").expect("globe decodes");
+        assert!(pixel(&globe, 48, 48) & 0xff > 0x80, "globe equator ink");
+        // Timer interior: the hand rises from the dial centre
+        // (12, 14 in the 24 box is 48, 56 at this scale).
+        let timer = images.picture("symbol:timer").expect("timer decodes");
+        assert!(pixel(&timer, 48, 48) & 0xff > 0x80, "timer hand ink");
+        assert!(pixel(&timer, 48, 10) & 0xff > 0x80, "timer stem ink");
     }
 
     /// End to end: a plan whose image source is an SVG data URL is
