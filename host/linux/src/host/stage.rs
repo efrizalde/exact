@@ -215,10 +215,12 @@ where
             typed: &self.typed,
             pictures: &self.given,
             vectors: &self.given_vectors,
-            caret_at: self
-                .painted_focus()
-                .1
+            caret_at: caret
                 .and_then(|node| self.selection.get(&node).map(|&[_, end]| end as usize)),
+            selection: caret
+                .and_then(|node| self.selection(node))
+                .map(|[start, end]| (start as usize, end as usize)),
+            composition: caret.and_then(|node| self.composition(node)),
             size: self.size,
         }
     }

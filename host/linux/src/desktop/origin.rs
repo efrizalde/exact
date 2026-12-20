@@ -378,6 +378,8 @@ impl Display {
                 pictures: &self.pictures,
                 vectors: &EMPTY_VECTORS,
                 caret_at: None,
+                selection: None,
+                composition: None,
                 focus: None,
                 caret: None,
                 size,

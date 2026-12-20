@@ -281,10 +281,16 @@ pub struct Host<
     /// and the picture last given for each mounted Svg root node.
     vectors: Option<Box<dyn FnMut(u32) -> Option<Picture>>>,
     given_vectors: HashMap<u32, Picture>,
-    /// Each field's selection as character offsets, where a host
-    /// command set one; typing replaces it and the caret sits at
-    /// its end. Absent means the caret is at the text's end.
+    /// Each field's selection as character offsets, anchor first
+    /// and the caret (the moving end) second; typing replaces the
+    /// range between them. Absent means the caret is at the
+    /// text's end with nothing selected.
     selection: HashMap<u32, [u32; 2]>,
+    /// The IME composition in progress: its field and the
+    /// not-yet-committed string painted over the selection.
+    /// Committing inserts it; cancelling drops it. The field's
+    /// value does not change while it stands.
+    composition: Option<(u32, String)>,
     /// The system's keyboard, where the system has one.
     keyboard: Option<Keyboard>,
     /// The field the system's keyboard is up for.
@@ -1084,9 +1090,58 @@ where
         field_value(&self.snapshot, &self.companion, &self.typed, node)
     }
 
-    /// A field's selection as character offsets, where one was set.
+    /// A field's selection as ordered character offsets, where
+    /// one was set; the caret is one of the two ends.
     pub fn selection(&self, node: u32) -> Option<[u32; 2]> {
-        self.selection.get(&node).copied()
+        self.selection
+            .get(&node)
+            .map(|&[anchor, caret]| [anchor.min(caret), anchor.max(caret)])
+    }
+
+    /// The text a field's selection covers, for copy and cut.
+    pub fn selected_text(&self, node: u32) -> String {
+        let text = self.field_text(node);
+        let chars = text.chars().count() as u32;
+        let [start, end] = self.selection(node).unwrap_or([chars, chars]);
+        text.chars()
+            .skip(start.min(chars) as usize)
+            .take(end.min(chars).saturating_sub(start.min(chars)) as usize)
+            .collect()
+    }
+
+    /// Write text to the system clipboard, as `copyText` does.
+    pub fn write_clipboard(&self, text: &str) {
+        self.calls.write_text(text);
+    }
+
+    /// The IME composition standing in `node`, if one is.
+    pub fn composition(&self, node: u32) -> Option<&str> {
+        self.composition
+            .as_ref()
+            .filter(|(field, _)| *field == node)
+            .map(|(_, text)| text.as_str())
+    }
+
+    /// Set the IME composition in `node`: painted over the
+    /// selection, underlined, without touching the value. An
+    /// empty string ends it without committing (a cancel, or
+    /// the composition the commit replaced).
+    pub fn compose(&mut self, node: u32, text: &str) {
+        self.composition = (!text.is_empty()).then(|| (node, text.to_string()));
+        self.stale = true;
+    }
+
+    /// Drop a composition whose field lost the focus, so it
+    /// cannot reappear when the field is focused again.
+    pub fn retain_composition(&mut self) {
+        if self
+            .composition
+            .as_ref()
+            .is_some_and(|(field, _)| self.focus != Some(*field))
+        {
+            self.composition = None;
+            self.stale = true;
+        }
     }
 
     /// Apply an editor command a committed action gave the host:
@@ -1108,11 +1163,10 @@ where
             }
             EditorCommand::Replace(replacement) => {
                 let (start, end) = match replacement.range {
-                    Some([a, b]) => (a.min(chars), b.min(chars)),
+                    Some([a, b]) => (a.min(b).min(chars), a.max(b).min(chars)),
                     None => self
-                        .selection
-                        .get(&node)
-                        .map_or((chars, chars), |&[a, b]| (a, b)),
+                        .selection(node)
+                        .map_or((chars, chars), |[a, b]| (a.min(chars), b.min(chars))),
                 };
                 let mut next: String = text.chars().take(start as usize).collect();
                 next.push_str(&replacement.text);
@@ -1130,8 +1184,8 @@ where
     pub fn insert_text(&mut self, node: u32, text: &str) -> Result<(), String> {
         let current = self.field_text(node).to_string();
         let chars = current.chars().count() as u32;
-        let [start, end] = self.selection.get(&node).copied().unwrap_or([chars, chars]);
-        let (start, end) = (start.min(chars), end.min(chars).max(start.min(chars)));
+        let [start, end] = self.selection(node).unwrap_or([chars, chars]);
+        let (start, end) = (start.min(chars), end.min(chars));
         let mut next: String = current.chars().take(start as usize).collect();
         next.push_str(text);
         next.extend(current.chars().skip(end as usize));
@@ -1164,9 +1218,9 @@ where
     pub fn notify_selection(&mut self, node: u32) -> Result<(), String> {
         let text = self.field_text(node).to_string();
         let chars = text.chars().count() as u32;
-        let [start, end] = self.selection.get(&node).copied().unwrap_or([chars, chars]);
+        let [start, end] = self.selection(node).unwrap_or([chars, chars]);
         self.engine
-            .terminal_selection_change(node, &text, start, end)?;
+            .terminal_selection_change(node, &text, start.min(chars), end.min(chars))?;
         self.posted = true;
         self.settle()
     }

@@ -130,8 +130,11 @@ where
     /// 2. The page's `keydown` handlers hear it, and one that calls `preventDefault()`
     ///    keeps it.
     /// 3. The key does what it does on the web. Tab moves the focus to the next stop and
-    ///    Shift+Tab to the one before. A key that types joins a focused field's text, and
-    ///    Backspace takes its last character. Enter and Space press a focused control.
+    ///    Shift+Tab to the one before. A key that types joins a focused field's text at
+    ///    its caret, replacing any selection; the arrows, Home and End move the caret
+    ///    (Shift extends the selection, Control moves by word), Backspace and Delete
+    ///    take the selection or a character or word beside it, and Control+A selects
+    ///    all. Enter and Space press a focused control.
     ///    Escape dismisses an open dialog. The Back key, and Alt with the left arrow, go
     ///    one step back. The arrows, Page Up, Page Down, Home and End scroll.
     pub fn stroke(&mut self, name: &str, held: Held, repeat: bool) -> Result<After, String> {
@@ -159,8 +162,10 @@ where
             if !repeat && (back || !self.companion.open_modals.is_empty()) {
                 self.back()?;
             }
-        } else if let Some(field) = field(self).filter(|_| held.types()) {
-            self.edit(field, name);
+        } else if let Some(field) =
+            field(self).filter(|_| held.types() || (held.control && !held.alt && !held.meta))
+        {
+            self.edit(field, name, held);
         } else if matches!(name, "Enter" | " ") && held.types() {
             if let Some(focus) = self.live_focus().filter(|_| !repeat) {
                 self.press(focus)?;
@@ -205,32 +210,133 @@ where
         }
     }
 
-    /// Type a key into `field`, at the end of its text: a key that types a character adds
-    /// it, and Backspace takes the last away.
-    fn edit(&mut self, field: u32, name: &str) {
+    /// Type a key into `field` at its caret: a key that types a
+    /// character inserts it over any selection, the movement keys
+    /// move the caret (Shift extends the selection from its
+    /// anchor, Control moves by word), and Backspace and Delete
+    /// take the selection, else a character or word beside the
+    /// caret. The field paints on one line, so Up and Down are
+    /// Home and End.
+    fn edit(&mut self, field: u32, name: &str, held: Held) {
         let text = field_value(&self.snapshot, &self.companion, &self.typed, field).to_string();
-        let chars = text.chars().count() as u32;
-        let [start, end] = self
+        let glyphs: Vec<char> = text.chars().collect();
+        let chars = glyphs.len() as u32;
+        let [anchor, caret] = self
             .selection
             .get(&field)
             .copied()
             .unwrap_or([chars, chars]);
-        let (start, end) = (start.min(chars), end.min(chars).max(start.min(chars)));
-        let mut characters = name.chars();
-        let (next, caret) = match (characters.next(), characters.next()) {
-            (Some(character), None) => {
-                let mut next: String = text.chars().take(start as usize).collect();
-                next.push(character);
-                next.extend(text.chars().skip(end as usize));
-                (next, start + 1)
+        let (anchor, caret) = (anchor.min(chars), caret.min(chars));
+        let (start, end) = (anchor.min(caret), anchor.max(caret));
+        // A word is a run of word characters or of other
+        // non-space characters; spaces belong to neither.
+        let class = |at: u32| match glyphs.get(at as usize) {
+            Some(c) if c.is_alphanumeric() || *c == '_' => 2,
+            Some(c) if c.is_whitespace() => 0,
+            Some(_) => 1,
+            None => 0,
+        };
+        let word_back = |mut at: u32| {
+            while at > 0 && class(at - 1) == 0 {
+                at -= 1;
             }
-            _ if name == "Backspace" && (start < end || start > 0) => {
-                let from = if start < end { start } else { start - 1 };
-                let mut next: String = text.chars().take(from as usize).collect();
-                next.extend(text.chars().skip(end as usize));
+            let kind = class(at.saturating_sub(1));
+            while at > 0 && class(at - 1) == kind {
+                at -= 1;
+            }
+            at
+        };
+        let word_forward = |mut at: u32| {
+            let kind = class(at);
+            while at < chars && class(at) == kind && kind != 0 {
+                at += 1;
+            }
+            while at < chars && class(at) == 0 {
+                at += 1;
+            }
+            at
+        };
+        let step = |at: u32, back: bool| match (back, held.control) {
+            (true, true) => word_back(at),
+            (true, false) => at.saturating_sub(1),
+            (false, true) => word_forward(at),
+            (false, false) => (at + 1).min(chars),
+        };
+        // Move the caret to `to`, keeping the anchor under Shift
+        // and collapsing onto the caret without it.
+        let place = |host: &mut Self, to: u32| {
+            let from = if held.shift { anchor } else { to };
+            host.selection.insert(field, [from, to]);
+            host.stale = true;
+        };
+        let mut characters = name.chars();
+        let single = match (characters.next(), characters.next()) {
+            (Some(character), None) => Some(character),
+            _ => None,
+        };
+        if held.control && matches!(single, Some('a' | 'A')) {
+            self.selection.insert(field, [0, chars]);
+            self.stale = true;
+            return;
+        }
+        let (next, caret) = match name {
+            "ArrowLeft" if !held.shift && !held.control && start < end => {
+                place(self, start);
+                return;
+            }
+            "ArrowRight" if !held.shift && !held.control && start < end => {
+                place(self, end);
+                return;
+            }
+            "ArrowLeft" => {
+                place(self, step(caret, true));
+                return;
+            }
+            "ArrowRight" => {
+                place(self, step(caret, false));
+                return;
+            }
+            "Home" | "ArrowUp" => {
+                place(self, 0);
+                return;
+            }
+            "End" | "ArrowDown" => {
+                place(self, chars);
+                return;
+            }
+            "Backspace" if start < end || caret > 0 => {
+                let from = if start < end {
+                    start
+                } else if held.control {
+                    word_back(caret)
+                } else {
+                    caret - 1
+                };
+                let mut next: String = glyphs[..from as usize].iter().collect();
+                next.extend(&glyphs[end as usize..]);
                 (next, from)
             }
-            _ => return,
+            "Delete" if start < end || caret < chars => {
+                let to = if start < end {
+                    end
+                } else if held.control {
+                    word_forward(caret)
+                } else {
+                    caret + 1
+                };
+                let mut next: String = glyphs[..start as usize].iter().collect();
+                next.extend(&glyphs[to as usize..]);
+                (next, start)
+            }
+            _ => match single.filter(|_| held.types()) {
+                Some(character) => {
+                    let mut next: String = glyphs[..start as usize].iter().collect();
+                    next.push(character);
+                    next.extend(&glyphs[end as usize..]);
+                    (next, start + 1)
+                }
+                None => return,
+            },
         };
         self.selection.insert(field, [caret, caret]);
         self.type_text(field, next);
