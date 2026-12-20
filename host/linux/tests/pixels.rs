@@ -508,3 +508,60 @@ fn seeded_pixel_snap_preserves_half_steps_and_saturates() {
         check(0.0, 0.0, value, -value);
     }
 }
+
+/// A field the author styled keeps that style in the presented frame: its
+/// coloured ground is not painted over with the host's white, its frame is
+/// the author's, and its text ink is the author's. What the author left
+/// unsaid is still the host's plain white ground inside a plain frame, and
+/// a frame the author drew around an uncoloured ground stays the author's.
+#[test]
+fn a_styled_field_paints_its_authored_ground_not_the_hosts_white() {
+    let source = r##"component App:
+  view:
+    column width=140 height=260 padding=10 gap=8 background-color="#101418":
+      textarea appearance="none" border="none" width=120 height=40 background-color="#223344" color="#eeeeee" placeholder="Message" aria-label="Composer"
+      textarea width=120 height=40 background-color="#2a2f3a" border="1px solid #ff0000" border-radius=8 color="#eeeeee" aria-label="Editor"
+      input width=120 height=40 aria-label="Plain"
+      input width=120 height=40 border="2px solid #ff0000" aria-label="Framed"
+      view color-scheme="dark":
+        textarea appearance="none" border="none" width=120 height=40 background-color="light-dark(#ffffff, #223344)" color="light-dark(#000000, #eeeeee)" aria-label="Dark"
+"##;
+    let plan = contract::compile(source).unwrap();
+    let mut host: Host = Host::boot(plan, "/", (), (), (140, 260)).unwrap();
+    let frame = host.frame().unwrap().clone();
+    let fields: Vec<_> = host
+        .presented()
+        .unwrap()
+        .controls
+        .iter()
+        .map(|control| control.rect)
+        .collect();
+    assert_eq!(fields.len(), 5, "{fields:?}");
+    let interior = |rect: exact_linux::Rect| frame.pixel(rect.x + rect.w - 6, rect.y + rect.h - 6);
+    let top = |rect: exact_linux::Rect| frame.pixel(rect.x + rect.w / 2, rect.y);
+    // The composer: authored ground to its edges, no host frame, and the
+    // placeholder written in the author's ink over that ground.
+    assert_eq!(interior(fields[0]), Some(0xff22_3344));
+    assert_eq!(top(fields[0]), Some(0xff22_3344));
+    let placeholder_ink = (fields[0].x..fields[0].x + fields[0].w)
+        .flat_map(|x| (fields[0].y..fields[0].y + fields[0].h).map(move |y| (x, y)))
+        .filter_map(|(x, y)| frame.pixel(x, y))
+        .any(|pixel| pixel != 0xff22_3344 && pixel != 0xffff_ffff);
+    assert!(placeholder_ink, "placeholder ink over the authored ground");
+    // The editor: authored ground, frame and rounded corner.
+    assert_eq!(interior(fields[1]), Some(0xff2a_2f3a));
+    assert_eq!(top(fields[1]), Some(0xffff_0000));
+    assert_eq!(
+        frame.pixel(fields[1].x, fields[1].y),
+        Some(0xff10_1418),
+        "the rounded corner shows what is behind the field"
+    );
+    // Unstyled: the host's plain white ground and frame.
+    assert_eq!(interior(fields[2]), Some(0xffff_ffff));
+    assert_eq!(top(fields[2]), Some(0xff00_0000));
+    // Framed but uncoloured: plain ground inside the author's frame.
+    assert_eq!(interior(fields[3]), Some(0xffff_ffff));
+    assert_eq!(top(fields[3]), Some(0xffff_0000));
+    // A dark scheme resolves the authored ground to its dark colour.
+    assert_eq!(interior(fields[4]), Some(0xff22_3344));
+}
