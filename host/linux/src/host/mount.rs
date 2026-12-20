@@ -120,6 +120,7 @@ where
             vectors: None,
             given_vectors: HashMap::new(),
             selection: HashMap::new(),
+            composition: None,
             keyboard: None,
             typing: None,
             leave: None,

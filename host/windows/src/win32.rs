@@ -15,7 +15,12 @@ use windows_sys::{
         Graphics::Gdi::*,
         System::{DataExchange::*, Memory::*},
         System::{LibraryLoader::GetModuleHandleW, Ole::*},
-        UI::{Controls::Dialogs::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        UI::{
+            Controls::Dialogs::*,
+            HiDpi::*,
+            Input::{Ime::*, KeyboardAndMouse::*},
+            WindowsAndMessaging::*,
+        },
     },
 };
 
@@ -26,9 +31,9 @@ fn error(operation: &str) -> String {
     format!("{operation}: {}", std::io::Error::last_os_error())
 }
 
-mod drag;
 #[cfg(feature = "warp")]
 mod composition;
+mod drag;
 #[cfg(feature = "quads")]
 mod quads;
 #[cfg(feature = "warp")]
@@ -359,9 +364,32 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
                 }
                 return 0;
             }
+            // The IME owns keys while it composes; the field
+            // hears the composition, not the strokes.
+            if wparam as u16 == VK_PROCESSKEY {
+                return 0;
+            }
+            if held.control && !held.alt {
+                match wparam as u16 {
+                    VK_C => {
+                        post(Input::Copy);
+                        return 0;
+                    }
+                    VK_X => {
+                        post(Input::Cut);
+                        return 0;
+                    }
+                    VK_A => {
+                        post(Input::Stroke("a", held, lparam & (1 << 30) != 0));
+                        return 0;
+                    }
+                    _ => {}
+                }
+            }
             let name = match wparam as u16 {
                 VK_LEFT if held.alt => "BrowserBack",
                 VK_BACK => "Backspace",
+                VK_DELETE => "Delete",
                 _ if message == WM_SYSKEYDOWN => {
                     return DefWindowProcW(hwnd, message, wparam, lparam)
                 }
@@ -408,9 +436,84 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
                 }
             }
         }
+        // IME composition paints inline in the field, so the
+        // IME's own composition window stays hidden; its
+        // candidate window still shows, at the caret.
+        WM_IME_SETCONTEXT => {
+            const ISC_SHOWUICOMPOSITIONWINDOW: isize = 0x8000_0000u32 as i32 as isize;
+            return DefWindowProcW(hwnd, message, wparam, lparam & !ISC_SHOWUICOMPOSITIONWINDOW);
+        }
+        WM_IME_STARTCOMPOSITION => ime_place(hwnd, &targets),
+        WM_IME_COMPOSITION => {
+            ime_place(hwnd, &targets);
+            let flags = lparam as u32;
+            if flags & GCS_RESULTSTR != 0 {
+                if let Some(text) = ime_string(hwnd, GCS_RESULTSTR).filter(|t| !t.is_empty()) {
+                    post(Input::Commit(text));
+                }
+            }
+            if flags & GCS_COMPSTR != 0 {
+                post(Input::Compose(
+                    ime_string(hwnd, GCS_COMPSTR).unwrap_or_default(),
+                ));
+            } else if flags & GCS_RESULTSTR != 0 {
+                post(Input::Compose(String::new()));
+            }
+        }
+        WM_IME_ENDCOMPOSITION => post(Input::Compose(String::new())),
+        // Committed text arrived as GCS_RESULTSTR above; the
+        // per-character echo would insert it twice.
+        WM_IME_CHAR => {}
         _ => return DefWindowProcW(hwnd, message, wparam, lparam),
     }
     0
+}
+
+/// One IME string (composition or result) as text. The length
+/// query answers in bytes, without a terminator.
+fn ime_string(hwnd: HWND, which: IME_COMPOSITION_STRING) -> Option<String> {
+    unsafe {
+        let context = ImmGetContext(hwnd);
+        if context.is_null() {
+            return None;
+        }
+        let bytes = ImmGetCompositionStringW(context, which, null_mut(), 0);
+        let text = (bytes > 0).then(|| {
+            let mut units = vec![0u16; bytes as usize / 2];
+            let read =
+                ImmGetCompositionStringW(context, which, units.as_mut_ptr().cast(), bytes as u32);
+            units.truncate((read.max(0) as usize) / 2);
+            String::from_utf16_lossy(&units)
+        });
+        ImmReleaseContext(hwnd, context);
+        text
+    }
+}
+
+/// Put the IME candidate window under the field's caret, where
+/// the engine thread last reported it.
+fn ime_place(hwnd: HWND, targets: &Targets) {
+    unsafe {
+        let context = ImmGetContext(hwnd);
+        if context.is_null() {
+            return;
+        }
+        let (x, y) = targets.caret();
+        let candidate = CANDIDATEFORM {
+            dwIndex: 0,
+            dwStyle: CFS_CANDIDATEPOS,
+            ptCurrentPos: POINT { x, y },
+            rcArea: RECT::default(),
+        };
+        ImmSetCandidateWindow(context, &candidate);
+        let composition = COMPOSITIONFORM {
+            dwStyle: CFS_POINT,
+            ptCurrentPos: POINT { x, y },
+            rcArea: RECT::default(),
+        };
+        ImmSetCompositionWindow(context, &composition);
+        ImmReleaseContext(hwnd, context);
+    }
 }
 
 /// Clipboard text for Ctrl+V, newlines normalized. None when the

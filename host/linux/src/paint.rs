@@ -209,6 +209,13 @@ pub struct View<'a> {
     /// The caret's character offset in the caret field, where a
     /// selection was set; absent puts it at the text's end.
     pub caret_at: Option<usize>,
+    /// The caret field's selection as ordered character offsets,
+    /// highlighted where it covers text.
+    pub selection: Option<(usize, usize)>,
+    /// The IME composition standing in the caret field: painted
+    /// over the selection, underlined, in place of the value it
+    /// will replace when it commits.
+    pub composition: Option<&'a str>,
     pub size: (u32, u32),
 }
 
@@ -1060,36 +1067,94 @@ fn face<const HARDWARE: bool>(
             let meta = view.companion.nodes.get(&id);
             let value = field_value(view.snapshot, view.companion, view.typed, id);
             let placeholder = meta.and_then(|m| m.placeholder.as_deref()).unwrap_or("");
-            let (shown, colour) = match (value.is_empty(), meta.is_some_and(|m| m.secure)) {
-                (true, _) => (placeholder.to_string(), faded(DISABLED_INK, alpha)),
-                (false, true) => ("*".repeat(value.chars().count()), ink),
-                (false, false) => (value.to_string(), ink),
+            let secure = meta.is_some_and(|m| m.secure);
+            let caret = view.caret == Some(id);
+            // The selection the caret field holds, clamped to its
+            // value; absent, the caret stands at the text's end.
+            let chars = value.chars().count();
+            let (sel_start, sel_end) = match view.selection.filter(|_| caret) {
+                Some((start, end)) => (start.min(chars), end.min(chars)),
+                None => (chars, chars),
+            };
+            // An IME composition paints in place of the selection
+            // it will replace, masked in a secure field.
+            let composition = view.composition.filter(|_| caret);
+            let (shown, colour) = match composition {
+                Some(composing) => {
+                    let mask = |text: &str| match secure {
+                        true => "*".repeat(text.chars().count()),
+                        false => text.to_string(),
+                    };
+                    let mut shown = mask(&value.chars().take(sel_start).collect::<String>());
+                    shown.push_str(&mask(composing));
+                    shown.push_str(&mask(&value.chars().skip(sel_end).collect::<String>()));
+                    (shown, ink)
+                }
+                None => match (value.is_empty(), secure) {
+                    (true, _) => (placeholder.to_string(), faded(DISABLED_INK, alpha)),
+                    (false, true) => ("*".repeat(chars), ink),
+                    (false, false) => (value.to_string(), ink),
+                },
             };
             let within = rect.inset([1, 1 + FIELD_PAD, 1, 1 + FIELD_PAD]);
             let inside = clip.within(within);
-            // The caret sits at the selection's end, or the text's
-            // end where no selection was set; a text too long for
-            // the field is moved left to show it.
-            let end = match value.is_empty() {
+            // The caret sits after the composition, else at the
+            // selection's moving end, or the text's end where no
+            // selection was set; a text too long for the field is
+            // moved left to show it.
+            let end = match value.is_empty() && composition.is_none() {
                 true => 0,
                 false => {
-                    let at = view
-                        .caret_at
-                        .filter(|_| view.caret == Some(id))
-                        .map_or(shown.chars().count(), |at| at.min(shown.chars().count()));
+                    let at = match composition {
+                        Some(composing) => sel_start + composing.chars().count(),
+                        None => view
+                            .caret_at
+                            .filter(|_| caret)
+                            .map_or(shown.chars().count(), |at| at.min(shown.chars().count())),
+                    };
                     let head: String = shown.chars().take(at).collect();
                     font::width(&head) as i32 + 1
                 }
             };
-            let caret = view.caret == Some(id);
             let left = within.x - (end + 1 - within.w).max(0) * i32::from(caret);
+            // The selection's highlight, or the composition's
+            // underline, over the ground and under the text.
+            let marked = match composition {
+                Some(composing) => Some((sel_start, sel_start + composing.chars().count())),
+                None if sel_start < sel_end => Some((sel_start, sel_end)),
+                None => None,
+            };
+            if let Some((from, to)) = marked {
+                let head: String = shown.chars().take(from).collect();
+                let body: String = shown.chars().skip(from).take(to - from).collect();
+                let (x, w) = (left + font::width(&head) as i32, font::width(&body) as i32);
+                if composition.is_some() {
+                    let rect = Rect {
+                        x,
+                        y: middle + font::LINE as i32 - 2,
+                        w,
+                        h: 1,
+                    };
+                    frame.fill(rect, SQUARE, inside, ink);
+                } else {
+                    let rect = Rect {
+                        x,
+                        y: middle,
+                        w,
+                        h: font::LINE as i32,
+                    };
+                    frame.fill(rect, SQUARE, inside, faded(0xbdd7_ffff, alpha));
+                }
+            }
             // Fork slice (koko-windows-host): decoration spans
             // paint over the field ground and under its text:
             // the span's background, then its text in the span's
             // colour, with any underline or strike. Offsets are
             // UTF-16 units into the value as shown.
             let spans: &[exact_core_engine::DecorationSpan] = match meta {
-                Some(meta) if !value.is_empty() && !meta.secure => &meta.decorations,
+                Some(meta) if !value.is_empty() && !meta.secure && composition.is_none() => {
+                    &meta.decorations
+                }
                 _ => &[],
             };
             let span_box = |span: &exact_core_engine::DecorationSpan| {

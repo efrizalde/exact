@@ -3,6 +3,7 @@
 //! which are the web's and Android's.
 
 use super::{Calls, Host, Http};
+use crate::font;
 use crate::keys::Keys;
 use exact_core_engine::{CoreEngine, DataPath};
 use exact_scene::flag;
@@ -39,19 +40,91 @@ where
     pub fn pointer_down(&mut self, x: f32, y: f32) -> Result<(), String> {
         self.pressed = self.hit(x, y);
         self.pan_at = Some((x, y));
+        // The presented frame scrolled a focused field's text to
+        // show its caret; the click maps through the same shift.
+        let was_focused = self.focus.is_some() && self.focus == self.pressed;
         self.aim(self.pressed);
+        if let Some(field) = self.pressed.filter(|&node| self.editable(node)) {
+            if let Some(at) = self.caret_at_point(field, x, was_focused) {
+                self.selection.insert(field, [at, at]);
+                self.stale = true;
+            }
+        }
         self.settle()
+    }
+
+    /// The character offset in `field` nearest the point `x`, as
+    /// the painter laid its text out: inside the frame's padding,
+    /// moved left to show the caret where the field was focused
+    /// and its text too long. A secure field measures its mask.
+    fn caret_at_point(&self, field: u32, x: f32, scrolled: bool) -> Option<u32> {
+        let rect = self
+            .presented
+            .as_ref()?
+            .controls
+            .iter()
+            .rev()
+            .find(|control| control.node == field)
+            .map(|control| control.rect)?;
+        let value = self.field_text(field);
+        let secure = self
+            .companion
+            .nodes
+            .get(&field)
+            .is_some_and(|meta| meta.secure);
+        let shown: String = match secure {
+            true => "*".repeat(value.chars().count()),
+            false => value.to_string(),
+        };
+        let within_x = rect.x + 4;
+        let within_w = (rect.w - 8).max(0);
+        let caret = self
+            .selection
+            .get(&field)
+            .map_or(shown.chars().count(), |&[_, caret]| {
+                (caret as usize).min(shown.chars().count())
+            });
+        let head: String = shown.chars().take(caret).collect();
+        let end = font::width(&head) as i32 + 1;
+        let left = within_x - (end + 1 - within_w).max(0) * i32::from(scrolled);
+        let target = x - left as f32;
+        let mut best = (0u32, f32::INFINITY);
+        let mut prefix = String::new();
+        for (at, character) in shown.chars().enumerate() {
+            let distance = (font::width(&prefix) as f32 - target).abs();
+            if distance < best.1 {
+                best = (at as u32, distance);
+            }
+            prefix.push(character);
+        }
+        let distance = (font::width(&prefix) as f32 - target).abs();
+        if distance < best.1 {
+            best.0 = shown.chars().count() as u32;
+        }
+        Some(best.0)
     }
 
     /// The pointer's button came up at a point: the control it went down on is pressed if
     /// the pointer is still on it.
-    /// The pointer moved with its button held: the node it went
-    /// down on hears pan travel, where it declares a pan handler.
+    /// The pointer moved with its button held: over a field it
+    /// drags the selection from where the button went down; any
+    /// other node hears pan travel, where it declares a pan
+    /// handler.
     pub fn pointer_move(&mut self, x: f32, y: f32) -> Result<(), String> {
         let (Some(node), Some((px, py))) = (self.pressed, self.pan_at) else {
             return Ok(());
         };
         self.pan_at = Some((x, y));
+        if self.editable(node) && self.focus == Some(node) {
+            if let Some(at) = self.caret_at_point(node, x, true) {
+                let anchor = self.selection.get(&node).map_or(at, |&[anchor, _]| anchor);
+                if self.selection.get(&node) != Some(&[anchor, at]) {
+                    self.selection.insert(node, [anchor, at]);
+                    self.stale = true;
+                }
+            }
+            return self.settle();
+        }
         let (dx, dy) = ((x - px) as f64, (y - py) as f64);
         if dx == 0.0 && dy == 0.0 {
             return Ok(());

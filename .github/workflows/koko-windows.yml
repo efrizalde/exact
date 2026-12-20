@@ -37,6 +37,8 @@ jobs:
         run: "cargo test --locked -p exact-windows --lib module::"
       - name: Typed text reaches the module and renders (fields)
         run: "cargo test --locked -p exact-windows --lib fields_tests"
+      - name: Caret, selection, word ops, copy/cut, IME composition
+        run: "cargo test --locked -p exact-windows --lib ime_tests"
       - name: Image sources decode and rasterize (SVG data URL frame)
         run: "cargo test --locked -p exact-windows --lib images::"
       - name: Inline svg and host commands

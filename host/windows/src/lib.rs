@@ -119,7 +119,6 @@ const LINKS: Links = exact_core_link::dynamic_images(StyleColumn::Neutral)
     .with_clipboard_writer(true)
     .with_windows_host();
 
-
 /// The logic dll to load: `EXACT_WINDOWS_MODULE` when set, else
 /// `koko_logic.dll` beside the executable, so a folder holding
 /// exe + plan + dll runs with no environment setup. A bundled
@@ -128,7 +127,10 @@ pub fn configured_module() -> Option<std::path::PathBuf> {
     if let Some(path) = std::env::var_os("EXACT_WINDOWS_MODULE").filter(|p| !p.is_empty()) {
         return Some(std::path::PathBuf::from(path));
     }
-    let beside = std::env::current_exe().ok()?.parent()?.join("koko_logic.dll");
+    let beside = std::env::current_exe()
+        .ok()?
+        .parent()?
+        .join("koko_logic.dll");
     beside.is_file().then_some(beside)
 }
 
@@ -268,10 +270,23 @@ pub enum Input {
     Cancel,
     Wheel(i32, i32, f32),
     Stroke(&'static str, Held, bool),
-    /// One typed character (WM_CHAR): joins the focused field.
+    /// One typed character (WM_CHAR): joins the focused field
+    /// at its caret, replacing any selection.
     Char(char),
-    /// Clipboard text (Ctrl+V): appended to the focused field.
+    /// Clipboard text (Ctrl+V): inserted at the focused field's
+    /// caret, replacing any selection.
     Paste(String),
+    /// The IME composition string (WM_IME_COMPOSITION): painted
+    /// over the focused field's selection until it commits or
+    /// cancels; empty ends it without inserting.
+    Compose(String),
+    /// Text the IME committed (GCS_RESULTSTR): inserted at the
+    /// focused field's caret like typed text.
+    Commit(String),
+    /// Ctrl+C: the focused field's selection to the clipboard.
+    Copy,
+    /// Ctrl+X: copy, then delete the selection.
+    Cut,
     /// A file drag over the window at client coordinates, with
     /// the dragged paths (OLE DragEnter/DragOver).
     DragOver(i32, i32, Vec<String>),
@@ -287,7 +302,26 @@ pub enum Input {
 
 /// A window gives messages the identity of the targets visible at receipt.
 #[derive(Clone, Default)]
-pub struct Targets(Arc<AtomicU64>);
+pub struct Targets {
+    version: Arc<AtomicU64>,
+    /// The focused field's caret in client pixels, packed
+    /// x<<32|y, where the IME candidate window belongs.
+    caret: Arc<AtomicU64>,
+}
+
+impl Targets {
+    pub fn set_caret(&self, x: i32, y: i32) {
+        self.caret.store(
+            ((x as u32 as u64) << 32) | y as u32 as u64,
+            Ordering::Release,
+        );
+    }
+
+    pub fn caret(&self) -> (i32, i32) {
+        let packed = self.caret.load(Ordering::Acquire);
+        ((packed >> 32) as u32 as i32, packed as u32 as i32)
+    }
+}
 
 pub struct Message {
     input: Input,
@@ -300,7 +334,7 @@ impl Targets {
         Message {
             input,
             window: self.clone(),
-            version: self.0.load(Ordering::Acquire),
+            version: self.version.load(Ordering::Acquire),
         }
     }
 }
@@ -320,10 +354,10 @@ struct Viewport {
 
 impl Viewport {
     fn accept(&self, message: &Message) -> Option<Input> {
-        if !Arc::ptr_eq(&message.window.0, &self.targets.0) {
+        if !Arc::ptr_eq(&message.window.version, &self.targets.version) {
             return None;
         }
-        let current = self.targets.0.load(Ordering::Acquire);
+        let current = self.targets.version.load(Ordering::Acquire);
         Some(match &message.input {
             Input::Wheel(..) if message.version >= self.wheel_since => message.input.clone(),
             Input::Down(..) | Input::Up(..) | Input::Wheel(..) | Input::Stroke(..)
@@ -337,7 +371,7 @@ impl Viewport {
 
     fn publish(&mut self, changed: bool, same_port: bool) {
         if changed || self.shown != self.pixels {
-            let version = self.targets.0.fetch_add(1, Ordering::Release) + 1;
+            let version = self.targets.version.fetch_add(1, Ordering::Release) + 1;
             if !same_port || self.shown != self.pixels {
                 self.wheel_since = version;
             }
@@ -619,6 +653,36 @@ fn position<C: display::Calls, H: display::Http>(
     )
 }
 
+/// The focused field, where it is editable: the one typing,
+/// paste, composition, and copy act on.
+fn editable_field<C: display::Calls, H: display::Http>(host: &Host<C, H>) -> Option<u32> {
+    host.focus().filter(|&node| {
+        host.snapshot()
+            .item(node)
+            .is_some_and(|item| item.node.flags & exact_scene::flag::EDITABLE != 0)
+    })
+}
+
+/// Ctrl+C, and Ctrl+X with `cut`: the selection to the
+/// clipboard through the same writer `copyText` uses.
+fn copy_selection<C: display::Calls, H: display::Http>(
+    host: &mut Host<C, H>,
+    cut: bool,
+) -> Result<(), String> {
+    if let Some(field) = editable_field(host) {
+        let selected = host.selected_text(field);
+        if !selected.is_empty() {
+            host.write_clipboard(&selected);
+            if cut {
+                host.compose(field, "");
+                host.insert_text(field, "")?;
+                host.notify_selection(field)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn dispatch_frame<
     C: display::Calls,
     H: display::Http,
@@ -662,13 +726,22 @@ fn dispatch_frame<
                 v.pixels = pixels;
             }
         }
-        Input::Down(px, py) => {
+        Input::Down(px, py) | Input::Move(px, py) => {
+            // A click places the caret and a drag extends the
+            // selection; both report through selectionchange.
+            let down = matches!(input, Input::Down(..));
+            let before = editable_field(host).map(|field| (field, host.selection(field)));
             let (x, y) = position(host, view.as_deref(), px, py);
-            host.pointer_down(x, y)?;
-        }
-        Input::Move(px, py) => {
-            let (x, y) = position(host, view.as_deref(), px, py);
-            host.pointer_move(x, y)?;
+            if down {
+                host.pointer_down(x, y)?;
+            } else {
+                host.pointer_move(x, y)?;
+            }
+            if let Some(field) = editable_field(host) {
+                if before != Some((field, host.selection(field))) {
+                    host.notify_selection(field)?;
+                }
+            }
         }
         Input::Up(px, py) => {
             let (x, y) = position(host, view.as_deref(), px, py);
@@ -680,11 +753,22 @@ fn dispatch_frame<
             host.wheel(x, y, dy)?;
         }
         Input::Stroke(key, held, repeat) => {
+            // Caret movement and selection edits report through
+            // selectionchange, as typing and paste already do.
+            let before = editable_field(host).map(|field| (field, host.selection(field)));
             if host.stroke(key, held, repeat)? != display::After::Stay {
                 return Ok(false);
             }
+            if let Some((field, was)) = before {
+                if host.focus() == Some(field) && host.selection(field) != was {
+                    host.notify_selection(field)?;
+                }
+            }
         }
         Input::Char(character) => {
+            if let Some(field) = editable_field(host) {
+                host.compose(field, "");
+            }
             let mut name = [0u8; 4];
             if host.stroke(character.encode_utf8(&mut name), Held::default(), false)?
                 != display::After::Stay
@@ -696,17 +780,30 @@ fn dispatch_frame<
             }
         }
         Input::Paste(text) => {
-            // Append at the caret (the painter keeps it at the
-            // text's end); enter posts Event::Text like typing.
-            if let Some(field) = host.focus().filter(|&node| {
-                host.snapshot()
-                    .item(node)
-                    .is_some_and(|item| item.node.flags & exact_scene::flag::EDITABLE != 0)
-            }) {
+            // Insert at the caret, replacing any selection; the
+            // paste handler hears it first.
+            if let Some(field) = editable_field(host) {
+                host.compose(field, "");
                 host.paste_text(field, &text, &[])?;
                 host.notify_selection(field)?;
             }
         }
+        Input::Compose(text) => {
+            if let Some(field) = editable_field(host) {
+                host.compose(field, &text);
+            }
+        }
+        Input::Commit(text) => {
+            if let Some(field) = editable_field(host) {
+                host.compose(field, "");
+                if !text.is_empty() {
+                    host.insert_text(field, &text)?;
+                    host.notify_selection(field)?;
+                }
+            }
+        }
+        Input::Copy => copy_selection(host, false)?,
+        Input::Cut => copy_selection(host, true)?,
         Input::DragOver(px, py, files) => {
             let (x, y) = position(host, view.as_deref(), px, py);
             host.drag_files_over(x, y, &files)?;
@@ -721,6 +818,39 @@ fn dispatch_frame<
         // answers (the module worker) into the session.
         Input::Tick => host.settle()?,
         Input::Expose => (),
+    }
+    host.retain_composition();
+    // Tell the window thread where the focused field's caret
+    // stands, in client pixels, for the IME candidate window.
+    if let (Some(view), Some(field)) = (view.as_deref(), editable_field(host)) {
+        if let Some(rect) = host.presented().and_then(|painted| {
+            painted
+                .controls
+                .iter()
+                .rev()
+                .find(|control| control.node == field)
+                .map(|control| control.rect)
+        }) {
+            let (width, height) = host
+                .presented()
+                .map_or(host.size(), |p| (p.frame.width, p.frame.height));
+            let scale = |at: i32, shown: u32, frame: u32| {
+                (at as f32 * shown as f32 / frame.max(1) as f32) as i32
+            };
+            let text = host.field_text(field);
+            let at = host
+                .selection(field)
+                .map_or(text.chars().count(), |[_, end]| end as usize);
+            let head: String = text.chars().take(at).collect();
+            view.targets.set_caret(
+                scale(
+                    rect.x + 4 + display::font::width(&head) as i32,
+                    view.shown.0,
+                    width,
+                ),
+                scale(rect.y + rect.h, view.shown.1, height),
+            );
+        }
     }
     let mut due = animation
         .as_ref()
@@ -873,6 +1003,8 @@ fn dispatch_frame<
     Ok(true)
 }
 
+#[cfg(test)]
+mod ime_tests;
 #[cfg(test)]
 mod list_decoration_tests;
 
