@@ -15,10 +15,7 @@ use windows_sys::{
         Graphics::Gdi::*,
         System::{DataExchange::*, Memory::*},
         System::{LibraryLoader::GetModuleHandleW, Ole::*},
-        UI::{
-            Controls::Dialogs::*, HiDpi::*, Input::KeyboardAndMouse::*, Shell::*,
-            WindowsAndMessaging::*,
-        },
+        UI::{Controls::Dialogs::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
 };
 
@@ -29,6 +26,7 @@ fn error(operation: &str) -> String {
     format!("{operation}: {}", std::io::Error::last_os_error())
 }
 
+mod drag;
 #[cfg(feature = "warp")]
 mod composition;
 #[cfg(feature = "quads")]
@@ -140,7 +138,6 @@ unsafe fn window(
     if hwnd.is_null() {
         return Err(error("CreateWindowExW"));
     }
-    DragAcceptFiles(hwnd, 1);
     let result = initial_size(hwnd).and_then(|()| pump(hwnd));
     DestroyWindow(hwnd);
     UnregisterClassW(class.lpszClassName, class.hInstance);
@@ -212,6 +209,14 @@ unsafe fn pump(hwnd: HWND, app: App) -> Result<(), String> {
     if GetLastError() != 0 {
         return Err(error("SetWindowLongPtrW"));
     }
+    // OLE drag and drop supersedes WM_DROPFILES: the shell
+    // reports the drag while it hovers, not only the drop. The
+    // target lives until the pump ends and revokes it.
+    let mut drop_target = drag::Target::new(hwnd);
+    let registered = RegisterDragDrop(hwnd, (&mut *drop_target as *mut drag::Target).cast());
+    if registered < 0 {
+        return Err(format!("RegisterDragDrop failed ({registered:#x})"));
+    }
     ShowWindow(hwnd, SW_SHOWNORMAL);
     let worker = thread::Builder::new()
         .stack_size(8 << 20)
@@ -235,6 +240,8 @@ unsafe fn pump(hwnd: HWND, app: App) -> Result<(), String> {
             }
         }
     };
+    RevokeDragDrop(hwnd);
+    drop(drop_target);
     drop(port);
     worker.join().map_err(|_| "worker failed")??;
     status
@@ -268,23 +275,6 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     let x = lparam as i16 as i32;
     let y = (lparam >> 16) as i16 as i32;
     match message {
-        WM_DROPFILES => {
-            let drop = wparam as HDROP;
-            let mut point = POINT::default();
-            DragQueryPoint(drop, &mut point);
-            let count = DragQueryFileW(drop, u32::MAX, null_mut(), 0);
-            let mut files = Vec::new();
-            for index in 0..count {
-                let len = DragQueryFileW(drop, index, null_mut(), 0);
-                let mut buf = vec![0u16; len as usize + 1];
-                DragQueryFileW(drop, index, buf.as_mut_ptr(), buf.len() as u32);
-                files.push(String::from_utf16_lossy(&buf[..len as usize]));
-            }
-            DragFinish(drop);
-            if !files.is_empty() {
-                post(Input::DropFiles(point.x, point.y, files));
-            }
-        }
         WM_CLOSE => post(Input::Close),
         WM_QUERYENDSESSION => return 1,
         WM_ENDSESSION if wparam != 0 => post(Input::Close),

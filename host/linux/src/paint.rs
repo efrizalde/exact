@@ -657,7 +657,7 @@ fn node<'scene, const HARDWARE: bool>(
         }
     }
     let reachable = flag::PRESSABLE | flag::EDITABLE | flag::FOCUSABLE;
-    let pan_target = meta.is_some_and(|m| m.has_pan || m.has_drop);
+    let pan_target = meta.is_some_and(|m| m.has_pan || m.has_drop || m.has_drag);
     if (record.flags & reachable != 0 || pan_target) && !snapshot.authored_inert(id) {
         out.controls.push(Control {
             node: id,

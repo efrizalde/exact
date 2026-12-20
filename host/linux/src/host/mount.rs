@@ -130,6 +130,7 @@ where
             pressed: None,
             pan_at: None,
             contact: None,
+            drag_over: None,
         }
     }
 }
