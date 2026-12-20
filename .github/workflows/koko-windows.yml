@@ -53,6 +53,10 @@ jobs:
         run: "cargo test --locked -p exact-windows --features directwrite --lib labels::fonts"
       - name: Announced topics cross the logic ABI
         run: "cargo test --locked -p exact-logic-abi an_announced_topic"
+      - name: File body and deadline cross the logic ABI
+        run: "cargo test --locked -p exact-logic-abi a_body_from_a_file_crosses"
+      - name: Styled field keeps its authored ground
+        run: "cargo test --locked -p exact-linux --test pixels a_styled_field_paints"
       - name: Build preview host and forms runner
         run: |
           cargo build --locked --release -p exact-windows --features directwrite

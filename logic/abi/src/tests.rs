@@ -608,20 +608,51 @@ fn explicit_independent_http_survives_the_module_codec() {
     end(&reader).unwrap();
 }
 
-/// A file body (LLP 1108 D6 R2) has no encoding at the seam: refused,
-/// never sent as an empty body.
+/// A file body (LLP 1108 D6 R2) crosses the seam by its `app:/`
+/// path, with the request's deadline, in an additive wrapper an
+/// older host rejects before effects; the bytes stay host-side.
 #[test]
-fn a_body_from_a_file_is_refused_at_the_module_seam() {
-    let mut upload = Request::get("https://example.test/").body_from("app:/tmp/a.jpg");
-    upload.method = "POST".into();
+fn a_body_from_a_file_crosses_the_module_seam_by_path() {
+    let upload = Request::post_json("https://example.test/assets", "")
+        .body_from("app:/data/attachments/1-a.jpg")
+        .timeout(120_000);
     let mut encoded = Writer::default();
-    encode_result(&mut encoded, Ok(Answer::Later(upload)));
+    encode_result(&mut encoded, Ok(Answer::Later(upload.clone())));
     let bytes = encoded.into_vec();
+    assert_eq!(bytes[0], 18);
     let mut reader = Reader::new(&bytes);
-    assert!(matches!(
-        read_result(&mut reader).unwrap(),
-        Err(DataError::Unavailable(s)) if s == "exactBodyFrom cannot cross the Rust module seam"
-    ));
+    assert_eq!(read_result(&mut reader).unwrap(), Ok(Answer::Later(upload)));
+    end(&reader).unwrap();
+    // A deadline alone crosses the same way.
+    let timed = Request::get("https://example.test/").timeout(5_000);
+    let mut encoded = Writer::default();
+    encode_result(&mut encoded, Ok(Answer::Later(timed.clone())));
+    let bytes = encoded.into_vec();
+    assert_eq!(bytes[0], 18);
+    assert_eq!(
+        read_result(&mut Reader::new(&bytes)).unwrap(),
+        Ok(Answer::Later(timed))
+    );
+    // What the seam refuses stays refused, by name: a path outside
+    // app storage, a body beside the file, and a deadline on a
+    // stream or a held request.
+    for request in [
+        Request::post_json("https://example.test/", "").body_from("/tmp/a.jpg"),
+        Request::post_json("https://example.test/", "x").body_from("app:/tmp/a.jpg"),
+        Request::get("https://example.test/").body_from("app:/tmp/a.jpg"),
+        Request::get("https://example.test/").held().timeout(1_000),
+        Request {
+            stream: true,
+            ..Request::get("https://example.test/").timeout(1_000)
+        },
+    ] {
+        let mut encoded = Writer::default();
+        encode_result(&mut encoded, Ok(Answer::Later(request)));
+        assert!(matches!(
+            read_result(&mut Reader::new(&encoded.into_vec())),
+            Ok(Err(DataError::Unavailable(_)))
+        ));
+    }
 }
 
 /// A body written to a file has no encoding at the seam either: refused,

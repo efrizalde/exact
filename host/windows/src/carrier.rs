@@ -10,11 +10,13 @@
 //! not sockets, surface capture, native/auth calls, continuations
 //! and listeners are refused by name, never faked.
 use exact_data_seam::{
-    FailureKind, HttpScheduling, Message, Outcome, Request, Response, MAX_HOST_WORK_BYTES,
+    FailureKind, HttpScheduling, MAX_BODY_FROM_BYTES, MAX_HOST_WORK_BYTES, Message, Outcome,
+    Request, Response,
 };
 use std::net::TcpStream;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
+use ureq::RequestExt;
 
 /// How long a socket may stay silent before the carrier ends it
 /// as a timeout; the module's retry then reopens it. (The seam
@@ -120,6 +122,15 @@ impl Carrier {
     }
 
     fn http(&self, request: &Request) -> Outcome {
+        // A file body is read here, host-side, from app storage:
+        // its bytes never crossed the module seam (LLP 1108 D6 R2).
+        let body = match &request.body_from {
+            Some(path) => match self.file_body(path) {
+                Ok(body) => body,
+                Err(outcome) => return outcome,
+            },
+            None => request.body.clone(),
+        };
         let limit = match request.http {
             HttpScheduling::Independent { max_response_bytes } => max_response_bytes as u64,
             HttpScheduling::Ordered => MAX_HOST_WORK_BYTES as u64,
@@ -130,11 +141,22 @@ impl Carrier {
         for (name, value) in &request.headers {
             builder = builder.header(name, value);
         }
-        let built = match builder.body(request.body.clone()) {
+        let built = match builder.body(body) {
             Ok(built) => built,
             Err(error) => return failed(FailureKind::Refused, format!("bad request: {error}")),
         };
-        match self.agent.run(built) {
+        // The module's deadline replaces the carrier's own global
+        // one for this exchange, so an upload's 120 s is honoured
+        // instead of cut at the agent's 15 s.
+        let sent = match request.timeout_ms {
+            Some(ms) => built
+                .with_agent(&self.agent)
+                .configure()
+                .timeout_global(Some(Duration::from_millis(u64::from(ms))))
+                .run(),
+            None => self.agent.run(built),
+        };
+        match sent {
             Ok(mut response) => {
                 let status = response.status().as_u16();
                 let headers = response
@@ -152,6 +174,35 @@ impl Carrier {
                 }
             }
             Err(error) => http_failure(error),
+        }
+    }
+
+    /// The bytes of an `app:/` file body, at most
+    /// [`MAX_BODY_FROM_BYTES`]; anything else is refused by name,
+    /// never sent as an empty body.
+    fn file_body(&self, path: &str) -> Result<Vec<u8>, Outcome> {
+        let Some(file) = self.app_path(path) else {
+            return Err(failed(
+                FailureKind::Refused,
+                format!("exactBodyFrom path is outside app:/ storage: {path}"),
+            ));
+        };
+        let size = std::fs::metadata(&file).map(|meta| meta.len());
+        match size {
+            Ok(size) if size > MAX_BODY_FROM_BYTES => Err(failed(
+                FailureKind::Refused,
+                format!("exactBodyFrom file is over {MAX_BODY_FROM_BYTES} bytes: {path}"),
+            )),
+            Ok(_) => std::fs::read(&file).map_err(|error| {
+                failed(
+                    FailureKind::NotFound,
+                    format!("exactBodyFrom {path}: {error}"),
+                )
+            }),
+            Err(error) => Err(failed(
+                FailureKind::NotFound,
+                format!("exactBodyFrom {path}: {error}"),
+            )),
         }
     }
 

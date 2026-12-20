@@ -473,13 +473,11 @@ fn encode_result(w: &mut Writer, result: Result<Answer, DataError>) {
                 )),
             );
         }
-        // The request encoding has no deadline: refused rather than dropped,
-        // so a Rust module's timeout never silently becomes none.
-        Ok(Answer::Later(r)) if r.timeout_ms.is_some() => encode_result(
+        // A deadline crosses as the file-body wrapper's terms (tag 18,
+        // below); one the seam refuses is refused here, never dropped.
+        Ok(Answer::Later(r)) if r.timeout_refusal().is_some() => encode_result(
             w,
-            Err(DataError::Unavailable(
-                "a request timeout cannot cross the Rust module seam".into(),
-            )),
+            Err(DataError::Unavailable(r.timeout_refusal().unwrap().into())),
         ),
         // Nor a stream's idle timeout (LLP 1016.000 D11).
         Ok(Answer::Later(r)) if r.idle_timeout_ms.is_some() => encode_result(
@@ -506,13 +504,25 @@ fn encode_result(w: &mut Writer, result: Result<Answer, DataError>) {
                 "an upload's progress cannot cross the Rust module seam yet".into(),
             )),
         ),
-        // Nor has it a file body (LLP 1108 D6 R2): refused, never sent empty.
-        Ok(Answer::Later(r)) if r.body_from.is_some() => encode_result(
+        // A file body (LLP 1108 D6 R2) crosses by path in the same
+        // wrapper; the host reads the app file, so its bytes never
+        // cross the seam. A path the seam refuses is refused here.
+        Ok(Answer::Later(r)) if r.body_from_refusal().is_some() => encode_result(
             w,
             Err(DataError::Unavailable(
-                "exactBodyFrom cannot cross the Rust module seam".into(),
+                r.body_from_refusal().unwrap().into(),
             )),
         ),
+        // A held request has no clock waiting on it, so it takes
+        // neither a deadline nor a file body to send.
+        Ok(Answer::Later(r)) if r.held && (r.body_from.is_some() || r.timeout_ms.is_some()) => {
+            encode_result(
+                w,
+                Err(DataError::Unavailable(
+                    "a held request takes no deadline or file body".into(),
+                )),
+            )
+        }
         // Nor a body written to a file: refused, never read into memory instead.
         Ok(Answer::Later(r)) if r.body_to.is_some() => encode_result(
             w,
@@ -611,6 +621,16 @@ fn encode_result(w: &mut Writer, result: Result<Answer, DataError>) {
             // A stream (tag 9) is always independent (LLP 1016.000); a long
             // poll (tag 10, D8) is a stream with its terms after the body; a
             // two-way socket (tag 11, LLP 1016.003) is a stream.
+            // File-body and deadline terms (tag 18) wrap the HTTP result
+            // and its other markers; older hosts reject the tag before
+            // executing effects, so an upload is never sent empty or
+            // without its deadline. Zero is no deadline.
+            if r.body_from.is_some() || r.timeout_ms.is_some() {
+                w.u8(18);
+                w.u8(u8::from(r.body_from.is_some()));
+                w.string(r.body_from.as_deref().unwrap_or(""));
+                w.u32(r.timeout_ms.unwrap_or(0));
+            }
             // A held mark (LLP 1016.000 D9, tag 15) wraps the HTTP result
             // and its other markers; hosts without it reject it before effects.
             if r.held {
@@ -691,6 +711,27 @@ fn encode_result(w: &mut Writer, result: Result<Answer, DataError>) {
 }
 fn read_result(r: &mut Reader<'_>) -> Result<Result<Answer, DataError>, String> {
     let mut tag = r.u8().map_err(error)?;
+    // File-body and deadline terms wrap the HTTP result (tag 18).
+    let terms = if tag == 18 {
+        let present = r.u8().map_err(error)?;
+        let path = r.string().map_err(error)?;
+        let timeout = r.u32().map_err(error)?;
+        let body_from = match present {
+            0 if path.is_empty() => None,
+            1 => Some(path),
+            _ => return Err("invalid file-body tag".into()),
+        };
+        if body_from.is_none() && timeout == 0 {
+            return Err("invalid file-body terms".into());
+        }
+        tag = r.u8().map_err(error)?;
+        if !matches!(tag, 1 | 6 | 9..=15) {
+            return Err("invalid file-body HTTP result tag".into());
+        }
+        Some((body_from, timeout))
+    } else {
+        None
+    };
     let held = tag == 15;
     if held {
         tag = r.u8().map_err(error)?;
@@ -798,6 +839,23 @@ fn read_result(r: &mut Reader<'_>) -> Result<Result<Answer, DataError>, String> 
         };
         request.prefetch = true;
         if let Some(why) = request.prefetch_refusal() {
+            return Err(why.into());
+        }
+    }
+    if let Some((body_from, timeout)) = terms {
+        let Ok(Answer::Later(request)) = &mut answer else {
+            return Err("invalid file-body HTTP result".into());
+        };
+        if request.held {
+            return Err("a held request takes no deadline or file body".into());
+        }
+        request.body_from = body_from;
+        request.timeout_ms = (timeout != 0).then_some(timeout);
+        if let Some(why) = request
+            .body_from_refusal()
+            .or_else(|| request.timeout_refusal())
+            .or_else(|| request.prefetch_refusal())
+        {
             return Err(why.into());
         }
     }

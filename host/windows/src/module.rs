@@ -1010,6 +1010,18 @@ mod tests {
                         .to_vec(),
                 ))),
                 "fetched" => Ok(SeamAnswer::Later(Request::get(&arg(0)))),
+                // An attachment upload: the body is the staged app
+                // file, read host-side, under its own deadline.
+                "upload" => Ok(SeamAnswer::Later(
+                    Request::post_json(&arg(0), "")
+                        .header("x-koko-filename", "a.bin")
+                        .body_from("app:/data/attachments/a.bin")
+                        .timeout(
+                            args.get(1)
+                                .and_then(|value| value.as_number())
+                                .map_or(120_000, |ms| ms as u32),
+                        ),
+                )),
                 "link" => Ok(SeamAnswer::Later(Request::socket(&arg(0)))),
                 "rows" => {
                     store.observe_topic("daemon");
@@ -1044,6 +1056,16 @@ mod tests {
                     "stored:{}",
                     String::from_utf8_lossy(&bytes)
                 )))),
+                ("upload", Outcome::Response(response)) => {
+                    Ok(SeamAnswer::Now(Value::from(format!(
+                        "{}:{}",
+                        response.status,
+                        String::from_utf8_lossy(&response.body)
+                    ))))
+                }
+                ("upload", Outcome::Failed { kind, message }) => Ok(SeamAnswer::Now(Value::from(
+                    format!("failed:{kind:?}:{message}"),
+                ))),
                 ("fetched", Outcome::Response(response)) => {
                     Ok(SeamAnswer::Now(Value::from(format!(
                         "{}:{}",
@@ -1086,6 +1108,7 @@ mod tests {
              \x20 resource link = link() as shape Reply\n\
              \x20 resource stored = stored() as shape Reply\n\
              \x20 resource fetched = fetched() as shape Reply\n\
+             \x20 resource upload = upload() as shape Reply\n\
              \x20 view\n\
              \x20   column\n\
              \x20     text \"fixture\"\n",
@@ -1175,6 +1198,112 @@ mod tests {
         .unwrap();
         assert_eq!(fetched, Value::from("200:daemon-ok"));
         server.join().unwrap();
+    }
+
+    /// An attachment upload round-trips: the module stages a
+    /// `body_from` request with its 120 s deadline, the carrier
+    /// reads the staged app file host-side and posts its bytes,
+    /// and the daemon's reply folds back through parse. A missing
+    /// file and a deadline the server outlasts fail by name,
+    /// never as an empty upload.
+    #[test]
+    fn later_upload_posts_the_staged_file_body() {
+        let dir =
+            std::env::temp_dir().join(format!("exact-windows-carrier-{}", std::process::id()));
+        // SAFETY: the same directory the storage test names, so
+        // parallel tests agree on where app:/ storage lives.
+        unsafe { std::env::set_var("EXACT_WINDOWS_DATA_DIR", &dir) };
+        let staged = dir.join("data/attachments/a.bin");
+        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        std::fs::write(&staged, b"attachment-bytes\x00\xff").unwrap();
+        let mut session = session(Arc::default());
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let server_seen = seen.clone();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 1024];
+            loop {
+                let read = stream.read(&mut chunk).unwrap();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+                let text = String::from_utf8_lossy(&request).to_lowercase();
+                if let Some(head) = text.find("\r\n\r\n") {
+                    let length = text
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if request.len() >= head + 4 + length {
+                        break;
+                    }
+                }
+            }
+            *server_seen.lock().unwrap() = request;
+            stream
+                .write_all(
+                    b"HTTP/1.1 201 Created\r\ncontent-length: 16\r\n\r\n{\"id\":\"asset-1\"}",
+                )
+                .unwrap();
+        });
+        let uploaded = call(
+            &mut session,
+            "upload",
+            &[Value::from(format!("http://{addr}/assets"))],
+        )
+        .unwrap();
+        assert_eq!(uploaded, Value::from("201:{\"id\":\"asset-1\"}"));
+        server.join().unwrap();
+        let request = seen.lock().unwrap().clone();
+        let text = String::from_utf8_lossy(&request);
+        assert!(text.starts_with("POST /assets"), "{text}");
+        assert!(text.contains("x-koko-filename: a.bin"), "{text}");
+        assert!(
+            request.ends_with(b"attachment-bytes\x00\xff"),
+            "the staged file is the body: {text}"
+        );
+
+        // The deadline crosses too: a server slower than it ends
+        // the exchange as a timeout instead of hanging the upload.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request);
+            std::thread::sleep(Duration::from_secs(2));
+            let _ = stream.write_all(b"HTTP/1.1 201 Created\r\ncontent-length: 2\r\n\r\nok");
+        });
+        let timed_out = call(
+            &mut session,
+            "upload",
+            &[
+                Value::from(format!("http://{addr}/assets")),
+                Value::Number(200.0),
+            ],
+        )
+        .unwrap();
+        let message = timed_out.as_str().unwrap_or_default();
+        assert!(message.starts_with("failed:Timeout:"), "{message}");
+        server.join().unwrap();
+
+        // A staged file that is gone fails by name before any
+        // request is sent.
+        std::fs::remove_file(&staged).unwrap();
+        let missing = call(
+            &mut session,
+            "upload",
+            &[Value::from(format!("http://{addr}/assets"))],
+        )
+        .unwrap();
+        let message = missing.as_str().unwrap_or_default();
+        assert!(message.starts_with("failed:NotFound:"), "{message}");
+        assert!(message.contains("app:/data/attachments/a.bin"), "{message}");
     }
 
     #[test]
