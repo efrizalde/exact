@@ -13,6 +13,7 @@ pub struct Font {
     collection: Option<IDWriteFontCollection>,
     // The shipped files behind a custom collection, held for as
     // long as layouts measured from it live.
+    #[allow(dead_code)]
     keepalive: Option<Rc<dyn Any>>,
     pub size: f32,
     pub weight: u16,

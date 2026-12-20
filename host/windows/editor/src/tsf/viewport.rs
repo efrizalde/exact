@@ -1374,7 +1374,7 @@ mod tests {
     use super::*;
     use crate::{Document, Field, tsf::Font};
 
-    fn view(text: &str, font: Option<Font>) -> Layout {
+    fn layout_view(text: &str, font: Option<Font>) -> Layout {
         let document = Document::new(
             Field {
                 session: 1,
@@ -1422,7 +1422,7 @@ mod tests {
     #[test]
     fn authored_pitch_places_lines_caret_and_selection() {
         // 14px on a 23px pitch, not the plain editor's 16/22.
-        let view = view("one\ntwo", Some(authored(14., Some(23.), 0.)));
+        let view = layout_view("one\ntwo", Some(authored(14., Some(23.), 0.)));
         assert_eq!(view.pitch, 23.);
         let first = view.boxes(0..3).unwrap();
         let second = view.boxes(4..7).unwrap();
@@ -1442,7 +1442,7 @@ mod tests {
         assert_eq!(caret.1, 23., "caret top follows the pitch");
         assert_eq!(caret.2, 23., "caret height is the pitch");
         // Without an authored face the plain editor stands.
-        let plain = view("one\ntwo", None);
+        let plain = layout_view("one\ntwo", None);
         assert_eq!(plain.pitch, 22.);
         assert_eq!(plain.boxes(0..3).unwrap()[0].bottom, 22);
     }
@@ -1450,9 +1450,9 @@ mod tests {
     #[test]
     fn caret_advance_follows_authored_size_and_spacing() {
         let text = "hello world";
-        let small = view(text, Some(authored(14., None, 0.)));
-        let large = view(text, Some(authored(28., None, 0.)));
-        let spaced = view(text, Some(authored(14., None, 2.)));
+        let small = layout_view(text, Some(authored(14., None, 0.)));
+        let large = layout_view(text, Some(authored(28., None, 0.)));
+        let spaced = layout_view(text, Some(authored(14., None, 2.)));
         let end = |view: &Layout| view.caret(text.len()).unwrap().unwrap().0;
         assert!(
             end(&large) > end(&small) * 1.8,
