@@ -8,7 +8,6 @@ description = "Windows text store and TSF adapter for a focused field"
 publish = false
 
 [lib]
-test = false
 bench = false
 
 [features]

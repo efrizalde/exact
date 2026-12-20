@@ -215,6 +215,7 @@ struct Builder<'a> {
     cache: [Option<&'a Layout>; 3],
     renderer: &'a Line,
     format: IDWriteTextFormat,
+    spacing: f32,
     width: f32,
     key: Key,
     navigation: Navigation,
@@ -327,6 +328,7 @@ impl Builder<'_> {
                         number,
                         text: source.clone(),
                         format: self.format.clone(),
+                        spacing: self.spacing,
                         effects,
                     };
                     prepare
@@ -341,6 +343,7 @@ impl Builder<'_> {
                     effects,
                     prepare.is_some(),
                     None,
+                    self.spacing,
                 )?,
             }
         };
@@ -418,30 +421,55 @@ impl Layout {
         let height = (bounds.bottom - bounds.top) as f32;
         let display = dpi as f32 / 96.;
         let scale = display * store.text_scale.get();
-        let pitch = (22. * scale).round();
         let last = source.len_lines() - 1;
         require(store.multiline || last == 0)?;
-        let format = unsafe {
-            let format = renderer.factory.CreateTextFormat(
-                w!("Segoe UI"),
-                None,
-                DWRITE_FONT_WEIGHT_NORMAL,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                16. * scale,
-                w!(""),
-            )?;
-            if store.multiline {
-                format.SetLineSpacing(
-                    DWRITE_LINE_SPACING_METHOD_UNIFORM,
-                    pitch,
-                    (17. * scale).round(),
-                )?;
-                format.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK)?;
-            } else {
-                format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+        // The authored face where the plan gave one, else the plain
+        // editor's Segoe UI 16px on a 22px pitch. An authored pitch
+        // centres the face's natural line box in it (half-leading);
+        // without one the natural pitch stands.
+        let font = store.font();
+        let (format, pitch, spacing) = unsafe {
+            let (format, pitch, baseline, spacing) = match &font {
+                Some(font) => {
+                    let format = font.format(&renderer.factory, scale)?;
+                    let probe = renderer.factory.CreateTextLayout(
+                        &[0x41, 0x67],
+                        &format,
+                        f32::MAX,
+                        f32::MAX,
+                    )?;
+                    let mut lines = [DWRITE_LINE_METRICS::default()];
+                    let mut count = 1;
+                    probe.GetLineMetrics(Some(&mut lines), &mut count)?;
+                    let natural = lines[0];
+                    let pitch = font
+                        .line_height
+                        .map_or(natural.height, |height| (height * scale).round());
+                    let baseline = (natural.baseline + (pitch - natural.height) / 2.).max(0.);
+                    (format, pitch, baseline, font.spacing * scale)
+                }
+                None => {
+                    let format = renderer.factory.CreateTextFormat(
+                        w!("Segoe UI"),
+                        None,
+                        DWRITE_FONT_WEIGHT_NORMAL,
+                        DWRITE_FONT_STYLE_NORMAL,
+                        DWRITE_FONT_STRETCH_NORMAL,
+                        16. * scale,
+                        w!(""),
+                    )?;
+                    (format, (22. * scale).round(), (17. * scale).round(), 0.)
+                }
+            };
+            if store.multiline || font.is_some() {
+                format.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, pitch, baseline)?;
             }
-            format
+            format.SetWordWrapping(if store.multiline {
+                DWRITE_WORD_WRAPPING_EMERGENCY_BREAK
+            } else {
+                DWRITE_WORD_WRAPPING_NO_WRAP
+            })?;
+            (format, pitch, spacing)
         };
         // Apply the shared line fit allowance before scaling. Rounding the
         // two window edges can otherwise move a word to another line.
@@ -486,6 +514,7 @@ impl Layout {
             cache: [old, recent, older],
             renderer,
             format,
+            spacing,
             width: wrap_width.unwrap_or(width),
             navigation,
             queued_span: match navigation {
@@ -1337,5 +1366,116 @@ impl Store {
         } else {
             selection.end
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Document, Field, tsf::Font};
+
+    fn view(text: &str, font: Option<Font>) -> Layout {
+        let document = Document::new(
+            Field {
+                session: 1,
+                generation: 1,
+                node: 1,
+            },
+            1,
+            text,
+        )
+        .unwrap();
+        let store = Store::multiline(HWND::default(), document);
+        store.set_font(font).unwrap();
+        let line = Line::new().unwrap();
+        let bounds = RECT {
+            left: 0,
+            top: 0,
+            right: 400,
+            bottom: 200,
+        };
+        Layout::build(
+            &line,
+            &store,
+            (bounds, bounds),
+            96,
+            (&super::super::wheel::Wheel::default(), 0),
+            1,
+            Navigation::Paint,
+        )
+        .unwrap()
+    }
+
+    fn authored(size: f32, line_height: Option<f32>, spacing: f32) -> Font {
+        Font::new(
+            "Segoe UI",
+            None,
+            None,
+            size,
+            400,
+            false,
+            line_height,
+            spacing,
+        )
+    }
+
+    #[test]
+    fn authored_pitch_places_lines_caret_and_selection() {
+        // 14px on a 23px pitch, not the plain editor's 16/22.
+        let view = view("one\ntwo", Some(authored(14., Some(23.), 0.)));
+        assert_eq!(view.pitch, 23.);
+        let first = view.boxes(0..3).unwrap();
+        let second = view.boxes(4..7).unwrap();
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert_eq!(second.len(), 1, "{second:?}");
+        assert_eq!(
+            first[0].bottom - first[0].top,
+            23,
+            "selection height is the pitch"
+        );
+        assert_eq!(
+            second[0].top - first[0].top,
+            23,
+            "lines stand one pitch apart"
+        );
+        let caret = view.caret(4).unwrap().unwrap();
+        assert_eq!(caret.1, 23., "caret top follows the pitch");
+        assert_eq!(caret.2, 23., "caret height is the pitch");
+        // Without an authored face the plain editor stands.
+        let plain = view("one\ntwo", None);
+        assert_eq!(plain.pitch, 22.);
+        assert_eq!(plain.boxes(0..3).unwrap()[0].bottom, 22);
+    }
+
+    #[test]
+    fn caret_advance_follows_authored_size_and_spacing() {
+        let text = "hello world";
+        let small = view(text, Some(authored(14., None, 0.)));
+        let large = view(text, Some(authored(28., None, 0.)));
+        let spaced = view(text, Some(authored(14., None, 2.)));
+        let end = |view: &Layout| view.caret(text.len()).unwrap().unwrap().0;
+        assert!(
+            end(&large) > end(&small) * 1.8,
+            "28px caret {} vs 14px {}",
+            end(&large),
+            end(&small)
+        );
+        assert!(
+            end(&spaced) > end(&small) + 15.,
+            "letter-spacing advances the caret: {} vs {}",
+            end(&spaced),
+            end(&small)
+        );
+        // The selection rect ends where the caret stands.
+        let selection = small.boxes(6..11).unwrap();
+        assert_eq!(selection.len(), 1, "{selection:?}");
+        assert!(
+            (selection[0].right as f32 - end(&small)).abs() <= 1.,
+            "selection right {} caret {}",
+            selection[0].right,
+            end(&small)
+        );
+        // Natural pitch at 14px is under the authored 23px.
+        assert!(small.pitch < 23., "natural pitch {}", small.pitch);
     }
 }
