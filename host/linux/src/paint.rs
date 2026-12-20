@@ -621,6 +621,7 @@ fn node<'scene, const HARDWARE: bool>(
             radii,
             widths,
             ground,
+            dark: palette.dark,
             ink: match ground {
                 true => ink(),
                 false => palette.text_ink(snapshot, id).unwrap_or(INK),
@@ -1033,6 +1034,9 @@ struct Styled {
     widths: [i32; 4],
     /// The author coloured the ground, so it is not the host's to fill.
     ground: bool,
+    /// The scheme the authored ground resolved in, so decoration
+    /// marks take the same side of `light-dark()` as the ground.
+    dark: bool,
     /// The ink its text is written in.
     ink: u32,
 }
@@ -1181,8 +1185,13 @@ fn face<const HARDWARE: bool>(
                     )
                 })
             };
+            // Marks follow the authored ground's scheme; over the
+            // host's plain white ground they stay on the light side.
+            let side = usize::from(authored_ground && styled.is_some_and(|styled| styled.dark));
             for span in spans {
-                if let (Some(background), Some((x, w, _))) = (span.background, span_box(span)) {
+                if let (Some(background), Some((x, w, _))) =
+                    (span.background.map(|pair| pair[side]), span_box(span))
+                {
                     let rect = Rect {
                         x,
                         y: middle,
@@ -1197,10 +1206,10 @@ fn face<const HARDWARE: bool>(
                 let Some((x, w, text)) = span_box(span) else {
                     continue;
                 };
-                if let Some(span_colour) = span.color {
+                if let Some(span_colour) = span.color.map(|pair| pair[side]) {
                     frame.text(text, x, middle, 1, inside, faded(span_colour, alpha));
                 }
-                let line_colour = faded(span.color.unwrap_or(ink), alpha);
+                let line_colour = faded(span.color.map_or(ink, |pair| pair[side]), alpha);
                 if span.underline {
                     let rect = Rect {
                         x,

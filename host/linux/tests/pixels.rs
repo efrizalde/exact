@@ -514,20 +514,30 @@ fn seeded_pixel_snap_preserves_half_steps_and_saturates() {
 /// the author's, and its text ink is the author's. What the author left
 /// unsaid is still the host's plain white ground inside a plain frame, and
 /// a frame the author drew around an uncoloured ground stays the author's.
+/// Decoration marks take the side of `light-dark()` the authored ground
+/// resolved in, so a dark composer's marks are its light colours.
 #[test]
 fn a_styled_field_paints_its_authored_ground_not_the_hosts_white() {
-    let source = r##"component App:
+    let source = r##"decoration file color="light-dark(#0160bd, #8cc1f4)" background-color="light-dark(rgba(1, 105, 204, 0.10), rgba(51, 134, 214, 0.16))"
+component App:
+  state draft = "see @file.txt now"
+  derive marks = TextDecorations(value=draft, spans=[TextDecorationSpan(name="file", start=4, end=13)])
+  action editDraft(v: string):
+    draft = v
   view:
-    column width=140 height=260 padding=10 gap=8 background-color="#101418":
+    column width=140 height=356 padding=10 gap=8 background-color="#101418":
       textarea appearance="none" border="none" width=120 height=40 background-color="#223344" color="#eeeeee" placeholder="Message" aria-label="Composer"
       textarea width=120 height=40 background-color="#2a2f3a" border="1px solid #ff0000" border-radius=8 color="#eeeeee" aria-label="Editor"
       input width=120 height=40 aria-label="Plain"
       input width=120 height=40 border="2px solid #ff0000" aria-label="Framed"
       view color-scheme="dark":
         textarea appearance="none" border="none" width=120 height=40 background-color="light-dark(#ffffff, #223344)" color="light-dark(#000000, #eeeeee)" aria-label="Dark"
+      textarea appearance="none" border="none" width=120 height=40 value=draft decorations=marks input=editDraft background-color="#ffffff" color="#111111" aria-label="Marked light"
+      view color-scheme="dark":
+        textarea appearance="none" border="none" width=120 height=40 value=draft decorations=marks input=editDraft background-color="light-dark(#ffffff, #223344)" color="light-dark(#111111, #eeeeee)" aria-label="Marked dark"
 "##;
     let plan = contract::compile(source).unwrap();
-    let mut host: Host = Host::boot(plan, "/", (), (), (140, 260)).unwrap();
+    let mut host: Host = Host::boot(plan, "/", (), (), (140, 356)).unwrap();
     let frame = host.frame().unwrap().clone();
     let fields: Vec<_> = host
         .presented()
@@ -536,7 +546,7 @@ fn a_styled_field_paints_its_authored_ground_not_the_hosts_white() {
         .iter()
         .map(|control| control.rect)
         .collect();
-    assert_eq!(fields.len(), 5, "{fields:?}");
+    assert_eq!(fields.len(), 7, "{fields:?}");
     let interior = |rect: exact_linux::Rect| frame.pixel(rect.x + rect.w - 6, rect.y + rect.h - 6);
     let top = |rect: exact_linux::Rect| frame.pixel(rect.x + rect.w / 2, rect.y);
     // The composer: authored ground to its edges, no host frame, and the
@@ -564,4 +574,28 @@ fn a_styled_field_paints_its_authored_ground_not_the_hosts_white() {
     assert_eq!(top(fields[3]), Some(0xffff_0000));
     // A dark scheme resolves the authored ground to its dark colour.
     assert_eq!(interior(fields[4]), Some(0xff22_3344));
+    // The same marked draft in both schemes: each field's marks are
+    // written in that scheme's side of the decoration's light-dark().
+    let marked = |rect: exact_linux::Rect, colour: u32| {
+        (rect.x..rect.x + rect.w)
+            .flat_map(|x| (rect.y..rect.y + rect.h).map(move |y| (x, y)))
+            .filter_map(|(x, y)| frame.pixel(x, y))
+            .any(|pixel| pixel == colour)
+    };
+    assert!(
+        marked(fields[5], 0xff01_60bd),
+        "light marks on the light ground"
+    );
+    assert!(
+        !marked(fields[5], 0xff8c_c1f4),
+        "no dark marks on the light ground"
+    );
+    assert!(
+        marked(fields[6], 0xff8c_c1f4),
+        "dark marks on the dark ground"
+    );
+    assert!(
+        !marked(fields[6], 0xff01_60bd),
+        "no light marks on the dark ground"
+    );
 }

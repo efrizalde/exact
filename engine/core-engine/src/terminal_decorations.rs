@@ -8,14 +8,14 @@ use alloc::{format, string::String, vec::Vec};
 
 /// One `TextDecorationSpan` with its named style resolved to
 /// paint: UTF-16 offsets into the field's value, colours as
-/// `0xRRGGBBAA` (the light side of `light-dark()`, matching the
-/// shared painter's white field ground).
+/// `0xRRGGBBAA` light/dark pairs, so the painter picks the side
+/// of `light-dark()` the field's own scheme resolves to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DecorationSpan {
     pub start: u32,
     pub end: u32,
-    pub color: Option<u32>,
-    pub background: Option<u32>,
+    pub color: Option<[u32; 2]>,
+    pub background: Option<[u32; 2]>,
     pub underline: bool,
     pub strike: bool,
 }
@@ -60,28 +60,38 @@ fn json_string(text: &str, at: usize) -> Option<(String, usize)> {
     None
 }
 
-/// A decoration colour literal as `0xRRGGBBAA`: hex, `rgb()` /
-/// `rgba()`, and the light side of `light-dark()` (the shared
-/// painter's field ground is white). Anything else paints as
-/// the field's own ink.
-fn decoration_colour(literal: &str) -> Option<u32> {
+/// A decoration colour literal as a `0xRRGGBBAA` light/dark
+/// pair: hex, `rgb()` / `rgba()` (the same colour both sides),
+/// and `light-dark()` with each side kept. Anything else paints
+/// as the field's own ink.
+fn decoration_colour(literal: &str) -> Option<[u32; 2]> {
     let text = literal.trim();
     if let Some(inner) = text
         .strip_prefix("light-dark(")
         .and_then(|rest| rest.strip_suffix(')'))
     {
-        // The first argument, up to its top-level comma.
+        // The two arguments, split at the top-level comma.
         let mut depth = 0i32;
         for (i, ch) in inner.char_indices() {
             match ch {
                 '(' => depth += 1,
                 ')' => depth -= 1,
-                ',' if depth == 0 => return decoration_colour(&inner[..i]),
+                ',' if depth == 0 => {
+                    return Some([
+                        decoration_colour(&inner[..i])?[0],
+                        decoration_colour(&inner[i + 1..])?[1],
+                    ]);
+                }
                 _ => {}
             }
         }
         return decoration_colour(inner);
     }
+    decoration_solid(text).map(|colour| [colour; 2])
+}
+
+/// One side of a decoration colour: hex or `rgb()` / `rgba()`.
+fn decoration_solid(text: &str) -> Option<u32> {
     if let Some(hex) = text.strip_prefix('#') {
         let digits: Vec<u8> = hex
             .chars()
