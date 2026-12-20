@@ -18,7 +18,7 @@ use exact_data_seam::{
     Answer as SeamAnswer, Message, Outcome, Request, Socket, SocketCall, Store, Target, Value,
 };
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -666,12 +666,13 @@ impl ModuleCalls {
         })
     }
 
-    /// `EXACT_WINDOWS_MODULE=<dll>` selects the module.
-    /// Unset means no module.
+    /// `EXACT_WINDOWS_MODULE=<dll>` selects the module, else a
+    /// `koko_logic.dll` beside the executable. Neither means no
+    /// module.
     pub fn from_env(plan: &[u8]) -> Result<Self, String> {
-        match std::env::var_os("EXACT_WINDOWS_MODULE") {
-            Some(path) if !path.is_empty() => Self::load(&PathBuf::from(path), plan, None),
-            _ => Ok(Self::none()),
+        match crate::configured_module() {
+            Some(path) => Self::load(&path, plan, None),
+            None => Ok(Self::none()),
         }
     }
 

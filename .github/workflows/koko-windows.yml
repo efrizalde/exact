@@ -43,6 +43,8 @@ jobs:
         run: "cargo test --locked -p exact-windows --lib commands_tests"
       - name: Declared fetches, paste, selection, pan, drag-over, drop
         run: "cargo test --locked -p exact-windows --lib fetch_paste_tests"
+      - name: Single-file bundle format
+        run: "cargo test --locked -p exact-windows --lib bundle::"
       - name: End list, percentage row insets, decorations
         run: "cargo test --locked -p exact-windows --lib list_decoration_tests"
       - name: Plan fonts load into a DirectWrite collection
@@ -61,3 +63,21 @@ jobs:
           cargo build --locked --release -p caltrain-logic -p contract
           ./target/release/contract.exe build apps/hello/app.contract --target windows -o "$RUNNER_TEMP/hello.plan"
           ./target/release/exact-windows.exe --check-module target/release/caltrain_logic.dll "$RUNNER_TEMP/hello.plan"
+      - name: Bundled exe resolves its defaults with no args or env
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import struct
+          entries = [("app.plan", open(__import__("os").environ["RUNNER_TEMP"] + "/hello.plan", "rb").read()),
+                     ("koko_logic.dll", open("target/release/caltrain_logic.dll", "rb").read())]
+          payload = b""
+          for name, data in entries:
+              payload += struct.pack("<H", len(name)) + name.encode() + struct.pack("<Q", len(data)) + data
+          h = 0xcbf29ce484222325
+          for b in payload:
+              h = ((h ^ b) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
+          exe = open("target/release/exact-windows.exe", "rb").read()
+          footer = b"EXACTBNDL1\0\0\0\0\0\0" + struct.pack("<QIQ", len(payload), len(entries), h)
+          open("target/release/koko-check.exe", "wb").write(exe + payload + footer)
+          PY
+          env -u EXACT_WINDOWS_MODULE -u EXACT_WINDOWS_FONTS ./target/release/koko-check.exe --check-bundle

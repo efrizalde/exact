@@ -2,9 +2,11 @@
 use display::host::ExactApp;
 pub use display::paint::{Effect, Quad};
 pub use display::{Frame, Held, Host};
+mod bundle;
 mod carrier;
 mod images;
 mod module;
+pub use bundle::{load as load_bundle, Bundle};
 pub use carrier::FetchHttp;
 use exact_core_plan::{vocab::NodeType, Links, StyleColumn};
 use exact_plan::Plan;
@@ -117,6 +119,19 @@ const LINKS: Links = exact_core_link::dynamic_images(StyleColumn::Neutral)
     .with_clipboard_writer(true)
     .with_windows_host();
 
+
+/// The logic dll to load: `EXACT_WINDOWS_MODULE` when set, else
+/// `koko_logic.dll` beside the executable, so a folder holding
+/// exe + plan + dll runs with no environment setup. A bundled
+/// single-file exe sets the variable from its extraction dir.
+pub fn configured_module() -> Option<std::path::PathBuf> {
+    if let Some(path) = std::env::var_os("EXACT_WINDOWS_MODULE").filter(|p| !p.is_empty()) {
+        return Some(std::path::PathBuf::from(path));
+    }
+    let beside = std::env::current_exe().ok()?.parent()?.join("koko_logic.dll");
+    beside.is_file().then_some(beside)
+}
+
 /// Only checked plans can reach CreateWindowExW. The loose-plan runner has
 /// no application functions, network, picture loader or native editor.
 pub struct Program {
@@ -150,8 +165,7 @@ impl Program {
         // Fork slice (koko-windows-host): a configured native
         // module answers app sources and module calls, so those
         // admit; without one they refuse plainly.
-        let has_module =
-            std::env::var_os("EXACT_WINDOWS_MODULE").is_some_and(|path| !path.is_empty());
+        let has_module = configured_module().is_some();
         Self::admit_with(plan, url, has_module)
     }
 
@@ -232,9 +246,7 @@ impl Program {
         admission.require_supported()?;
         Ok(Self {
             app: ExactApp::new(plan),
-            module: std::env::var_os("EXACT_WINDOWS_MODULE")
-                .filter(|path| !path.is_empty())
-                .map(std::path::PathBuf::from),
+            module: configured_module(),
             next: AtomicU64::new(1),
             url: url.into(),
             #[cfg(all(windows, feature = "directwrite"))]
