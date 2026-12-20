@@ -230,3 +230,61 @@ fn a_symbol_paints_in_its_colour_not_the_providers_ink() {
     assert_eq!(at(&mut host, 0, 4), 0xff_0000, "authored colour");
     assert_eq!(at(&mut host, 0, 8), 0x22_2222, "light side of the pair");
 }
+
+/// The vector provider is asked per mounted root with its scheme
+/// and resolved paint rows, and asked again when a bound colour
+/// changes, so the new picture repaints: the drawing follows its
+/// node's colour like a symbol's tint, not a fixed ink.
+#[test]
+fn inline_svg_rows_follow_bound_colour_and_scheme() {
+    let (mut host, _drawn) = boot(
+        r##"component App
+  state next = false
+  action change
+    next = !next
+  view
+    column
+      svg width=8 height=4 viewBox="0 0 8 4" color=(next ? "blue" : "red")
+        rect width=8 height=4 fill="currentColor"
+      column color-scheme="dark"
+        svg width=8 height=4 viewBox="0 0 8 4" color="light-dark(#222222, #eeeeee)"
+          rect width=8 height=4 fill="currentColor"
+      button press=change aria-keyshortcuts="x" appearance="none"
+        text "Change"
+"##,
+    );
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let seen = asked.clone();
+    host.vectors_with(Box::new(move |site, dark, rows| {
+        let root = rows.iter().find(|row| row.site == site)?;
+        seen.borrow_mut().push((dark, root.current, rows.len()));
+        let (_, light, night) = root.current;
+        Some(picture([if dark { night } else { light }; 8]))
+    }));
+    assert_eq!(at(&mut host, 0, 0), 0xff_0000, "bound colour, light scheme");
+    assert_eq!(
+        at(&mut host, 0, 4),
+        0xee_eeee,
+        "dark scheme reads the dark side"
+    );
+    assert!(
+        asked
+            .borrow()
+            .iter()
+            .any(|(dark, _, parts)| !dark && *parts >= 2),
+        "the root and its part rows are asked together: {:?}",
+        asked.borrow()
+    );
+    assert!(
+        asked.borrow().iter().any(|(dark, _, _)| *dark),
+        "the dark root is asked as dark: {:?}",
+        asked.borrow()
+    );
+    host.key(Key::Named("x")).unwrap();
+    assert_eq!(
+        at(&mut host, 0, 0),
+        0x00_00ff,
+        "the bound colour change repaints"
+    );
+    assert_eq!(at(&mut host, 0, 4), 0xee_eeee, "the paired colour stays");
+}

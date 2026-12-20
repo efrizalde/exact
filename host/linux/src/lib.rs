@@ -36,7 +36,9 @@ pub mod wayland;
 
 pub use answer::{Answer, HttpAnswer, Typed};
 pub use frame::{Frame, Picture, Rect};
-pub use host::{After, Calls, Host, Http, Keyboard, Leave, Pictures, Search, TOUCH_SLOP};
+pub use host::{
+    After, Calls, Host, Http, Keyboard, Leave, Pictures, Search, TOUCH_SLOP, VectorNodeRow, Vectors,
+};
 pub use keys::{Held, Key, Keys};
 pub use paint::Painted;
 pub use remote::Direction;

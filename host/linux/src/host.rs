@@ -12,7 +12,7 @@ use crate::frame::{Frame, Picture, Rect};
 use crate::keys::{chord_matches, Held, Key, Keys};
 use crate::paint::{field_value, paint_with, Effect, Painted, View};
 use crate::remote::{nearest, Direction};
-pub use exact_core_engine::ExactApp;
+pub use exact_core_engine::{ExactApp, VectorNodeRow};
 use exact_core_engine::{Capability, CoreEngine, DataPath, HostInputs, TerminalCompanion};
 use exact_core_plan::{Links, StyleColumn};
 use exact_engine_api::{
@@ -162,6 +162,15 @@ pub type Leave = Box<dyn FnMut() -> bool>;
 /// or nothing to keep the one it gave last.
 pub type Pictures = Box<dyn FnMut(&str) -> Option<Picture>>;
 
+/// The app's inline vector drawings: asked with a mounted `Svg`
+/// root's plan site, whether its colour scheme is dark, and the
+/// resolved paint rows of the root and its parts (each row's
+/// `current`/`fill`/`stroke` is `(defined, light, dark)`; a bound
+/// `color`/`fill`/`stroke` and `currentColor` arrive resolved to
+/// the node's colour, as a symbol's tint does). A new picture for
+/// a root replaces the last, so a bound colour change repaints.
+pub type Vectors = Box<dyn FnMut(u32, bool, &[VectorNodeRow]) -> Option<Picture>>;
+
 /// One focus interval on a mounted field. The same widget can be
 /// focused again while a request to blur its previous edit is in flight.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -277,9 +286,10 @@ pub struct Host<
     /// The app's pictures, and the one it last gave for each image source.
     pictures: Option<Pictures>,
     given: HashMap<String, Picture>,
-    /// Inline vector drawings: the provider rasterizes a plan site,
-    /// and the picture last given for each mounted Svg root node.
-    vectors: Option<Box<dyn FnMut(u32) -> Option<Picture>>>,
+    /// Inline vector drawings: the provider rasterizes a plan site
+    /// with that mounted root's resolved paint rows, and the picture
+    /// last given for each mounted Svg root node.
+    vectors: Option<Vectors>,
     given_vectors: HashMap<u32, Picture>,
     /// Each field's selection as character offsets, anchor first
     /// and the caret (the moving end) second; typing replaces the
@@ -1281,15 +1291,19 @@ where
     }
 
     /// Use `vectors` for inline Svg drawings: asked with a plan
-    /// site, it gives the rasterized picture for that drawing.
-    pub fn vectors_with(&mut self, vectors: Box<dyn FnMut(u32) -> Option<Picture>>) {
+    /// site, its scheme, and its resolved paint rows, it gives the
+    /// rasterized picture for that mounted drawing.
+    pub fn vectors_with(&mut self, vectors: Vectors) {
         self.vectors = Some(vectors);
         self.refresh();
     }
 
     /// Ask the provider for each mounted Svg root's drawing, keyed
     /// by the plan site the engine reports for it, and forget the
-    /// drawings of roots no longer mounted.
+    /// drawings of roots no longer mounted. The root's parts ride
+    /// along, so bound paint resolves per mounted instance: two
+    /// roots of one site in different colours draw differently,
+    /// and a colour change asks again and repaints.
     fn refresh_vectors(&mut self) {
         if self.vectors.is_none() {
             return;
@@ -1297,26 +1311,60 @@ where
         let Ok((_, rows)) = self.engine.image_and_vector_rows() else {
             return;
         };
-        let mut roots: Vec<(u32, u32)> = Vec::new();
+        // Each row belongs to its nearest Svg ancestor (itself for a
+        // root); a part with no root is not drawn here.
+        let root_of = |mut node: u32| loop {
+            let item = self.snapshot.item(node)?;
+            if Kind::of(item.node.kind) == Some(Kind::Svg) {
+                return Some(node);
+            }
+            node = self.snapshot.parent(node)?;
+        };
+        let mut roots: Vec<(u32, u32, Vec<VectorNodeRow>)> = Vec::new();
         for row in rows {
-            if self
-                .snapshot
-                .item(row.node)
-                .is_some_and(|item| Kind::of(item.node.kind) == Some(Kind::Svg))
-            {
-                roots.push((row.node, row.site));
+            let Some(root) = root_of(row.node) else {
+                continue;
+            };
+            match roots.iter_mut().find(|(node, _, _)| *node == root) {
+                Some((_, _, parts)) => parts.push(row),
+                None if row.node == root => roots.push((root, row.site, vec![row])),
+                // A part seen before its root: hold it under the root
+                // with a placeholder site the root row then fills in.
+                None => roots.push((root, u32::MAX, vec![row])),
             }
         }
+        for (root, site, parts) in &mut roots {
+            if *site == u32::MAX {
+                *site = parts
+                    .iter()
+                    .find(|row| row.node == *root)
+                    .map_or(u32::MAX, |row| row.site);
+            }
+        }
+        roots.retain(|(_, site, _)| *site != u32::MAX);
         let before = self.given_vectors.len();
         self.given_vectors
-            .retain(|node, _| roots.iter().any(|(root, _)| root == node));
+            .retain(|node, _| roots.iter().any(|(root, _, _)| root == node));
         self.stale |= self.given_vectors.len() != before;
+        // The scheme a root paints in: the nearest colour-scheme
+        // scope at or above it, as the painter's palette enters it.
+        let dark = |root: u32| {
+            let mut node = Some(root);
+            while let Some(id) = node {
+                if let Some(dark) = self.companion.scopes.get(&id).and_then(|s| s.dark) {
+                    return dark;
+                }
+                node = self.snapshot.parent(id);
+            }
+            false
+        };
+        let schemes: Vec<bool> = roots.iter().map(|(root, _, _)| dark(*root)).collect();
         let Some(vectors) = self.vectors.as_mut() else {
             return;
         };
-        for (node, site) in roots {
+        for ((node, site, parts), dark) in roots.into_iter().zip(schemes) {
             if let Some(picture) =
-                vectors(site).filter(|p| self.given_vectors.get(&node) != Some(p))
+                vectors(site, dark, &parts).filter(|p| self.given_vectors.get(&node) != Some(p))
             {
                 self.given_vectors.insert(node, picture);
                 self.stale = true;
