@@ -151,6 +151,15 @@ impl StyledPlatform for Measurer {
             widest = widest.max(ink);
             count += 1;
         });
+        // A clamped paragraph measures at most its clamp of lines;
+        // the painter ellipsizes the last one to the same limit.
+        let clamp = request.paragraph.line_clamp;
+        if clamp > 0 && count > clamp {
+            count = clamp;
+            if let Some(limit) = limit {
+                widest = widest.min(limit);
+            }
+        }
         Metrics::new(
             (widest * scale) as f32,
             (count * LINE * scale) as f32,

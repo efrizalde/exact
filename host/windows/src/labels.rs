@@ -43,6 +43,9 @@ pub struct Style {
     pub space: WhiteSpace,
     /// Plan font stack index (0 = system-ui); see `fonts`.
     pub family: u16,
+    /// `line-clamp`: at most this many lines, the last ellipsized.
+    /// Zero is unclamped.
+    pub clamp: u32,
 }
 
 fn content(text: &str, space: WhiteSpace) -> Vec<u16> {
@@ -166,8 +169,21 @@ impl Measurer {
         let chars = content(text, style.space);
         unsafe {
             let format = self.format(style)?;
-            self.factory
-                .CreateTextLayout(&chars, &format, width.max(1.), height.max(1.))
+            let layout =
+                self.factory
+                    .CreateTextLayout(&chars, &format, width.max(1.), height.max(1.))?;
+            if style.clamp > 0 {
+                // Ellipsize the last clamped line instead of
+                // painting past the measured box.
+                let trimming = DWRITE_TRIMMING {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                    delimiter: 0,
+                    delimiterCount: 0,
+                };
+                let sign = self.factory.CreateEllipsisTrimmingSign(&format)?;
+                layout.SetTrimming(&trimming, &sign)?;
+            }
+            Ok(layout)
         }
     }
 
@@ -190,6 +206,7 @@ impl Measurer {
             rtl: request.paragraph.direction as u8 != 0,
             space: request.paragraph.white_space,
             family: face.font_family,
+            clamp: request.paragraph.line_clamp,
         };
         let width = match request.width {
             AxisOffer::MinContent => 1.,
@@ -202,9 +219,19 @@ impl Measurer {
             layout.GetMetrics(&mut m)?;
             let mut lines = vec![DWRITE_LINE_METRICS::default(); m.lineCount as usize];
             layout.GetLineMetrics(Some(&mut lines), &mut m.lineCount)?;
+            // A clamped paragraph measures at most its clamp of
+            // lines, like the bitmap measurer and Pango host.
+            let (width, mut height) = (m.width.ceil(), m.height.ceil());
+            if style.clamp > 0 && (lines.len() as u32) > style.clamp {
+                height = lines[..style.clamp as usize]
+                    .iter()
+                    .map(|l| l.height)
+                    .sum::<f32>()
+                    .ceil();
+            }
             Ok(Metrics::new(
-                m.width.ceil(),
-                m.height.ceil(),
+                width,
+                height,
                 lines.first().map_or(0., |l| l.baseline),
             ))
         }
@@ -284,6 +311,7 @@ impl Labels {
             rtl: paragraph.and_then(|p| p.rtl).unwrap_or(false),
             space: label.white_space,
             family: paragraph.map(|p| p.family).unwrap_or(0),
+            clamp: paragraph.map_or(0, |p| p.clamp),
         };
         let rect = label.rect;
         let alignment = view

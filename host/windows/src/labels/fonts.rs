@@ -426,6 +426,7 @@ mod tests {
             rtl: false,
             space: WhiteSpace::Normal,
             family,
+            clamp: 0,
         }
     }
 

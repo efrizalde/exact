@@ -248,6 +248,9 @@ pub struct Label<'a> {
     pub ink: u32,
     pub button: bool,
     pub white_space: WhiteSpace,
+    /// `line-clamp`: at most this many lines paint, the last
+    /// ellipsized. Zero is unclamped.
+    pub clamp: u32,
 }
 
 pub trait Native {
@@ -666,6 +669,12 @@ fn node<'scene, const HARDWARE: bool>(
                 ink: faded(ink(), alpha),
                 button: false,
                 white_space: white_space(view.companion.nodes.get(&id)),
+                clamp: view
+                    .companion
+                    .nodes
+                    .get(&id)
+                    .and_then(|m| m.paragraph)
+                    .map_or(0, |p| p.clamp),
             };
             if !native.label(view, &mut out.frame, label, batch) {
                 lines::<HARDWARE>(view.snapshot, &mut out.frame, label, batch);
@@ -1268,6 +1277,7 @@ fn face<const HARDWARE: bool>(
                     ink,
                     button: true,
                     white_space: WhiteSpace::Nowrap,
+                    clamp: 0,
                 },
                 batch,
             ) {
@@ -1361,6 +1371,7 @@ fn lines<const HARDWARE: bool>(
         clip,
         ink,
         white_space,
+        clamp,
         ..
     } = label;
     // Wrapped text may extend below its box, but never above its first line.
@@ -1373,6 +1384,20 @@ fn lines<const HARDWARE: bool>(
         .map_or(0, |(style, _)| style.alignment);
     let limit = rect.w.max(0) as u32 / scale;
     let mut index = 0;
+    // A clamped paragraph paints at most its clamp of lines; when
+    // wrapping produced more, the last painted line is rebuilt from
+    // the remaining text and ellipsized to the limit.
+    let mut pending: Option<(String, u32)> = None;
+    let paint_line = |frame: &mut Frame,
+                      batch: &mut Option<&mut Vec<Quad>>,
+                      line: &str,
+                      width: u32,
+                      index: u32| {
+        let spare = rect.w - (width * scale) as i32;
+        let left = rect.x + (spare.max(0) as f32 * font::xalign(alignment, false)) as i32;
+        let top = rect.y + (index * font::LINE * scale) as i32;
+        caption::<HARDWARE>(frame, batch, line, (left, top), scale, clip, ink);
+    };
     wrapped_for_paint(
         text,
         limit,
@@ -1381,13 +1406,39 @@ fn lines<const HARDWARE: bool>(
         rect.y,
         clip.rect.y,
         |line, width| {
-            let spare = rect.w - (width * scale) as i32;
-            let left = rect.x + (spare.max(0) as f32 * font::xalign(alignment, false)) as i32;
-            let top = rect.y + (index * font::LINE * scale) as i32;
-            caption::<HARDWARE>(frame, batch, line, (left, top), scale, clip, ink);
-            index += 1;
+            if clamp == 0 || index + 1 < clamp {
+                paint_line(frame, batch, line, width, index);
+                index += 1;
+            } else if index + 1 == clamp {
+                pending = Some((line.to_owned(), width));
+                index += 1;
+            } else if let Some((last, _)) = pending.take() {
+                let joined = format!("{last} {line}");
+                let cut = ellipsize(&joined, limit);
+                let width = font::width(&cut);
+                paint_line(frame, batch, &cut, width, clamp - 1);
+            }
         },
     );
+    if let Some((last, width)) = pending {
+        paint_line(frame, batch, &last, width, clamp - 1);
+    }
+}
+
+/// `text` cut to `limit` pixels at scale one, ending in an ellipsis.
+fn ellipsize(text: &str, limit: u32) -> String {
+    if font::width(text) <= limit {
+        return text.to_owned();
+    }
+    let mut cut = String::new();
+    for ch in text.chars() {
+        let trial = format!("{cut}{ch}…");
+        if font::width(&trial) > limit {
+            break;
+        }
+        cut.push(ch);
+    }
+    format!("{}…", cut.trim_end())
 }
 
 fn wrapped_for_paint(
@@ -1454,4 +1505,12 @@ fn seeded_distant_text_skips_wrap_but_keeps_visible_overflow() {
     }
     assert_eq!(collect("\n\nA", 1, Pre, 2, -3 * height + 1, 0).len(), 3);
     assert!(!collect("x", 1, Pre, u32::MAX, i32::MIN, i32::MAX).is_empty());
+}
+
+#[test]
+fn ellipsize_cuts_to_limit_with_ellipsis() {
+    assert_eq!(ellipsize("short", 200), "short");
+    let cut = ellipsize("Add retry backoff to the payment webhook handler", 120);
+    assert!(cut.ends_with('…'), "{cut}");
+    assert!(font::width(&cut) <= 120, "{cut} {}", font::width(&cut));
 }
