@@ -1110,14 +1110,14 @@ fn face<const HARDWARE: bool>(
     match kind {
         Kind::Progress => {
             finish::<HARDWARE>(frame, batch, native);
-            if !authored_ground {
-                frame.fill(inside.0, inside.1, clip, ground);
-                if !framed {
-                    frame.border(rect, shape, border, [host_ink; 4], clip);
-                }
-            }
             let authored = view.snapshot.row::<Authored>(id).map(|(row, _)| *row);
             if let Some(row) = authored.filter(|row| row.state & state::VALUED != 0) {
+                if !authored_ground {
+                    frame.fill(inside.0, inside.1, clip, ground);
+                    if !framed {
+                        frame.border(rect, shape, border, [host_ink; 4], clip);
+                    }
+                }
                 let inside = grid.rect(bounds.inset([2; 4]));
                 let done = i64::from(inside.w) * i64::from(row.value.min(1_000_000)) / 1_000_000;
                 let bar = Rect {
@@ -1125,6 +1125,36 @@ fn face<const HARDWARE: bool>(
                     ..inside
                 };
                 frame.fill(bar, SQUARE, clip, ink);
+            } else {
+                // Indeterminate: a ring of dots in the ink, over
+                // whatever ground the scene painted. The plain
+                // white box this used to draw is a light-scheme
+                // field face; on a dark ground it read as a solid
+                // white square, and no authored ground, frame or
+                // colour could talk it out of painting one.
+                let side = rect.w.min(rect.h);
+                if side >= 6 {
+                    let dot = (side / 6).max(2);
+                    let reach = (side - dot) as f32 / 2.0;
+                    let (cx, cy) = (
+                        rect.x as f32 + rect.w as f32 / 2.0,
+                        rect.y as f32 + rect.h as f32 / 2.0,
+                    );
+                    for step in 0..8 {
+                        let angle = std::f32::consts::TAU * step as f32 / 8.0;
+                        let (dx, dy) = (angle.cos() * reach, angle.sin() * reach);
+                        let cell = Rect {
+                            x: (cx + dx - dot as f32 / 2.0).round() as i32,
+                            y: (cy + dy - dot as f32 / 2.0).round() as i32,
+                            w: dot,
+                            h: dot,
+                        };
+                        // The leading dot is full ink; the tail
+                        // fades around the ring.
+                        let fade = 255 - step * 28;
+                        frame.fill(cell, [(dot / 2, dot / 2); 4], clip, faded(ink, fade));
+                    }
+                }
             }
             corners
         }

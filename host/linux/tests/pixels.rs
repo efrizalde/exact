@@ -599,3 +599,62 @@ component App:
         "no light marks on the dark ground"
     );
 }
+
+/// An indeterminate progress is a spinner, not a field: it paints dots in
+/// its ink over the scene's ground and never the host's white box, so on
+/// a dark ground it does not read as a solid white square. A valued
+/// progress keeps the plain track and bar.
+#[test]
+fn an_indeterminate_progress_paints_dots_not_a_white_box() {
+    let source = r##"component App:
+  view:
+    column width=80 height=80 padding=10 gap=10 background-color="#1e1e1e":
+      progress width=18 height=18 color="#f1f0ea" aria-label="Working"
+      progress width=40 height=10 value=0.5 aria-label="Half"
+"##;
+    let plan = contract::compile(source).unwrap();
+    let mut host: Host = Host::boot(plan, "/", (), (), (80, 80)).unwrap();
+    let frame = host.frame().unwrap().clone();
+    // Progress controls are not presented as fields; the scene
+    // geometry is fixed, so read the two boxes where they were laid.
+    let controls = [
+        exact_linux::Rect {
+            x: 10,
+            y: 10,
+            w: 18,
+            h: 18,
+        },
+        exact_linux::Rect {
+            x: 10,
+            y: 38,
+            w: 40,
+            h: 10,
+        },
+    ];
+    let pixels = |rect: exact_linux::Rect| {
+        (rect.x..rect.x + rect.w)
+            .flat_map(|x| (rect.y..rect.y + rect.h).map(move |y| (x, y)))
+            .filter_map(|(x, y)| frame.pixel(x, y))
+            .collect::<Vec<_>>()
+    };
+    let spinner = pixels(controls[0]);
+    assert!(
+        !spinner.contains(&0xffff_ffff),
+        "no white box on the dark ground"
+    );
+    assert!(
+        spinner.iter().any(|pixel| *pixel != 0xff1e_1e1e),
+        "the dots paint in the ink"
+    );
+    assert!(
+        spinner
+            .iter()
+            .filter(|pixel| **pixel == 0xff1e_1e1e)
+            .count()
+            > spinner.len() / 2,
+        "the ground shows between the dots"
+    );
+    let bar = pixels(controls[1]);
+    assert!(bar.contains(&0xffff_ffff), "the valued track stays plain");
+    assert!(bar.contains(&0xff00_0000), "the valued bar fills in ink");
+}
