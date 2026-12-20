@@ -48,8 +48,7 @@ impl Choice {
         self.custom
     }
 
-    #[cfg(test)]
-    fn label(&self) -> String {
+    pub(super) fn label(&self) -> String {
         String::from_utf16_lossy(&self.name[..self.name.len() - 1])
     }
 }
