@@ -491,9 +491,14 @@ impl Display {
         // sources fetch off-thread and wake the loop on landing.
         let mut pictures = images::Images::with_wake(Arc::new(move || image_wake()));
         host.pictures_with(Box::new(move |source| pictures.picture(source)));
-        // Fork slice (svg): inline drawings, rasterized per site.
-        let vectors = images::inline_vectors(program.app.plan());
-        host.vectors_with(Box::new(move |site| vectors.get(&site).cloned()));
+        // Fork slice (svg): inline drawings, rasterized per
+        // mounted root with its resolved paint rows, so bound and
+        // theme paint follow the node's colour and repaint on a
+        // change instead of drawing in neutral ink.
+        let mut vectors = images::inline_vectors(program.app.plan());
+        host.vectors_with(Box::new(move |site, dark, rows| {
+            vectors.picture(site, dark, rows)
+        }));
         Ok(Self {
             host,
             view: Viewport {
@@ -1326,6 +1331,57 @@ mod commands_tests {
         assert_eq!(display.host.selection(field), Some([1, 3]));
         display.dispatch(Input::Char('X'), &mut show).unwrap();
         assert_eq!(display.host.field_text(field), "aXd");
+    }
+
+    /// Inline Svg bound paint end to end: `currentColor` and a
+    /// bound fill paint in the node's colour, a press that
+    /// changes the bound colour repaints, and an authored static
+    /// colour beside them does not move. The bound shapes drew
+    /// in neutral ink before this slice.
+    #[test]
+    fn inline_svg_bound_paint_repaints_on_change() {
+        let plan = contract::compile(
+            "component App\n\
+             \x20 state on = false\n\
+             \x20 action change\n\
+             \x20   on = !on\n\
+             \x20 view\n\
+             \x20   column\n\
+             \x20     svg width=48 height=24 viewBox=\"0 0 48 24\" color=(on ? \"#0000ff\" : \"#ff0000\") testId=\"mark\"\n\
+             \x20       rect x=0 y=0 width=16 height=24 fill=\"currentColor\"\n\
+             \x20       rect x=16 y=0 width=16 height=24 fill=(on ? \"#00ff00\" : \"#ffff00\")\n\
+             \x20       rect x=32 y=0 width=16 height=24 fill=\"#123456\"\n\
+             \x20     button press=change testId=\"change\" height=32\n\
+             \x20       text \"Change\"\n",
+        )
+        .unwrap();
+        let program = Program::admit_with(plan, "/", false).expect("svg plan admits");
+        let mut display = Display::start(
+            &program,
+            (640, 480),
+            96,
+            Targets::default(),
+            || {},
+            Some(ModuleCalls::none()),
+        )
+        .unwrap();
+        let mut show = |frame: Frame, _pixels: (u32, u32)| Ok(frame);
+        display.dispatch(Input::Expose, &mut show).unwrap();
+        let sample = |display: &mut Display| {
+            let frame = display.host.frame().unwrap();
+            [8, 24, 40].map(|x| frame.pixel(x, 12).unwrap() & 0x00ff_ffff)
+        };
+        assert_eq!(
+            sample(&mut display),
+            [0xff_0000, 0xff_ff00, 0x12_3456],
+            "currentColor, bound fill, static colour"
+        );
+        press(&mut display, "change");
+        assert_eq!(
+            sample(&mut display),
+            [0x00_00ff, 0x00_ff00, 0x12_3456],
+            "bound colours repaint, static colour stays"
+        );
     }
 }
 

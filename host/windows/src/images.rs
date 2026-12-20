@@ -21,15 +21,23 @@
 //!   first ask answers nothing and starts the fetch; completion
 //!   wakes the loop, whose next settle asks again and paints it.
 //!
+//! Inline `svg` subtrees are the other provider here
+//! ([`inline_vectors`]): lowered from the plan catalogue and
+//! rasterized per mounted root with its resolved paint rows, so
+//! `currentColor`, a bound `fill`/`stroke`/`color`, and a theme
+//! token paint in the node's colour — as a symbol's tint does —
+//! and a bound colour change re-rasterizes and repaints.
+//!
 //! Anything else (asset paths) decodes to nothing and the box stays
 //! empty. A decode or fetch failure is cached too: a broken source
 //! is not re-parsed or re-fetched on every settle.
 
 use display::Picture;
+use exact_core_engine::{TerminalCompanion, VectorNodeRow};
 use exact_kernel_style::{PropValue, StyleValue};
 use exact_plan::{asm::Asm, builder::PlanBuilder, BindingKind, BindingsRow};
 use exact_svg_file::SvgOp;
-use exact_vector::record::{Align, Cap, Geometry, Join, Paint, Record, Seg, Shape};
+use exact_vector::record::{Align, Cap, Dynamic, Geometry, Join, Paint, Record, Seg, Shape};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -45,8 +53,10 @@ const MAX_PIXELS: u32 = 4 * 1024 * 1024;
 /// Small artwork (icons) is rasterized up to about this side so the
 /// painter's nearest-neighbour fit has pixels to pick from.
 const ICON_SIDE: f32 = 96.0;
-/// Ink for `currentColor` and symbol glyphs: coverage the painter
-/// recolours to the node's ink (a mid tone where it does not).
+/// Ink for a symbol glyph and for paint no row resolved: coverage
+/// the painter recolours to the node's ink (a mid tone where it
+/// does not). Inline drawings resolve their paint instead (see
+/// [`Ink`]), so this is not their colour any more.
 const NEUTRAL_INK: u32 = 0x8a8f_98ff;
 /// Fetches in flight at once; further http(s) sources wait for a
 /// completion wake to ask again, so a transcript full of remote
@@ -160,28 +170,121 @@ fn decode_bytes(bytes: &[u8], svg: bool) -> Option<Picture> {
     let text = std::str::from_utf8(bytes).ok();
     if svg || text.is_some_and(|text| text.trim_start().starts_with('<')) {
         let (size, record) = svg_record(text?).ok()?;
-        return Some(rasterize(&record, size));
+        return Some(rasterize(&record, size, &Ink::coverage()));
     }
     raster(bytes)
 }
 
 /// Inline `svg` subtrees, lowered from the plan the way the
-/// packager lowers them (`exact_vector::lower::lower_catalogue`)
-/// and rasterized once per site. A subtree the lowering refuses
-/// (bound geometry it cannot bake) is absent: its box stays empty,
-/// named in the fork plan rather than faked.
-pub fn inline_vectors(plan: &exact_plan::Plan) -> HashMap<u32, Picture> {
+/// packager lowers them (`exact_vector::lower::lower_catalogue`).
+/// A subtree the lowering refuses (bound geometry it cannot bake)
+/// is absent: its box stays empty, named in the fork plan rather
+/// than faked.
+pub fn inline_vectors(plan: &exact_plan::Plan) -> InlineVectors {
     let (lowered, _refused) = exact_vector::lower::lower_catalogue(plan, None, true);
-    lowered
-        .into_iter()
-        .map(|drawing| {
-            let size = drawing
-                .size
-                .or_else(|| drawing.record.view_box.map(|[_, _, w, h]| (w, h)))
-                .unwrap_or((24., 24.));
-            (drawing.site, rasterize(&drawing.record, size))
-        })
-        .collect()
+    InlineVectors {
+        drawings: lowered
+            .into_iter()
+            .map(|drawing| {
+                let size = drawing
+                    .size
+                    .or_else(|| drawing.record.view_box.map(|[_, _, w, h]| (w, h)))
+                    .unwrap_or((24., 24.));
+                (drawing.site, (drawing.record, size))
+            })
+            .collect(),
+        cache: HashMap::new(),
+    }
+}
+
+/// The inline drawings of one plan, rasterized per mounted root:
+/// the host asks with the root's resolved paint rows each settle,
+/// so a bound colour change re-rasterizes (and the host repaints
+/// on the changed picture), while an unchanged drawing is served
+/// from the cache and authored static colours never move.
+pub struct InlineVectors {
+    drawings: HashMap<u32, (Record, (f32, f32))>,
+    cache: HashMap<(u32, Ink), Picture>,
+}
+
+impl InlineVectors {
+    pub fn picture(&mut self, site: u32, dark: bool, rows: &[VectorNodeRow]) -> Option<Picture> {
+        let (record, size) = self.drawings.get(&site)?;
+        let size = *size;
+        // The root row carries the site itself; each record row
+        // names the plan node whose binding supplies its value.
+        let ink = Ink {
+            dark,
+            current: rows
+                .iter()
+                .find(|row| row.site == site)
+                .map_or((0, 0, 0), |row| row.current),
+            rows: record
+                .rows
+                .iter()
+                .map(|row| {
+                    let value = rows.iter().find(|part| part.site == row.site);
+                    match (row.what, value) {
+                        (Dynamic::Color, Some(value)) => value.current,
+                        (Dynamic::Fill, Some(value)) => value.fill,
+                        (Dynamic::Stroke, Some(value)) => value.stroke,
+                        // Bound geometry rows are not paint, and a
+                        // part the scene did not report keeps the
+                        // neutral ink rather than vanishing.
+                        _ => (1, NEUTRAL_INK, NEUTRAL_INK),
+                    }
+                })
+                .collect(),
+        };
+        if let Some(picture) = self.cache.get(&(site, ink.clone())) {
+            return Some(picture.clone());
+        }
+        let picture = rasterize(record, size, &ink);
+        // A colour bound to an animation must not grow the cache
+        // without bound; the current picture is reinserted below.
+        if self.cache.len() >= 512 {
+            self.cache.clear();
+        }
+        self.cache.insert((site, ink), picture.clone());
+        Some(picture)
+    }
+}
+
+/// What one rasterization paints `currentColor` and bound rows
+/// in: the mounted root's resolved colours, `(defined, light,
+/// dark)` per value as the engine reports them, and the scheme
+/// side to read. The coverage ink a symbol or data-URL drawing
+/// rasterizes in is the neutral special case.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Ink {
+    current: (u32, u32, u32),
+    rows: Vec<(u32, u32, u32)>,
+    dark: bool,
+}
+
+impl Ink {
+    fn coverage() -> Self {
+        Ink {
+            current: (1, NEUTRAL_INK, NEUTRAL_INK),
+            rows: Vec::new(),
+            dark: false,
+        }
+    }
+
+    /// One resolved value as RGBA: an undefined value is the
+    /// inherited label colour (the engine reports `currentColor`
+    /// with no authored colour, and the label role, that way),
+    /// read on the scheme's side like the painter's ink.
+    fn resolve(&self, (defined, light, dark): (u32, u32, u32)) -> u32 {
+        if defined == 0 {
+            TerminalCompanion::neutral_role(exact_scene::ColourRole::CanvasText, self.dark, None)
+                .unwrap_or(if self.dark { 0xffff_ffff } else { 0x0000_00ff })
+        } else if self.dark {
+            dark
+        } else {
+            light
+        }
+    }
 }
 
 fn decode(source: &str) -> Option<Picture> {
@@ -205,7 +308,7 @@ fn decode(source: &str) -> Option<Picture> {
         "image/svg+xml" => {
             let text = std::str::from_utf8(&bytes).ok()?;
             let (size, record) = svg_record(text).ok()?;
-            Some(rasterize(&record, size))
+            Some(rasterize(&record, size, &Ink::coverage()))
         }
         "image/png" | "image/jpeg" | "image/webp" => raster(&bytes),
         _ => None,
@@ -331,7 +434,7 @@ fn symbol(role: &str) -> Option<Picture> {
         }
     }
     let size = record.view_box.map_or((24., 24.), |[_, _, w, h]| (w, h));
-    Some(rasterize(&record, size))
+    Some(rasterize(&record, size, &Ink::coverage()))
 }
 
 /// Parse an SVG document and lower it to a static vector record: the
@@ -462,7 +565,7 @@ impl Affine {
 /// (4 sub-rows); stroke is a distance field over the shape's bounds
 /// (round caps/joins approximate butt/square/bevel/miter; dashes
 /// render solid — both named limits of this slice).
-fn rasterize(record: &Record, natural: (f32, f32)) -> Picture {
+fn rasterize(record: &Record, natural: (f32, f32), ink: &Ink) -> Picture {
     let (nw, nh) = (natural.0.max(1.), natural.1.max(1.));
     let up = (ICON_SIDE / nw.max(nh)).clamp(1., 8.);
     let down = (MAX_SIDE as f32 / (nw.max(nh) * up)).min(1.);
@@ -483,7 +586,7 @@ fn rasterize(record: &Record, natural: (f32, f32)) -> Picture {
         let here = (parent.then(own), opacity * node.opacity.clamp(0., 1.));
         placed.push(here);
         if let Some(shape) = &node.shape {
-            canvas.shape(shape, here.0, here.1);
+            canvas.shape(shape, here.0, here.1, ink);
         }
     }
     canvas.picture()
@@ -564,13 +667,13 @@ impl Canvas {
         dst[3] = out_a;
     }
 
-    fn shape(&mut self, shape: &Shape, transform: Affine, opacity: f32) {
+    fn shape(&mut self, shape: &Shape, transform: Affine, opacity: f32, ink: &Ink) {
         let paths = flatten(&shape.geometry, transform);
-        if let Some(colour) = paint(shape.fill, shape.fill_opacity * opacity) {
+        if let Some(colour) = paint(shape.fill, shape.fill_opacity * opacity, ink) {
             self.fill(&paths, shape.even_odd, colour);
         }
         if shape.width > 0. {
-            if let Some(colour) = paint(shape.stroke, shape.stroke_opacity * opacity) {
+            if let Some(colour) = paint(shape.stroke, shape.stroke_opacity * opacity, ink) {
                 self.stroke(&paths, shape.width * transform.scale(), colour);
             }
         }
@@ -694,18 +797,26 @@ fn distance(p: (f32, f32), (a, b): ((f32, f32), (f32, f32))) -> f32 {
     (qx * qx + qy * qy).sqrt()
 }
 
-/// A paint as straight RGBA with `opacity` folded into alpha. The
-/// light-scheme colour is used: the provider does not know the
-/// scene's scheme. Bound (`Row`) paint — a theme role or a value
-/// the module owns — draws in the same neutral ink as
-/// `currentColor`: the provider sees the site, not the row's
-/// resolved colour, so themed inline drawings read mid-tone on
-/// both schemes rather than vanishing.
-fn paint(paint: Paint, opacity: f32) -> Option<[f32; 4]> {
+/// A paint as straight RGBA with `opacity` folded into alpha.
+/// `currentColor` and bound (`Row`) paint read the mounted root's
+/// resolved colours from `ink`; an authored colour reads its
+/// scheme side, so a theme token or `light-dark()` pair follows
+/// the scheme and a fixed colour is itself on both.
+fn paint(paint: Paint, opacity: f32, ink: &Ink) -> Option<[f32; 4]> {
     let rgba = match paint {
         Paint::None => return None,
-        Paint::Current | Paint::Row(_) => NEUTRAL_INK,
-        Paint::Color { light, .. } => light,
+        Paint::Current => ink.resolve(ink.current),
+        Paint::Row(id) => ink
+            .rows
+            .get(id as usize)
+            .map_or(NEUTRAL_INK, |value| ink.resolve(*value)),
+        Paint::Color { light, dark } => {
+            if ink.dark {
+                dark
+            } else {
+                light
+            }
+        }
     };
     let channel = |shift: u32| ((rgba >> shift) & 0xff) as f32 / 255.;
     Some([
@@ -1019,5 +1130,100 @@ mod tests {
         let frame = shown.expect("a frame was presented");
         assert_eq!(frame.pixel(12, 12), Some(0xffff_0000), "red image centre");
         assert_eq!(frame.pixel(40, 40), Some(0xffff_ffff), "ground outside");
+    }
+
+    /// Inline paint resolves per mounted root: `currentColor`
+    /// reads the root's bound colour, a bound fill/stroke reads
+    /// its row, a `light-dark()` pair reads the scheme side, and
+    /// an authored fixed colour is itself throughout. Changing
+    /// the resolved rows changes the picture; asking again with
+    /// the same rows serves the cached one.
+    #[test]
+    fn inline_bound_paint_resolves_and_static_colours_stay() {
+        let plan = contract::compile(
+            r##"component App
+  state on = false
+  view
+    svg width=24 height=24 viewBox="0 0 24 24" color=(on ? "#0000ff" : "#ff0000")
+      rect x=0 y=0 width=8 height=24 fill="currentColor"
+      rect x=8 y=0 width=8 height=24 fill=(on ? "#00ff00" : "#ffff00") stroke=(on ? "#ff00ff" : "#00ffff") stroke-width=2
+      rect x=16 y=0 width=8 height=12 fill="#123456"
+      rect x=16 y=12 width=8 height=12 fill="light-dark(#111111, #eeeeee)"
+"##,
+        )
+        .unwrap();
+        let mut vectors = inline_vectors(&plan);
+        assert_eq!(vectors.drawings.len(), 1, "one inline drawing");
+        let site = *vectors.drawings.keys().next().unwrap();
+        let record_rows = vectors.drawings[&site].0.rows.clone();
+        assert!(!record_rows.is_empty(), "bound paint is rows");
+        // Rows as the engine reports them: the root's current and
+        // each part's fill/stroke, resolved to the node's colour.
+        let rows = |current, fill, stroke| {
+            let mut rows = vec![VectorNodeRow {
+                node: 0,
+                site,
+                current,
+                fill: (0, 0, 0),
+                stroke: (0, 0, 0),
+            }];
+            for row in &record_rows {
+                rows.push(VectorNodeRow {
+                    node: 1,
+                    site: row.site,
+                    current,
+                    fill,
+                    stroke,
+                });
+            }
+            rows
+        };
+        let red = (1, 0xff00_00ff, 0xff00_00ff);
+        let first = vectors
+            .picture(
+                site,
+                false,
+                &rows(
+                    red,
+                    (1, 0xffff_00ff, 0xffff_00ff),
+                    (1, 0x00ff_ffff, 0x00ff_ffff),
+                ),
+            )
+            .expect("drawing rasterizes");
+        assert_eq!((first.width, first.height), (96, 96));
+        assert_eq!(
+            pixel(&first, 16, 48),
+            0xff00_00ff,
+            "currentColor is the bound colour"
+        );
+        assert_eq!(pixel(&first, 48, 48), 0xffff_00ff, "bound fill");
+        assert_eq!(pixel(&first, 32, 48), 0x00ff_ffff, "bound stroke");
+        assert_eq!(pixel(&first, 80, 24), 0x1234_56ff, "authored static colour");
+        assert_eq!(pixel(&first, 80, 72), 0x1111_11ff, "light side of the pair");
+
+        let blue = (1, 0x0000_ffff, 0x0000_ffff);
+        let changed = rows(
+            blue,
+            (1, 0x00ff_00ff, 0x00ff_00ff),
+            (1, 0xff00_ffff, 0xff00_ffff),
+        );
+        let second = vectors
+            .picture(site, true, &changed)
+            .expect("drawing re-rasterizes");
+        assert_ne!(second, first, "a bound colour change is a new picture");
+        assert_eq!(pixel(&second, 16, 48), 0x0000_ffff, "currentColor followed");
+        assert_eq!(pixel(&second, 48, 48), 0x00ff_00ff, "bound fill followed");
+        assert_eq!(pixel(&second, 32, 48), 0xff00_ffff, "bound stroke followed");
+        assert_eq!(
+            pixel(&second, 80, 24),
+            0x1234_56ff,
+            "static colour unchanged"
+        );
+        assert_eq!(pixel(&second, 80, 72), 0xeeee_eeff, "dark side of the pair");
+        assert_eq!(
+            vectors.picture(site, true, &changed),
+            Some(second),
+            "unchanged rows serve the cached picture"
+        );
     }
 }
