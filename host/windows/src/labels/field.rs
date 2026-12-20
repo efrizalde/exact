@@ -69,7 +69,7 @@ fn range(layout: &IDWriteTextLayout, from: u32, to: u32) -> Result<Vec<DWRITE_HI
 
 /// A layout's pitch and whole height: the authored line-height
 /// where one stands, else the face's natural line height.
-fn pitch(layout: &IDWriteTextLayout) -> Result<(f32, f32)> {
+fn layout_pitch(layout: &IDWriteTextLayout) -> Result<(f32, f32)> {
     unsafe {
         let mut metrics = DWRITE_TEXT_METRICS::default();
         layout.GetMetrics(&mut metrics)?;
@@ -137,7 +137,7 @@ impl Measurer {
 impl Labels {
     pub(super) fn paint_field(&mut self, frame: &mut Frame, field: Field<'_>) -> Result<()> {
         let layout = self.measure.field_layout(field.text, &field.style)?;
-        let (pitch, total) = pitch(&layout)?;
+        let (pitch, total) = layout_pitch(&layout)?;
         let within = field.rect.inset([1, PAD, 1, PAD]);
         let clip = self.grid.clip(field.clip.within(within));
         let (sx, sy) = self.grid.scale();
@@ -354,7 +354,7 @@ mod tests {
         let layout = measure
             .field_layout("one\ntwo\nthree", &face(Some(23.)))
             .unwrap();
-        let (pitch, total) = pitch(&layout).unwrap();
+        let (pitch, total) = layout_pitch(&layout).unwrap();
         assert!((pitch - 23.).abs() < 0.01, "pitch {pitch}");
         assert!((total - 69.).abs() < 0.01, "total {total}");
         // The second line's caret stands one pitch below the first.
@@ -367,7 +367,7 @@ mod tests {
         // Without an authored pitch the shipped face's natural
         // height stands, well under 23px at 14px.
         let natural = measure.field_layout("one\ntwo", &face(None)).unwrap();
-        assert!(pitch(&natural).unwrap().0 < 21.);
+        assert!(layout_pitch(&natural).unwrap().0 < 21.);
     }
 
     #[test]
