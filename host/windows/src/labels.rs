@@ -377,6 +377,12 @@ impl Measurer {
             layout.GetLineMetrics(Some(&mut lines), &mut m.lineCount)?;
             // A clamped paragraph measures at most its clamp of
             // lines, like the bitmap measurer and Pango host.
+            // Height ceils to whole pixels, but the baseline stays
+            // the line's own (natural, or half-leading under an
+            // authored pitch): paint draws the same layout from the
+            // measured box's top, so shifting the baseline by the
+            // ceil excess would move ink off the measured baseline
+            // and double-count the centring layout does with the box.
             let (width, mut height) = (m.width.ceil(), m.height.ceil());
             if style.clamp > 0 && (lines.len() as u32) > style.clamp {
                 height = lines[..style.clamp as usize]
@@ -774,6 +780,15 @@ mod tests {
         lines
     }
 
+    /// Ink top below the layout box's top, from the overhang
+    /// metrics paint uses to bound a label: a negative top overhang
+    /// is ink sitting that far inside the box.
+    fn ink_top(measure: &Measurer, text: &str, style: &Style, height: f32) -> f32 {
+        let layout = measure.layout(text, style, (400., height)).unwrap();
+        let edges = unsafe { layout.GetOverhangMetrics().unwrap() };
+        -edges.top
+    }
+
     fn measured(measure: &Measurer, text: &str, line_height: Option<f32>, spacing: f32) -> Metrics {
         let mut face = ResolvedStyle::initial();
         face.font_size = 14.;
@@ -818,6 +833,74 @@ mod tests {
         assert_eq!(measured(&measure, text, Some(23.), 0.).height, 69.);
         assert!(measured(&measure, text, None, 0.).height < 64.);
         assert_eq!(measured(&measure, "one", Some(23.), 0.).height, 23.);
+    }
+
+    #[test]
+    fn single_line_baseline_and_ink_top_match_measure_and_paint() {
+        let measure = Measurer::new().unwrap();
+        // A cap-height glyph, so ink top tracks the baseline.
+        let text = "H";
+        let natural = lines(&measure, text, &style(None, 0.));
+        assert_eq!(natural.len(), 1);
+        let (line_height, baseline) = (natural[0].height, natural[0].baseline);
+        let ink = ink_top(&measure, text, &style(None, 0.), line_height);
+        assert!(0. < ink && ink < baseline, "ink {ink} baseline {baseline}");
+
+        // Natural: the measured box ceils the line height, but the
+        // measured baseline is the paint layout's baseline, unshifted
+        // by the ceil excess.
+        let metrics = measured(&measure, text, None, 0.);
+        assert_eq!(metrics.height, line_height.ceil());
+        assert!(
+            (metrics.baseline - baseline).abs() < 0.01,
+            "measured baseline {} paint baseline {baseline}",
+            metrics.baseline
+        );
+        // Painted from the measured box's top, ink sits at the same
+        // offset as in the natural line box.
+        let painted = ink_top(&measure, text, &style(None, 0.), metrics.height);
+        assert!((painted - ink).abs() < 0.01, "painted {painted} ink {ink}");
+
+        // Centred in a 28px row, the snapped measured box puts ink
+        // within half a pixel of the ideal centred natural line box:
+        // ceil and snap rounding cannot move ink a whole row.
+        let snapped_top = ((28. - metrics.height) / 2.).round();
+        let ideal = (28. - line_height) / 2. + ink;
+        assert!(
+            (snapped_top + painted - ideal).abs() <= 0.51,
+            "row ink {} ideal {ideal}",
+            snapped_top + painted
+        );
+
+        // Authored pitch, single line: height is the pitch, the
+        // baseline and ink move by half-leading, and measure and
+        // paint still agree. Centred in the same row, ink lands
+        // where the natural line box centred it: pitch alone does
+        // not move centred ink.
+        for pitch in [20., 23.] {
+            let authored = lines(&measure, text, &style(Some(pitch), 0.));
+            assert_eq!(authored.len(), 1);
+            assert!((authored[0].height - pitch).abs() < 0.01);
+            let shift = (pitch - line_height) / 2.;
+            assert!(
+                (authored[0].baseline - baseline - shift).abs() < 0.6,
+                "pitch {pitch} baseline {} natural {baseline} shift {shift}",
+                authored[0].baseline
+            );
+            let metrics = measured(&measure, text, Some(pitch), 0.);
+            assert_eq!(metrics.height, pitch);
+            assert!((metrics.baseline - authored[0].baseline).abs() < 0.01);
+            let painted = ink_top(&measure, text, &style(Some(pitch), 0.), pitch);
+            assert!(
+                (painted - ink - shift).abs() < 0.6,
+                "pitch {pitch} ink {painted} natural {ink} shift {shift}"
+            );
+            let row_ink = (28. - pitch) / 2. + painted;
+            assert!(
+                (row_ink - ideal).abs() < 0.6,
+                "pitch {pitch} row ink {row_ink} ideal {ideal}"
+            );
+        }
     }
 
     #[test]
