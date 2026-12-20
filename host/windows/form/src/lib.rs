@@ -116,8 +116,11 @@ impl FormPlan {
     pub fn open(self, size: (u32, u32)) -> Result<Form, String> {
         let url = self.url.as_deref().unwrap_or("/");
         let conditional = !self.plan.regions.is_empty();
+        // The plan's shipped families, as the display host loads
+        // them: the form runner measures in the same faces it paints.
         #[cfg(windows)]
-        let measure = exact_windows::LabelMeasurer::new().map_err(|e| e.to_string())?;
+        let measure =
+            exact_windows::LabelMeasurer::with_plan(&self.plan).map_err(|e| e.to_string())?;
         #[cfg(windows)]
         let host = FormHost::boot_measured(
             self.plan,

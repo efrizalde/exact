@@ -74,6 +74,51 @@ fn content(text: &str, space: WhiteSpace) -> Vec<u16> {
     chars
 }
 
+/// `content` over styled runs: the same whitespace collapsing, with
+/// each run's surviving UTF-16 range kept so its face can be set on
+/// exactly its glyphs. A collapsed separator space joins the run
+/// whose word follows it.
+fn content_runs(runs: &[(&str, Style)], space: WhiteSpace) -> (Vec<u16>, Vec<(u32, u32, Style)>) {
+    let mut chars = Vec::new();
+    let mut ranges = Vec::with_capacity(runs.len());
+    if matches!(space, WhiteSpace::Pre | WhiteSpace::PreWrap) {
+        for (text, style) in runs {
+            let start = chars.len() as u32;
+            chars.extend(text.encode_utf16());
+            ranges.push((start, chars.len() as u32 - start, *style));
+        }
+        return (chars, ranges);
+    }
+    let (mut started, mut pending) = (false, false);
+    for (text, style) in runs {
+        let mut start = None;
+        for ch in text.chars() {
+            if space == WhiteSpace::PreLine && ch == '\n' {
+                chars.push(10);
+                started = false;
+                pending = false;
+            } else if ch.is_ascii_whitespace() {
+                pending |= started;
+            } else {
+                if start.is_none() {
+                    start = Some(chars.len() as u32);
+                }
+                if pending {
+                    chars.push(32);
+                    pending = false;
+                }
+                started = true;
+                let mut units = [0; 2];
+                chars.extend_from_slice(ch.encode_utf16(&mut units));
+            }
+        }
+        if let Some(start) = start {
+            ranges.push((start, chars.len() as u32 - start, *style));
+        }
+    }
+    (chars, ranges)
+}
+
 impl Style {
     /// A format in the Windows face for the style's generic stack,
     /// for callers without the plan's shipped fonts.
@@ -172,13 +217,59 @@ impl Measurer {
         style: &Style,
         (width, height): (f32, f32),
     ) -> Result<IDWriteTextLayout> {
-        let chars = content(text, style.space);
+        self.layout_chars(&content(text, style.space), style, (width, height), &[])
+    }
+
+    /// A layout in `style`'s face, with each run range re-faced to
+    /// its own size, weight, slant, family, and letter-spacing: a
+    /// multi-run paragraph measures its runs, not its first run.
+    fn layout_chars(
+        &self,
+        chars: &[u16],
+        style: &Style,
+        (width, height): (f32, f32),
+        runs: &[(u32, u32, Style)],
+    ) -> Result<IDWriteTextLayout> {
         unsafe {
             let format = self.format(style)?;
             let layout =
                 self.factory
-                    .CreateTextLayout(&chars, &format, width.max(1.), height.max(1.))?;
-            if style.spacing != 0. {
+                    .CreateTextLayout(chars, &format, width.max(1.), height.max(1.))?;
+            for &(start, length, run) in runs {
+                if length == 0 {
+                    continue;
+                }
+                let range = DWRITE_TEXT_RANGE {
+                    startPosition: start,
+                    length,
+                };
+                let choice = self.fonts.choice(run.family);
+                layout.SetFontFamilyName(choice.pcwstr(), range)?;
+                if choice.custom() {
+                    if let Some(collection) = self.fonts.collection() {
+                        layout.SetFontCollection(collection, range)?;
+                    }
+                }
+                layout.SetFontSize(run.size.max(0.01), range)?;
+                layout.SetFontWeight(DWRITE_FONT_WEIGHT(i32::from(run.weight)), range)?;
+                layout.SetFontStyle(
+                    if run.italic {
+                        DWRITE_FONT_STYLE_ITALIC
+                    } else {
+                        DWRITE_FONT_STYLE_NORMAL
+                    },
+                    range,
+                )?;
+                if run.spacing != 0. {
+                    layout.cast::<IDWriteTextLayout1>()?.SetCharacterSpacing(
+                        0.,
+                        run.spacing,
+                        0.,
+                        range,
+                    )?;
+                }
+            }
+            if runs.is_empty() && style.spacing != 0. {
                 // Letter-spacing is extra advance after each glyph
                 // cluster, as in CSS and the Pango host.
                 layout.cast::<IDWriteTextLayout1>()?.SetCharacterSpacing(
@@ -223,13 +314,6 @@ impl Measurer {
     }
 
     fn metrics(&self, request: &Measurement<'_>) -> Result<Metrics> {
-        let joined: String;
-        let text = if let [run] = request.runs {
-            run.text.as_ref()
-        } else {
-            joined = request.runs.iter().map(|run| run.text.as_ref()).collect();
-            &joined
-        };
         let face = request
             .runs
             .first()
@@ -257,7 +341,25 @@ impl Measurer {
             AxisOffer::MaxContent => 16_777_216.,
             AxisOffer::Definite(width) => width.round(),
         };
-        let layout = self.layout(text, &style, (width, 16_777_216.))?;
+        let runs: Vec<(&str, Style)> = request
+            .runs
+            .iter()
+            .map(|run| {
+                (
+                    run.text.as_ref(),
+                    Style {
+                        size: run.style.font_size,
+                        weight: run.style.font_weight,
+                        italic: run.style.font_style as u8 != 0,
+                        spacing: run.style.letter_spacing,
+                        family: run.style.font_family,
+                        ..style
+                    },
+                )
+            })
+            .collect();
+        let (chars, ranges) = content_runs(&runs, style.space);
+        let layout = self.layout_chars(&chars, &style, (width, 16_777_216.), &ranges)?;
         unsafe {
             let mut m = DWRITE_TEXT_METRICS::default();
             layout.GetMetrics(&mut m)?;
@@ -692,6 +794,53 @@ mod tests {
         assert_eq!(measured(&measure, text, Some(23.), 0.).height, 69.);
         assert!(measured(&measure, text, None, 0.).height < 64.);
         assert_eq!(measured(&measure, "one", Some(23.), 0.).height, 23.);
+    }
+
+    #[test]
+    fn a_multi_run_paragraph_measures_each_runs_face() {
+        let measure = Measurer::new().unwrap();
+        let face = |size: f32, weight: u16, spacing: f32| {
+            let mut face = ResolvedStyle::initial();
+            face.font_size = size;
+            face.font_weight = weight;
+            face.letter_spacing = spacing;
+            face
+        };
+        let width = |runs: &[TextRun<'_>]| {
+            let mut paragraph = Paragraph::initial(face(14., 400, 0.));
+            paragraph.white_space = WhiteSpace::PreWrap;
+            measure
+                .metrics(&Measurement {
+                    runs,
+                    paragraph,
+                    width: AxisOffer::Definite(400.),
+                    height: AxisOffer::MaxContent,
+                    exclusions: &[],
+                    atoms: Default::default(),
+                })
+                .unwrap()
+                .width
+        };
+        let small = width(&[TextRun::new("mmmmmmmm", face(14., 400, 0.))]);
+        // The second run is double-size bold: the paragraph is wider
+        // than eight small glyphs, near four small plus four large.
+        let mixed = width(&[
+            TextRun::new("mmmm", face(14., 400, 0.)),
+            TextRun::new("mmmm", face(28., 700, 0.)),
+        ]);
+        let large = width(&[TextRun::new("mmmm", face(28., 700, 0.))]);
+        assert!(mixed > small + 20., "mixed {mixed} small {small}");
+        assert!(
+            (mixed - (small / 2. + large)).abs() < 3.,
+            "mixed {mixed} halves {} + {large}",
+            small / 2.
+        );
+        // Letter-spacing is the run's own, not the first run's.
+        let spaced = width(&[
+            TextRun::new("mmmm", face(14., 400, 0.)),
+            TextRun::new("mmmm", face(14., 400, 4.)),
+        ]);
+        assert!(spaced > small + 10., "spaced {spaced} small {small}");
     }
 
     #[test]
