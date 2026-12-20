@@ -10,6 +10,29 @@ use exact_scene::{flag, Font, Kind, Text, TextColour};
 use exact_windows_editor::{Edit, Field};
 use std::sync::Arc;
 
+/// A field's authored face, as the companion resolved it. The
+/// desktop resolves `family` through the plan's shipped fonts;
+/// absent, the editor keeps its plain Segoe UI face.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FaceFont {
+    pub family: u16,
+    pub size: f32,
+    pub weight: u16,
+    pub italic: bool,
+    pub line_height: Option<f32>,
+    pub spacing: f32,
+}
+
+impl FaceFont {
+    /// The line pitch in points: the authored line-height, else
+    /// the plain editor's ratio at the authored size.
+    pub fn pitch(&self) -> f32 {
+        self.line_height
+            .filter(|h| h.is_finite() && *h > 0.)
+            .unwrap_or(self.size * 22. / 16.)
+    }
+}
+
 #[derive(Clone)]
 pub struct Face {
     pub field: Field,
@@ -23,6 +46,7 @@ pub struct Face {
     pub markdown: bool,
     pub submit: bool,
     pub max_length: Option<u32>,
+    pub font: Option<FaceFont>,
     pub keyboard: Option<Keyboard>,
     pub initial: Arc<str>,
 }
@@ -113,6 +137,14 @@ pub struct Form {
 }
 
 impl FormPlan {
+    /// The plan's shipped families, for the desktop to resolve a
+    /// field's authored face into the editor. The engine measures
+    /// with its own; a missing family resolves to its Windows face.
+    #[cfg(windows)]
+    pub fn measurer(&self) -> Result<exact_windows::LabelMeasurer, String> {
+        exact_windows::LabelMeasurer::with_plan(&self.plan).map_err(|e| e.to_string())
+    }
+
     pub fn open(self, size: (u32, u32)) -> Result<Form, String> {
         let url = self.url.as_deref().unwrap_or("/");
         let conditional = !self.plan.regions.is_empty();
@@ -439,6 +471,22 @@ impl Form {
                         markdown: meta.markup_markdown,
                         submit: meta.has_submit,
                         max_length: meta.preferences.as_ref().and_then(|prefs| prefs.max_length),
+                        font: meta.paragraph.map(|paragraph| FaceFont {
+                            family: paragraph.family,
+                            size: if paragraph.size > 0. {
+                                paragraph.size
+                            } else {
+                                16.
+                            },
+                            weight: if paragraph.weight > 0 {
+                                paragraph.weight
+                            } else {
+                                400
+                            },
+                            italic: meta.font_slant != 0,
+                            line_height: paragraph.line_height,
+                            spacing: paragraph.spacing,
+                        }),
                         multiline: snap.item(node).unwrap().node.flags & flag::FIELDMULTILINE != 0,
                     });
                 }

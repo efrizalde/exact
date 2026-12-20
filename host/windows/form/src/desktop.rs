@@ -278,6 +278,7 @@ struct Window {
     outbox: RefCell<Queue>,
     received: Receiver<PaintReply>,
     children: RefCell<Rc<Children>>,
+    measure: exact_windows::LabelMeasurer,
     installing: Cell<bool>,
     #[cfg(feature = "gpu-fields")]
     device: exact_windows_editor::tsf::FieldDevice,
@@ -556,6 +557,7 @@ impl Window {
             let r = view.physical(face.area);
             field.line.set_contrast(view.contrast);
             field.set_width(face.area.w)?;
+            field.set_font(face, &self.measure)?;
             field.fit_text(view.text_scale, view.dpi, r)?;
             field.set_limit(face.max_length);
             field.revision.set(page.revision);
@@ -619,6 +621,7 @@ impl Window {
                         self.hwnd,
                         face,
                         page.revision,
+                        &self.measure,
                         #[cfg(feature = "gpu-fields")]
                         &self.device,
                     )?),
@@ -946,8 +949,10 @@ pub(super) unsafe fn run(hwnd: HWND, plan: FormPlan) -> std::result::Result<(), 
     let handle = hwnd.0 as usize;
     let (queue, rx) = Queue::channel();
     let (publish, received) = sync_channel(1);
+    let measure = plan.measurer()?;
     let window = Box::new(Window {
         hwnd,
+        measure,
         routed: plan.routed(),
         settings: TextSettings::watch(hwnd).ok(),
         shown: Cell::default(),

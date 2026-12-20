@@ -2,9 +2,10 @@ mod access;
 mod menu;
 use super::*;
 use exact_windows_editor::{
-    tsf::{Binding, EditTarget, Line, Motion, Store},
+    tsf::{Binding, EditTarget, Font, Line, Motion, Store},
     Document, Refused,
 };
+use exact_windows_form::FaceFont;
 use exact_windows_password::{Element, Focus, Password};
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 use windows::Win32::{System::Diagnostics::Debug::MessageBeep, UI::TextServices::TS_E_NOLAYOUT};
@@ -97,6 +98,8 @@ pub(super) struct Control {
     private: Option<Private>,
     access: Option<access::Access>,
     store: RefCell<ComObject<Store>>,
+    font: Cell<Option<FaceFont>>,
+    resolved: RefCell<Option<Font>>,
     multiline: bool,
     submit: bool,
     spellcheck: bool,
@@ -113,6 +116,7 @@ impl Control {
         parent: HWND,
         face: &Face,
         revision: u64,
+        measure: &exact_windows::LabelMeasurer,
         #[cfg(feature = "gpu-fields")] device: &exact_windows_editor::tsf::FieldDevice,
     ) -> Result<Self> {
         let title: Vec<_> = face.label.encode_utf16().chain([0]).collect();
@@ -165,6 +169,8 @@ impl Control {
         } else {
             Store::open(hwnd, document, face.multiline, scope)
         };
+        let resolved = Self::resolved(face.font, measure);
+        store.set_font(resolved.clone())?;
         let access = (!face.secure).then(|| access::Access::new(hwnd, face, store.clone()));
         // Decorations use the software target that owns their brushes.
         let line = if face.secure {
@@ -187,6 +193,8 @@ impl Control {
             area: Cell::default(),
             active: RefCell::default(),
             store: RefCell::new(store),
+            font: Cell::new(face.font),
+            resolved: RefCell::new(resolved),
             multiline: face.multiline,
             submit: face.submit,
             spellcheck: face.spellcheck,
@@ -210,10 +218,43 @@ impl Control {
         Ok(())
     }
 
+    /// Resolve an authored face through the plan's shipped fonts.
+    /// A missing family arrives as its Windows fallback face.
+    fn resolved(font: Option<FaceFont>, measure: &exact_windows::LabelMeasurer) -> Option<Font> {
+        font.map(|font| {
+            let (family, collection, keepalive) = measure.resolved_family(font.family);
+            Font::new(
+                &family,
+                collection,
+                keepalive,
+                font.size,
+                font.weight,
+                font.italic,
+                font.line_height,
+                font.spacing,
+            )
+        })
+    }
+
+    pub(super) fn set_font(
+        &self,
+        face: &Face,
+        measure: &exact_windows::LabelMeasurer,
+    ) -> Result<()> {
+        if self.font.get() != face.font {
+            let resolved = Self::resolved(face.font, measure);
+            self.store().set_font(resolved.clone())?;
+            self.font.set(face.font);
+            *self.resolved.borrow_mut() = resolved;
+        }
+        Ok(())
+    }
+
     pub(super) fn fit_text(&self, scale: f32, dpi: u32, area: RECT) -> Result<()> {
         // A fixed box must still show a full row between its focus borders.
         let room = (area.bottom - area.top - 4) as f32;
-        let limit = room / (22. * dpi as f32 / 96.);
+        let pitch = self.font.get().map_or(22., |font| font.pitch());
+        let limit = room / (pitch * dpi as f32 / 96.);
         self.store().set_text_scale(scale.min(limit.max(1.)))
     }
 
@@ -276,6 +317,7 @@ impl Control {
         }
         let display = private.password.borrow().display(self.hwnd)?;
         display.set_text_scale(self.store().text_scale())?;
+        display.set_font(self.resolved.borrow().clone())?;
         self.store.replace(display);
         Ok(())
     }
@@ -459,10 +501,12 @@ impl Control {
         let store = self.store();
         let text = store.text_scale() * dpi as f32 / 96.;
         let center = |height: f32| ((rect.bottom - (height * text).round() as i32) / 2).max(2);
-        content.top = match (self.multiline, store.text_scale() > 1.) {
-            (true, true) => unit(8).min(center(22.)),
-            (true, false) => unit(8),
-            (false, _) => center(21.),
+        let pitch = self.font.get().map_or(22., |font| font.pitch());
+        content.top = match (self.multiline, store.text_scale() > 1., self.font.get()) {
+            (true, true, _) => unit(8).min(center(pitch)),
+            (true, false, _) => unit(8),
+            (false, _, Some(_)) => center(pitch),
+            (false, _, None) => center(21.),
         };
         content.right -= unit(HORIZONTAL_PADDING);
         content.bottom -= if self.multiline { content.top } else { 2 };
