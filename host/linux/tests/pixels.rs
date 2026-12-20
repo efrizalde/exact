@@ -658,3 +658,86 @@ fn an_indeterminate_progress_paints_dots_not_a_white_box() {
     assert!(bar.contains(&0xffff_ffff), "the valued track stays plain");
     assert!(bar.contains(&0xff00_0000), "the valued bar fills in ink");
 }
+
+/// A native painter is offered each field in its authored face,
+/// placeholder included, with the caret and selection it must
+/// measure in that face. Declining is the bitmap strike's field.
+#[test]
+fn a_native_painter_is_offered_the_field_in_its_authored_face() {
+    use exact_linux::paint::{Effect, Field, FieldStyle, Native, Quad, View};
+
+    #[derive(Default)]
+    struct Capture {
+        fields: Vec<(String, FieldStyle, Option<usize>, Option<(usize, usize)>)>,
+    }
+    impl Native for Capture {
+        fn field(
+            &mut self,
+            _view: &View<'_>,
+            _frame: &mut Frame,
+            field: Field<'_>,
+            _batch: &mut Option<&mut Vec<Quad>>,
+        ) -> bool {
+            self.fields.push((
+                field.text.to_owned(),
+                field.style,
+                field.caret,
+                field.selection,
+            ));
+            true
+        }
+    }
+
+    let source = r##"component App:
+  state draft = "hello"
+  action editDraft(v: string):
+    draft = v
+  view:
+    column width=200 height=120 padding=10 gap=8:
+      textarea value=draft input=editDraft placeholder="Message" aria-label="Composer" width=160 height=44 font-size="14px" line-height="20px"
+      input aria-label="Plain" width=160 height=32
+"##;
+    let plan = contract::compile(source).unwrap();
+    let mut host: Host = Host::boot(plan, "/", (), (), (200, 120)).unwrap();
+    host.frame().unwrap();
+    let mut capture = Capture::default();
+    host.stage_native(Vec::new(), &mut capture, |_| Effect::default());
+    assert_eq!(capture.fields.len(), 2, "{:?}", capture.fields);
+    let (text, style, caret, selection) = &capture.fields[0];
+    assert_eq!(text, "hello");
+    assert_eq!(style.size, 14., "authored size reaches the field");
+    assert_eq!(style.line_height, Some(20.), "authored pitch reaches it");
+    assert_eq!(*caret, None, "an unfocused field shows no caret");
+    assert_eq!(*selection, None);
+
+    // Focus the composer, select two characters: the offer carries
+    // the caret and selection in character offsets.
+    let rect = host.presented().unwrap().controls[0].rect;
+    host.pointer_down((rect.x + 5) as f32, (rect.y + 5) as f32)
+        .unwrap();
+    host.pointer_up((rect.x + 5) as f32, (rect.y + 5) as f32)
+        .unwrap();
+    host.stroke(
+        "ArrowRight",
+        exact_linux::Held {
+            shift: true,
+            ..Default::default()
+        },
+        false,
+    )
+    .unwrap();
+    host.stroke(
+        "ArrowRight",
+        exact_linux::Held {
+            shift: true,
+            ..Default::default()
+        },
+        false,
+    )
+    .unwrap();
+    capture.fields.clear();
+    host.stage_native(Vec::new(), &mut capture, |_| Effect::default());
+    let (_, _, caret, selection) = &capture.fields[0];
+    assert_eq!(*selection, Some((0, 2)), "{:?}", capture.fields);
+    assert_eq!(*caret, Some(2));
+}

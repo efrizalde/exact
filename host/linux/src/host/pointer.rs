@@ -45,7 +45,7 @@ where
         let was_focused = self.focus.is_some() && self.focus == self.pressed;
         self.aim(self.pressed);
         if let Some(field) = self.pressed.filter(|&node| self.editable(node)) {
-            if let Some(at) = self.caret_at_point(field, x, was_focused) {
+            if let Some(at) = self.caret_at_point(field, x, y, was_focused) {
                 self.selection.insert(field, [at, at]);
                 self.stale = true;
             }
@@ -53,11 +53,12 @@ where
         self.settle()
     }
 
-    /// The character offset in `field` nearest the point `x`, as
-    /// the painter laid its text out: inside the frame's padding,
+    /// The character offset in `field` nearest the point, as the
+    /// painter laid its text out: inside the frame's padding,
     /// moved left to show the caret where the field was focused
-    /// and its text too long. A secure field measures its mask.
-    fn caret_at_point(&self, field: u32, x: f32, scrolled: bool) -> Option<u32> {
+    /// and its text too long, its line box centred in the field.
+    /// A secure field measures its mask.
+    fn caret_at_point(&self, field: u32, x: f32, y: f32, scrolled: bool) -> Option<u32> {
         let rect = self
             .presented
             .as_ref()?
@@ -84,22 +85,42 @@ where
             .map_or(shown.chars().count(), |&[_, caret]| {
                 (caret as usize).min(shown.chars().count())
             });
-        let head: String = shown.chars().take(caret).collect();
-        let end = font::width(&head) as i32 + 1;
+        // The painter's own measure: the authored face where a
+        // native painter stands, else the bitmap strike.
+        let advance = |at: usize| {
+            self.field_caret_advance(field, &shown, at)
+                .unwrap_or_else(|| {
+                    let head: String = shown.chars().take(at).collect();
+                    (font::width(&head) as f32, 0., font::LINE as f32)
+                })
+        };
+        let count = shown.chars().count();
+        let (caret_x, caret_y, caret_h) = advance(caret);
+        let end = caret_x.round() as i32 + 1;
         let left = within_x - (end + 1 - within_w).max(0) * i32::from(scrolled);
         let target = x - left as f32;
+        // The line box centres in the field, moving up only to
+        // keep a caret below the fold in view, as the painter
+        // places it; the click's line is read through that top.
+        let (_, last_y, last_h) = advance(count);
+        let total = last_y + last_h;
+        let mut top = ((rect.h as f32 - total) / 2.).max(0.);
+        if scrolled {
+            top = top.min(rect.h as f32 - 1. - (caret_y + caret_h));
+        }
+        let row = y - rect.y as f32 - top;
         let mut best = (0u32, f32::INFINITY);
-        let mut prefix = String::new();
-        for (at, character) in shown.chars().enumerate() {
-            let distance = (font::width(&prefix) as f32 - target).abs();
+        for at in 0..=count {
+            let (x, line_y, line_h) = advance(at);
+            let off_line = if (line_y..line_y + line_h).contains(&row) {
+                0.
+            } else {
+                (row - line_y).abs().min((row - line_y - line_h).abs())
+            };
+            let distance = off_line * 10_000. + (x - target).abs();
             if distance < best.1 {
                 best = (at as u32, distance);
             }
-            prefix.push(character);
-        }
-        let distance = (font::width(&prefix) as f32 - target).abs();
-        if distance < best.1 {
-            best.0 = shown.chars().count() as u32;
         }
         Some(best.0)
     }
@@ -116,7 +137,7 @@ where
         };
         self.pan_at = Some((x, y));
         if self.editable(node) && self.focus == Some(node) {
-            if let Some(at) = self.caret_at_point(node, x, true) {
+            if let Some(at) = self.caret_at_point(node, x, y, true) {
                 let anchor = self.selection.get(&node).map_or(at, |&[anchor, _]| anchor);
                 if self.selection.get(&node) != Some(&[anchor, at]) {
                     self.selection.insert(node, [anchor, at]);
