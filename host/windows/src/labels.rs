@@ -14,7 +14,7 @@ use exact_scene::{
 use fonts::Fonts;
 use std::{cell::Cell, collections::VecDeque, rc::Rc};
 use windows::{
-    core::{w, Result, HRESULT, PCWSTR},
+    core::{w, Interface, Result, HRESULT, PCWSTR},
     Win32::{
         Graphics::{
             Direct2D::{Common::*, *},
@@ -43,6 +43,12 @@ pub struct Style {
     pub space: WhiteSpace,
     /// Plan font stack index (0 = system-ui); see `fonts`.
     pub family: u16,
+    /// Authored line pitch in points; `None` is the face's natural
+    /// line height.
+    pub line_height: Option<f32>,
+    /// Authored letter-spacing: extra advance after each glyph, in
+    /// points. Zero is natural spacing.
+    pub spacing: f32,
     /// `line-clamp`: at most this many lines, the last ellipsized.
     /// Zero is unclamped.
     pub clamp: u32,
@@ -172,6 +178,35 @@ impl Measurer {
             let layout =
                 self.factory
                     .CreateTextLayout(&chars, &format, width.max(1.), height.max(1.))?;
+            if style.spacing != 0. {
+                // Letter-spacing is extra advance after each glyph
+                // cluster, as in CSS and the Pango host.
+                layout.cast::<IDWriteTextLayout1>()?.SetCharacterSpacing(
+                    0.,
+                    style.spacing,
+                    0.,
+                    DWRITE_TEXT_RANGE {
+                        startPosition: 0,
+                        length: chars.len() as u32,
+                    },
+                )?;
+            }
+            if let Some(pitch) = style.line_height.filter(|h| h.is_finite() && *h > 0.) {
+                // Uniform authored pitch. The baseline shifts by half
+                // the leading over the natural line box (CSS
+                // half-leading), so the glyphs stay centred in the
+                // authored pitch instead of hanging from its top.
+                let mut metrics = DWRITE_TEXT_METRICS::default();
+                layout.GetMetrics(&mut metrics)?;
+                let mut lines =
+                    vec![DWRITE_LINE_METRICS::default(); (metrics.lineCount as usize).max(1)];
+                let mut count = lines.len() as u32;
+                layout.GetLineMetrics(Some(&mut lines), &mut count)?;
+                if let Some(line) = lines.first() {
+                    let baseline = (line.baseline + (pitch - line.height) / 2.).max(0.);
+                    layout.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, pitch, baseline)?;
+                }
+            }
             if style.clamp > 0 {
                 // Ellipsize the last clamped line instead of
                 // painting past the measured box.
@@ -206,6 +241,15 @@ impl Measurer {
             rtl: request.paragraph.direction as u8 != 0,
             space: request.paragraph.white_space,
             family: face.font_family,
+            // The line box is at least the tallest authored pitch
+            // among the runs and the paragraph strut.
+            line_height: request
+                .runs
+                .iter()
+                .filter_map(|run| run.style.line_height)
+                .chain(request.paragraph.strut.line_height)
+                .reduce(f32::max),
+            spacing: face.letter_spacing,
             clamp: request.paragraph.line_clamp,
         };
         let width = match request.width {
@@ -311,6 +355,8 @@ impl Labels {
             rtl: paragraph.and_then(|p| p.rtl).unwrap_or(false),
             space: label.white_space,
             family: paragraph.map(|p| p.family).unwrap_or(0),
+            line_height: paragraph.and_then(|p| p.line_height),
+            spacing: paragraph.map_or(0., |p| p.spacing),
             clamp: paragraph.map_or(0, |p| p.clamp),
         };
         let rect = label.rect;
@@ -570,5 +616,93 @@ impl Native for Labels {
         for quad in &quads[start..] {
             quad.rasterize(frame);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exact_scene::text::{Paragraph, ResolvedStyle, TextRun};
+
+    fn style(line_height: Option<f32>, spacing: f32) -> Style {
+        Style {
+            size: 14.,
+            weight: 400,
+            italic: false,
+            rtl: false,
+            space: WhiteSpace::PreWrap,
+            family: 0,
+            line_height,
+            spacing,
+            clamp: 0,
+        }
+    }
+
+    fn lines(measure: &Measurer, text: &str, style: &Style) -> Vec<DWRITE_LINE_METRICS> {
+        let layout = measure.layout(text, style, (400., 400.)).unwrap();
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        unsafe { layout.GetMetrics(&mut metrics).unwrap() };
+        let mut lines = vec![DWRITE_LINE_METRICS::default(); metrics.lineCount as usize];
+        let mut count = lines.len() as u32;
+        unsafe { layout.GetLineMetrics(Some(&mut lines), &mut count).unwrap() };
+        lines
+    }
+
+    fn measured(measure: &Measurer, text: &str, line_height: Option<f32>, spacing: f32) -> Metrics {
+        let mut face = ResolvedStyle::initial();
+        face.font_size = 14.;
+        face.line_height = line_height;
+        face.letter_spacing = spacing;
+        let runs = [TextRun::new(text, face)];
+        let mut paragraph = Paragraph::initial(face);
+        paragraph.white_space = WhiteSpace::PreWrap;
+        measure
+            .metrics(&Measurement {
+                runs: &runs,
+                paragraph,
+                width: AxisOffer::Definite(400.),
+                height: AxisOffer::MaxContent,
+                exclusions: &[],
+                atoms: Default::default(),
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn authored_line_height_sets_pitch_and_measure_height() {
+        let measure = Measurer::new().unwrap();
+        let text = "one\ntwo\nthree";
+        let natural = lines(&measure, text, &style(None, 0.));
+        assert_eq!(natural.len(), 3);
+        // 14px natural pitch is well under the authored 23px.
+        assert!(natural[0].height < 21., "natural {:?}", natural[0].height);
+
+        let authored = lines(&measure, text, &style(Some(23.), 0.));
+        assert_eq!(authored.len(), 3);
+        for line in &authored {
+            assert!((line.height - 23.).abs() < 0.01, "pitch {}", line.height);
+        }
+        // Half-leading: the baseline moves down by half the extra pitch.
+        let shift = authored[0].baseline - natural[0].baseline;
+        let half = (23. - natural[0].height) / 2.;
+        assert!((shift - half).abs() < 0.6, "shift {shift} half {half}");
+
+        // Measurement agrees with paint: three authored lines are 69px,
+        // not three natural pitches.
+        assert_eq!(measured(&measure, text, Some(23.), 0.).height, 69.);
+        assert!(measured(&measure, text, None, 0.).height < 64.);
+        assert_eq!(measured(&measure, "one", Some(23.), 0.).height, 23.);
+    }
+
+    #[test]
+    fn letter_spacing_widens_advance() {
+        let measure = Measurer::new().unwrap();
+        let text = "mmmmmmmmmm";
+        let plain = measured(&measure, text, None, 0.).width;
+        let spaced = measured(&measure, text, None, 2.).width;
+        // Ten glyphs at 2px of extra advance each, give or take the
+        // trailing cluster and whole-pixel rounding.
+        let extra = spaced - plain;
+        assert!((15. ..=21.).contains(&extra), "extra {extra}");
     }
 }

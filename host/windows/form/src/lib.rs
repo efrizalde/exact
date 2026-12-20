@@ -65,6 +65,8 @@ impl Label {
                 WhiteSpace::Pre
             },
             family: 0,
+            line_height: None,
+            spacing: 0.,
             clamp: 0,
         }
     }

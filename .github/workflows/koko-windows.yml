@@ -49,10 +49,10 @@ jobs:
         run: "cargo test --locked -p exact-windows --lib bundle::"
       - name: End list, percentage row insets, decorations
         run: "cargo test --locked -p exact-windows --lib list_decoration_tests"
-      - name: Plan fonts load into a DirectWrite collection
+      - name: DirectWrite labels: plan fonts, authored line-height and letter-spacing
         env:
           EXACT_WINDOWS_FONTS: ${{ github.workspace }}\web\tests\fixtures
-        run: "cargo test --locked -p exact-windows --features directwrite --lib labels::fonts"
+        run: "cargo test --locked -p exact-windows --features directwrite --lib labels::"
       - name: Announced topics cross the logic ABI
         run: "cargo test --locked -p exact-logic-abi an_announced_topic"
       - name: File body and deadline cross the logic ABI
