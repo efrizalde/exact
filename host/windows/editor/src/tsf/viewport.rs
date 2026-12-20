@@ -711,10 +711,12 @@ impl Layout {
         let Ok(p) = self.paragraph(point) else {
             return Ok(None);
         };
-        let (x, y, hit) = p.position(point, self.trailing)?;
+        let (x, y, _hit) = p.position(point, self.trailing)?;
         let y = p.row_top(y, self.pitch);
         let bottom = (self.bounds.bottom - self.bounds.top) as f32;
-        Ok((y + hit.height > 0. && y < bottom).then_some((x, y, hit.height)))
+        // The hit height is the face's natural line box; the caret
+        // spans the pitch row it stands in.
+        Ok((y + self.pitch > 0. && y < bottom).then_some((x, y, self.pitch)))
     }
 
     // Remember one text position across the entire resize. Sampling
