@@ -171,13 +171,27 @@ impl Paragraph {
         )
     }
 
+    // Hit tops sit at the glyph box, half-leading below the row
+    // top when an authored pitch centres the face in it. Caret and
+    // selection span the pitch row, so snap to its top.
+    fn row_top(&self, y: f32, pitch: f32) -> f32 {
+        self.y + ((y - self.y) / pitch).round() * pitch
+    }
+
     fn boxes(&self, at: &Range<usize>, view: &Layout, rects: &mut Vec<RECT>) -> Result<bool> {
         let (hits, clipped) = self.runs(at, view)?;
-        rects.extend(hits.into_iter().map(|h| RECT {
-            left: h.left.floor() as i32,
-            top: h.top.floor() as i32,
-            right: (h.left + h.width).ceil() as i32,
-            bottom: (h.top + h.height).ceil() as i32,
+        rects.extend(hits.into_iter().map(|h| {
+            let top = if view.wrap_width.is_some() {
+                self.row_top(h.top, view.pitch)
+            } else {
+                h.top
+            };
+            RECT {
+                left: h.left.floor() as i32,
+                top: top.floor() as i32,
+                right: (h.left + h.width).ceil() as i32,
+                bottom: (top + h.height).ceil() as i32,
+            }
         }));
         if self.next > self.end() && at.start < self.next && at.end > self.end() {
             let (x, y, hit) = self.position(self.end(), false)?;
@@ -698,6 +712,7 @@ impl Layout {
             return Ok(None);
         };
         let (x, y, hit) = p.position(point, self.trailing)?;
+        let y = p.row_top(y, self.pitch);
         let bottom = (self.bounds.bottom - self.bounds.top) as f32;
         Ok((y + hit.height > 0. && y < bottom).then_some((x, y, hit.height)))
     }
