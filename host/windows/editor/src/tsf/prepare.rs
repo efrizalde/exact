@@ -16,7 +16,7 @@ use windows::Win32::{
     Graphics::{Direct2D::ID2D1SolidColorBrush, DirectWrite::*, Gdi::InvalidateRect},
     UI::TextServices::TS_E_NOLAYOUT,
 };
-use windows_core::Result;
+use windows_core::{Interface, Result};
 
 pub(super) const SAVED_UNITS: usize = 131_072;
 
@@ -32,10 +32,24 @@ pub(super) fn layout(
     effects: Effects,
     interactive: bool,
     stop: Option<&Arc<AtomicBool>>,
+    spacing: f32,
 ) -> Result<Shape> {
     let boundary = |i| i <= text.len() && !matches!(text.get(i), Some(0xdc00..=0xdfff));
     unsafe {
         let layout = factory.CreateTextLayout(text, format, width, f32::MAX)?;
+        if spacing != 0. && !text.is_empty() {
+            // Authored letter-spacing: extra advance after each
+            // glyph cluster, as in CSS.
+            layout.cast::<IDWriteTextLayout1>()?.SetCharacterSpacing(
+                0.,
+                spacing,
+                0.,
+                DWRITE_TEXT_RANGE {
+                    startPosition: 0,
+                    length: text.len() as u32,
+                },
+            )?;
+        }
         for (span, brush) in effects.as_deref().unwrap_or_default() {
             if span.range.is_empty() || !boundary(span.range.start) || !boundary(span.range.end) {
                 return Err(E_INVALIDARG.into());
@@ -77,6 +91,7 @@ pub(super) struct Request {
     pub number: usize,
     pub text: Rope,
     pub format: IDWriteTextFormat,
+    pub spacing: f32,
     pub effects: Effects,
 }
 
@@ -105,6 +120,7 @@ impl Request {
             self.effects.clone(),
             true,
             stop,
+            self.spacing,
         )
     }
 }

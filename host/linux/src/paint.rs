@@ -14,7 +14,9 @@ use exact_scene::{flag, state, Authored, ClipRect, Font, Heading, Kind, Paint, P
 use exact_scene::{Snapshot, Text, TextColour, TextStyle};
 use std::collections::HashMap;
 
+mod field;
 mod offsets;
+pub use field::{Field, FieldAdvance, FieldSpan, FieldStyle};
 pub use offsets::Effects;
 
 /// The display's ground and ink, and the pair a disabled control is drawn in.
@@ -283,6 +285,20 @@ pub trait Native {
         _view: &View<'_>,
         _frame: &mut Frame,
         _label: Label<'_>,
+        _batch: &mut Option<&mut Vec<Quad>>,
+    ) -> bool {
+        false
+    }
+
+    /// A native painter may take a field's text, caret, selection,
+    /// and composition in the authored face. The ground and frame
+    /// are already painted and the batch already finished, so the
+    /// field paints straight into the frame in paint order.
+    fn field(
+        &mut self,
+        _view: &View<'_>,
+        _frame: &mut Frame,
+        _field: Field<'_>,
         _batch: &mut Option<&mut Vec<Quad>>,
     ) -> bool {
         false
@@ -1213,12 +1229,68 @@ fn face<const HARDWARE: bool>(
                     (false, false) => (value.to_string(), ink),
                 },
             };
-            let within = rect.inset([1, 1 + FIELD_PAD, 1, 1 + FIELD_PAD]);
-            let inside = clip.within(within);
             // The caret sits after the composition, else at the
             // selection's moving end, or the text's end where no
-            // selection was set; a text too long for the field is
-            // moved left to show it.
+            // selection was set.
+            let caret_at = caret.then(|| match composition {
+                Some(composing) => sel_start + composing.chars().count(),
+                None if value.is_empty() => 0,
+                None => view
+                    .caret_at
+                    .map_or(shown.chars().count(), |at| at.min(shown.chars().count())),
+            });
+            // Decoration spans paint over the field ground and under
+            // its text. Offsets are UTF-16 units into the value as
+            // shown; marks follow the authored ground's scheme, and
+            // over the host's plain white ground stay on its light
+            // side.
+            let spans: &[exact_core_engine::DecorationSpan] = match meta {
+                Some(meta) if !value.is_empty() && !meta.secure && composition.is_none() => {
+                    &meta.decorations
+                }
+                _ => &[],
+            };
+            let side = usize::from(authored_ground && styled.is_some_and(|styled| styled.dark));
+            let resolved: Vec<FieldSpan> = spans
+                .iter()
+                .map(|span| FieldSpan {
+                    start: span.start,
+                    end: span.end,
+                    background: span.background.map(|pair| faded(pair[side], alpha)),
+                    color: span.color.map(|pair| faded(pair[side], alpha)),
+                    underline: span.underline,
+                    strike: span.strike,
+                })
+                .collect();
+            // A native painter takes the whole field in its authored
+            // face; declining leaves the bitmap strike below.
+            if native.field(
+                view,
+                frame,
+                Field {
+                    id,
+                    text: &shown,
+                    rect: bounds,
+                    clip: layout_clip,
+                    ink: colour,
+                    style: FieldStyle::of(meta),
+                    caret: caret_at,
+                    caret_ink: ink,
+                    selection: (composition.is_none() && sel_start < sel_end)
+                        .then_some((sel_start, sel_end)),
+                    selection_ink: faded(0xbdd7_ffff, alpha),
+                    composition: composition
+                        .map(|composing| (sel_start, sel_start + composing.chars().count())),
+                    spans: &resolved,
+                },
+                batch,
+            ) {
+                return corners;
+            }
+            let within = rect.inset([1, 1 + FIELD_PAD, 1, 1 + FIELD_PAD]);
+            let inside = clip.within(within);
+            // A text too long for the field is moved left to show
+            // its caret.
             let end = match value.is_empty() && composition.is_none() {
                 true => 0,
                 false => {
@@ -1263,17 +1335,6 @@ fn face<const HARDWARE: bool>(
                     frame.fill(rect, SQUARE, inside, faded(0xbdd7_ffff, alpha));
                 }
             }
-            // Fork slice (koko-windows-host): decoration spans
-            // paint over the field ground and under its text:
-            // the span's background, then its text in the span's
-            // colour, with any underline or strike. Offsets are
-            // UTF-16 units into the value as shown.
-            let spans: &[exact_core_engine::DecorationSpan] = match meta {
-                Some(meta) if !value.is_empty() && !meta.secure && composition.is_none() => {
-                    &meta.decorations
-                }
-                _ => &[],
-            };
             let span_box = |span: &exact_core_engine::DecorationSpan| {
                 let mut units = 0u32;
                 let (mut from, mut to) = (None, None);
@@ -1298,9 +1359,6 @@ fn face<const HARDWARE: bool>(
                     )
                 })
             };
-            // Marks follow the authored ground's scheme; over the
-            // host's plain white ground they stay on the light side.
-            let side = usize::from(authored_ground && styled.is_some_and(|styled| styled.dark));
             for span in spans {
                 if let (Some(background), Some((x, w, _))) =
                     (span.background.map(|pair| pair[side]), span_box(span))

@@ -30,6 +30,7 @@ fn seeded_undo_during_cancellation_requires_a_new_reply() -> Result<()> {
         number,
         text: text.clone(),
         format: format.clone(),
+        spacing: 0.,
         effects: None,
     };
     let submit = |revision| {
@@ -136,6 +137,7 @@ fn seeded_decorated_worker_keeps_native_font_runs() -> Result<()> {
                 effects.clone(),
                 interactive,
                 interactive.then_some(&stop),
+                0.,
             )
         };
         let (native, ..) = shape(false)?;
@@ -173,6 +175,7 @@ fn seeded_shared_paragraph_still_checks_its_styles() -> Result<()> {
         number: 0,
         text: source.line(0).into(),
         format: super::field_format(&factory)?,
+        spacing: 0.,
         effects: None,
     };
     let mut next = request.clone();

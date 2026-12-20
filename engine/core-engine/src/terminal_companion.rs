@@ -114,6 +114,7 @@ fn presentation<const SPARSE: bool>(
     row: &TextNode,
     style: &exact_core::style_ir::ComputedStyle,
     meta: &mut TerminalNodeMeta,
+    field: bool,
 ) {
     use exact_core::style_ir::literal::{scroll_snap_align_along, scroll_snap_type_axes};
     let snap = style.snap();
@@ -133,7 +134,9 @@ fn presentation<const SPARSE: bool>(
     meta.text_decoration_line = style.text_decoration_line();
     meta.white_space = style.white_space();
     meta.text_overflow = style.text_overflow();
-    if let Some(layout) = row.layout.filter(|_| !SPARSE || row.text != "") {
+    // A field's face stands even while its value is empty: the
+    // placeholder and the caret are painted in it.
+    if let Some(layout) = row.layout.filter(|_| !SPARSE || field || row.text != "") {
         let text = layout.text;
         let size = text.size(layout.font_size);
         let typo = style.measurement_typography().unwrap_or_default();
@@ -518,7 +521,15 @@ where
             }
             if let Some(style) = reader.computed_style(row.id) {
                 let mut next = TerminalNodeMeta::default();
-                presentation::<SPARSE>(session.core(), row, &style, &mut next);
+                // A field keeps its paragraph facts while empty, as
+                // the previous companion recorded them.
+                presentation::<SPARSE>(
+                    session.core(),
+                    row,
+                    &style,
+                    &mut next,
+                    prev.paragraph.is_some(),
+                );
                 if next.paragraph != prev.paragraph
                     || next.snap != prev.snap
                     || next.sticky != prev.sticky
@@ -1249,7 +1260,13 @@ where
             if let Some(style) = reader.computed_style(slot_id) {
                 meta.border_style = style.border_style;
                 meta.opacity = style.opacity();
-                presentation::<SPARSE>(session.core(), &row, &style, &mut meta);
+                presentation::<SPARSE>(
+                    session.core(),
+                    &row,
+                    &style,
+                    &mut meta,
+                    exact_scene::Kind::of(item.node.kind) == Some(exact_scene::Kind::Field),
+                );
             }
             let paint =
                 site_info.and_then(|(_, site)| reader.paint(site.declaration, &row, box_size));

@@ -1,4 +1,5 @@
 //! DirectWrite layout for software and device painting (LLP 1197 D3–D4).
+mod field;
 mod fonts;
 #[cfg(feature = "quads")]
 pub mod hardware;
@@ -12,7 +13,11 @@ use exact_scene::{
     Metrics, TextStyle,
 };
 use fonts::Fonts;
-use std::{cell::Cell, collections::VecDeque, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    rc::Rc,
+};
 use windows::{
     core::{w, Interface, Result, HRESULT, PCWSTR},
     Win32::{
@@ -32,6 +37,8 @@ pub struct Measurer {
     factory: IDWriteFactory,
     fonts: Rc<Fonts>,
     failure: Rc<Cell<Option<HRESULT>>>,
+    /// The last field layout a caret was measured in.
+    caret_cache: Rc<RefCell<Option<(String, display::paint::FieldStyle, IDWriteTextLayout)>>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -173,6 +180,7 @@ impl Measurer {
             factory: unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? },
             fonts: Rc::new(Fonts::system()),
             failure: Rc::default(),
+            caret_cache: Rc::default(),
         })
     }
 
@@ -185,6 +193,7 @@ impl Measurer {
             fonts: Rc::new(Fonts::load(&factory, plan)),
             factory,
             failure: Rc::default(),
+            caret_cache: Rc::default(),
         })
     }
 
@@ -195,6 +204,7 @@ impl Measurer {
             fonts: Rc::new(Fonts::from_dirs(&factory, Some(plan), dirs)),
             factory,
             failure: Rc::default(),
+            caret_cache: Rc::default(),
         })
     }
 
@@ -697,6 +707,20 @@ impl Native for Labels {
             self.measure.failure.set(Some(e.code()));
         }
         true
+    }
+
+    fn field(
+        &mut self,
+        _view: &View<'_>,
+        frame: &mut Frame,
+        field: display::paint::Field<'_>,
+        batch: &mut Option<&mut Vec<Quad>>,
+    ) -> bool {
+        // The shared painter finishes the batch before a field's
+        // ground, so the field paints into the frame in order. A
+        // layout that cannot be made declines to the bitmap field
+        // rather than refusing the frame.
+        batch.is_none() && self.paint_field(frame, field).is_ok()
     }
 
     fn pending(&self) -> bool {

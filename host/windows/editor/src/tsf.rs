@@ -4,6 +4,8 @@ mod conversion;
 pub use conversion::CompositionEvent;
 mod edge;
 mod fallback;
+mod font;
+pub use font::Font;
 mod history;
 use history::{History, Kind, State};
 mod line;
@@ -126,6 +128,7 @@ mod object {
         pub(super) multiline: bool,
         pub(super) wrap_dips: Cell<Option<i32>>,
         pub(super) text_scale: Cell<f32>,
+        pub(super) font: RefCell<Option<Font>>,
         pub(super) column: Cell<Option<f32>>,
         pub(super) trailing: Cell<bool>,
         pub(super) reveal: Cell<Reveal>,
@@ -222,6 +225,7 @@ impl Store {
             read_only,
             wrap_dips: Cell::default(),
             text_scale: Cell::new(1.),
+            font: RefCell::default(),
             column: Cell::default(),
             trailing: Cell::default(),
             reveal: Cell::default(),
@@ -330,6 +334,24 @@ impl Store {
         if self.text_scale.get() != factor {
             self.request_repaint()?;
             self.text_scale.set(factor);
+            self.column.take();
+            self.invalidate_layout();
+        }
+        Ok(())
+    }
+
+    /// The authored face, where the plan gave the field one.
+    pub fn font(&self) -> Option<Font> {
+        self.font.borrow().clone()
+    }
+
+    /// Install the field's authored face. Layout, caret, selection,
+    /// and composition measure in it from the next paint; clearing
+    /// it returns to the plain Segoe UI editor.
+    pub fn set_font(&self, font: Option<Font>) -> Result<()> {
+        if *self.font.borrow() != font {
+            self.request_repaint()?;
+            *self.font.borrow_mut() = font;
             self.column.take();
             self.invalidate_layout();
         }

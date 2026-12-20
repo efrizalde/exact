@@ -286,6 +286,9 @@ pub struct Host<
     /// range between them. Absent means the caret is at the
     /// text's end with nothing selected.
     selection: HashMap<u32, [u32; 2]>,
+    /// The caret advance in a field's authored face, where a native
+    /// painter measures it; absent, the bitmap strike measures.
+    advance: Option<crate::paint::FieldAdvance>,
     /// The IME composition in progress: its field and the
     /// not-yet-committed string painted over the selection.
     /// Committing inserts it; cancelling drops it. The field's
@@ -1083,6 +1086,27 @@ where
             self.settle()?;
         }
         Ok(())
+    }
+
+    /// Measure field carets in the authored face a native painter
+    /// paints, so a click and the IME window land where the glyphs
+    /// stand instead of where the bitmap strike would put them.
+    pub fn field_advance_with(&mut self, advance: crate::paint::FieldAdvance) {
+        self.advance = Some(advance);
+    }
+
+    /// The caret's place in `node`'s authored face (x, line top,
+    /// line height), where a native measure stands.
+    pub fn field_caret_advance(
+        &self,
+        node: u32,
+        text: &str,
+        at: usize,
+    ) -> Option<(f32, f32, f32)> {
+        let advance = self.advance.as_ref()?;
+        let style = crate::paint::FieldStyle::of(self.companion.nodes.get(&node));
+        advance(text, at, style)
+            .filter(|(x, y, h)| x.is_finite() && y.is_finite() && h.is_finite() && *h > 0.)
     }
 
     /// A native editor sees the same outstanding draft as a painted field.

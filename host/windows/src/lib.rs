@@ -475,6 +475,15 @@ impl Display {
             move || engine_wake(),
             platform,
         )?;
+        // Field carets measure in the authored face the labels
+        // paint, so clicks and the IME window follow the glyphs.
+        #[cfg(all(windows, feature = "directwrite"))]
+        if let Some(labels) = &labels {
+            let measure = labels.measure.clone();
+            host.field_advance_with(Box::new(move |text, at, style| {
+                measure.caret_pos(text, at, style)
+            }));
+        }
         let image_wake = wake.clone();
         host.wake_with(Box::new(move || wake()));
         // Fork slice (images): decode data:/symbol: image sources
@@ -839,18 +848,57 @@ fn dispatch_frame<
             let scale = |at: i32, shown: u32, frame: u32| {
                 (at as f32 * shown as f32 / frame.max(1) as f32) as i32
             };
-            let text = host.field_text(field);
-            let at = host
-                .selection(field)
-                .map_or(text.chars().count(), |[_, end]| end as usize);
-            let head: String = text.chars().take(at).collect();
+            let text = host.field_text(field).to_owned();
+            let selection = host.selection(field);
+            // The caret stands after a standing composition, in the
+            // text as painted; else at the selection's moving end.
+            let (shown, at) = match host.composition(field) {
+                Some(composing) => {
+                    let start = selection.map_or(text.chars().count(), |[start, _]| start as usize);
+                    let end = selection.map_or(start, |[_, end]| end as usize);
+                    let mut shown: String = text.chars().take(start).collect();
+                    shown.push_str(composing);
+                    shown.extend(text.chars().skip(end));
+                    (shown, start + composing.chars().count())
+                }
+                None => {
+                    let at = selection.map_or(text.chars().count(), |[_, end]| end as usize);
+                    (text, at)
+                }
+            };
+            // The authored face where a native painter stands, else
+            // the bitmap strike the field paints in. The caret
+            // stands where the painter put it: scrolled left to
+            // show it, its line box centred in the field.
+            let count = shown.chars().count();
+            let place = |at: usize| {
+                host.field_caret_advance(field, &shown, at)
+                    .unwrap_or_else(|| {
+                        let head: String = shown.chars().take(at).collect();
+                        (
+                            display::font::width(&head) as f32,
+                            0.,
+                            display::font::LINE as f32,
+                        )
+                    })
+            };
+            let (caret_x, caret_y, caret_h) = place(at);
+            let (_, last_y, last_h) = place(count);
+            let top = ((rect.h as f32 - (last_y + last_h)) / 2.)
+                .max(0.)
+                .min(rect.h as f32 - 1. - (caret_y + caret_h));
+            let scroll = (caret_x + 2. - (rect.w - 8).max(0) as f32).max(0.);
             view.targets.set_caret(
                 scale(
-                    rect.x + 4 + display::font::width(&head) as i32,
+                    rect.x + 4 + (caret_x - scroll).round() as i32,
                     view.shown.0,
                     width,
                 ),
-                scale(rect.y + rect.h, view.shown.1, height),
+                scale(
+                    rect.y + (top + caret_y + caret_h).round() as i32,
+                    view.shown.1,
+                    height,
+                ),
             );
         }
     }
