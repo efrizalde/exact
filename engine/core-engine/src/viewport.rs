@@ -1031,6 +1031,17 @@ pub(super) fn measure_points<const SELECT: u32>(
                     ));
                 }
                 let text = &displayed[byte_at(start)..byte_at(end)];
+                // An inline-code chip's side padding (6pt at a
+                // 14pt prose size) is in the advance, as the
+                // Windows label painter lays it out (leading on
+                // the first glyph, trailing on the last); here
+                // the same total rides as letter-spacing over
+                // the span, which is all a wrap decision needs.
+                let chip_spacing = if span.code && end > start {
+                    style.font_size * 6. / 7. / (end - start) as f32
+                } else {
+                    0.
+                };
                 parts.push(TextRun::new(
                     hyphens.shown(alloc::borrow::Cow::Owned(text.into())),
                     TextStyle {
@@ -1042,6 +1053,7 @@ pub(super) fn measure_points<const SELECT: u32>(
                             style.font_style
                         },
                         font_family: if span.mono { 6 } else { style.font_family },
+                        letter_spacing: style.letter_spacing + chip_spacing,
                         ..style
                     },
                 ));

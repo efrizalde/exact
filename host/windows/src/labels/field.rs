@@ -27,6 +27,7 @@ fn label_style(field: &FieldStyle) -> Style {
         family: field.family,
         line_height: field.line_height,
         spacing: field.spacing,
+        leading: 0.,
         clamp: 0,
     }
 }

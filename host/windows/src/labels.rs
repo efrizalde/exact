@@ -60,6 +60,10 @@ pub struct Style {
     /// Authored letter-spacing: extra advance after each glyph, in
     /// points. Zero is natural spacing.
     pub spacing: f32,
+    /// Extra advance before each glyph, in points. Only the first
+    /// glyph of an inline-code span carries it: the chip's left
+    /// padding, in the advance so wrap and paint agree.
+    pub leading: f32,
     /// `line-clamp`: at most this many lines, the last ellipsized.
     /// Zero is unclamped.
     pub clamp: u32,
@@ -391,9 +395,9 @@ impl Measurer {
                 if run.strike {
                     layout.SetStrikethrough(true, range)?;
                 }
-                if run.spacing != 0. {
+                if run.spacing != 0. || run.leading != 0. {
                     layout.cast::<IDWriteTextLayout1>()?.SetCharacterSpacing(
-                        0.,
+                        run.leading,
                         run.spacing,
                         0.,
                         range,
@@ -467,6 +471,7 @@ impl Measurer {
                 .chain(request.paragraph.strut.line_height)
                 .reduce(f32::max),
             spacing: face.letter_spacing,
+            leading: 0.,
             clamp: request.paragraph.line_clamp,
         };
         let width = match request.width {
@@ -627,6 +632,7 @@ impl Labels {
             family: paragraph.map(|p| p.family).unwrap_or(0),
             line_height: paragraph.and_then(|p| p.line_height),
             spacing: paragraph.map_or(0., |p| p.spacing),
+            leading: 0.,
             clamp: paragraph.map_or(0, |p| p.clamp),
         };
         let rect = label.rect;
@@ -645,21 +651,68 @@ impl Labels {
         // painted here.
         let spans: &[exact_core_engine::MarkdownSpan] = meta.map_or(&[], |m| &m.markdown_spans);
         let parts = split_markdown_spans(label.text, spans);
-        let runs: Vec<(&str, Style)> = parts
-            .iter()
-            .map(|(text, span)| {
-                let run = span.as_ref().map_or(style, |span| Style {
-                    size: style.size * span.scale,
-                    weight: if span.bold { 700 } else { style.weight },
-                    italic: style.italic || span.italic,
-                    underline: span.link,
-                    strike: span.strike,
-                    family: if span.mono { 6 } else { style.family },
-                    ..style
-                });
-                (*text, run)
-            })
-            .collect();
+        // The inline-code chip's side padding (6pt at a 14pt prose
+        // size, the reader's) rides in the advance: leading on the
+        // span's first glyph, trailing on its last, so the wrap
+        // measure chose is the wrap painted and following prose
+        // clears the chip. Measure adds the same total as
+        // letter-spacing over the span (core-engine viewport).
+        let chip_pad = style.size * 3. / 7.;
+        let mut runs: Vec<(&str, Style)> = Vec::new();
+        let mut run_parts: Vec<usize> = Vec::new();
+        for (index, (text, span)) in parts.iter().enumerate() {
+            let run = span.as_ref().map_or(style, |span| Style {
+                size: style.size * span.scale,
+                weight: if span.bold { 700 } else { style.weight },
+                italic: style.italic || span.italic,
+                underline: span.link,
+                strike: span.strike,
+                family: if span.mono { 6 } else { style.family },
+                ..style
+            });
+            let code = span.as_ref().is_some_and(|span| span.code);
+            let mut bounds = text.char_indices().map(|(at, _)| at);
+            let first_end = bounds.nth(1).unwrap_or(text.len());
+            let last_start = text.char_indices().last().map_or(0, |(at, _)| at);
+            if code && !text.is_empty() && first_end <= last_start {
+                if first_end == text.len() {
+                    // One glyph carries both pads.
+                    runs.push((
+                        text,
+                        Style {
+                            leading: chip_pad,
+                            spacing: run.spacing + chip_pad,
+                            ..run
+                        },
+                    ));
+                    run_parts.push(index);
+                } else {
+                    runs.push((
+                        &text[..first_end],
+                        Style {
+                            leading: chip_pad,
+                            ..run
+                        },
+                    ));
+                    run_parts.push(index);
+                    if first_end < last_start {
+                        runs.push((&text[first_end..last_start], run));
+                        run_parts.push(index);
+                    }
+                    runs.push((
+                        &text[last_start..],
+                        Style {
+                            spacing: run.spacing + chip_pad,
+                            ..run
+                        },
+                    ));
+                    run_parts.push(index);
+                }
+            } else {
+                runs.push((text, run));
+                run_parts.push(index);
+            }
+        }
         let (chars, ranges) = content_runs(&runs, style.space);
         // The same layout may still be in a displayed text layer. Set its
         // alignments only on a miss. Every paint recomputes origin and clip.
@@ -720,7 +773,45 @@ impl Labels {
             let mut links = Vec::new();
             let mut muted = Vec::new();
             if !spans.is_empty() {
-                for &(start, length, _, part) in &ranges {
+                // A code span's runs split for its chip padding;
+                // its chip is one rect over the whole span extent.
+                let mut code_extents: Vec<(usize, u32, u32)> = Vec::new();
+                for &(start, length, _, run) in &ranges {
+                    let part = run_parts[run];
+                    if parts
+                        .get(part)
+                        .and_then(|(_, span)| span.as_ref())
+                        .is_some_and(|span| span.code)
+                    {
+                        match code_extents.iter_mut().find(|(at, _, _)| *at == part) {
+                            Some((_, from, to)) => {
+                                *from = (*from).min(start);
+                                *to = (*to).max(start + length);
+                            }
+                            None => code_extents.push((part, start, start + length)),
+                        }
+                    }
+                }
+                for &(_, from, to) in &code_extents {
+                    for hit in field::range(&layout, from, to)? {
+                        // The hit extent carries the chip padding
+                        // advance; the ground is borderless in the
+                        // reader, 19pt tall at a 14pt prose size,
+                        // centred in the line box.
+                        let height = (style.size * 19. / 14.).min(hit.height);
+                        let chip = Rect {
+                            x: rect.x + (hit.left * sx).round() as i32,
+                            y: rect.y
+                                + ((hit.top + (hit.height - height) / 2.) * sy).round() as i32,
+                            w: (hit.width * sx).round() as i32,
+                            h: (height * sy).round() as i32,
+                        };
+                        let alpha = |a: u32| (label.ink & !255) | (a * (label.ink & 255) / 255);
+                        chips.push((chip, alpha(10), alpha(0)));
+                    }
+                }
+                for &(start, length, _, run) in &ranges {
+                    let part = run_parts[run];
                     let Some(span) = parts.get(part).and_then(|(_, span)| span.as_ref()) else {
                         continue;
                     };
@@ -736,18 +827,6 @@ impl Labels {
                         continue;
                     }
                     for hit in field::range(&layout, start, start + length)? {
-                        if span.code {
-                            let height = (style.size * span.scale * 1.42).min(hit.height);
-                            let chip = Rect {
-                                x: rect.x + ((hit.left - 3.) * sx).round() as i32,
-                                y: rect.y
-                                    + ((hit.top + (hit.height - height) / 2.) * sy).round() as i32,
-                                w: ((hit.width + 6.) * sx).round() as i32,
-                                h: (height * sy).round() as i32,
-                            };
-                            let alpha = |a: u32| (label.ink & !255) | (a * (label.ink & 255) / 255);
-                            chips.push((chip, alpha(10), alpha(18)));
-                        }
                         let line = Rect {
                             x: rect.x + ((hit.left - 1.) * sx).round() as i32,
                             y: rect.y + (hit.top * sy).round() as i32,
@@ -789,9 +868,11 @@ impl Labels {
 
     fn paint(&mut self, frame: &mut Frame, ink: &Ink) -> Result<()> {
         for &(chip, ground, border) in &ink.chips {
-            let radii = [(4, 4); 4];
+            let radii = [(3, 3); 4];
             frame.fill(chip, radii, ink.clip, ground);
-            frame.border(chip, radii, [1; 4], [border; 4], ink.clip);
+            if border & 255 != 0 {
+                frame.border(chip, radii, [1; 4], [border; 4], ink.clip);
+            }
         }
         if self.software.is_none() {
             self.software = Some(Software::new()?);
@@ -1065,6 +1146,7 @@ mod tests {
             family: 0,
             line_height,
             spacing,
+            leading: 0.,
             clamp: 0,
         }
     }
@@ -1420,6 +1502,68 @@ mod tests {
             .map(|(start, length, run, _)| (*start, *length, run.strike))
             .collect();
         assert_eq!(flags, [(0, 4, true), (4, 1, false), (5, 4, false)]);
+    }
+
+    #[test]
+    fn inline_code_chip_padding_rides_in_the_advance() {
+        // The runs prepare builds for a code span: leading pad on
+        // the first glyph, trailing on the last (6pt each at a
+        // 14pt prose size). The line widens by both pads, and the
+        // span's hit extent is the chip rect: it starts where the
+        // preceding prose ends and covers pads and glyphs.
+        let measure = Measurer::new().unwrap();
+        let plain = style(None, 0.);
+        let code = Style {
+            size: plain.size * 0.92,
+            family: 6,
+            ..plain
+        };
+        let pad = plain.size * 3. / 7.;
+        let width = |runs: &[(&str, Style)]| {
+            let (chars, ranges) = content_runs(runs, WhiteSpace::PreWrap);
+            let layout = measure
+                .layout_chars(&chars, &plain, (400., 400.), &ranges)
+                .unwrap();
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            unsafe { layout.GetMetrics(&mut metrics).unwrap() };
+            (layout, metrics.width)
+        };
+        let (_, bare) = width(&[("a ", plain), ("code", code), (" b", plain)]);
+        let (layout, padded) = width(&[
+            ("a ", plain),
+            (
+                "c",
+                Style {
+                    leading: pad,
+                    ..code
+                },
+            ),
+            ("od", code),
+            (
+                "e",
+                Style {
+                    spacing: pad,
+                    ..code
+                },
+            ),
+            (" b", plain),
+        ]);
+        let extra = padded - bare;
+        assert!((extra - 2. * pad).abs() < 1.5, "extra {extra} pads {}", 2. * pad);
+        let hits = field::range(&layout, 2, 6).unwrap();
+        assert_eq!(hits.len(), 1);
+        let (_, prose) = width(&[("a ", plain)]);
+        assert!(
+            (hits[0].left - prose).abs() < 1.5,
+            "chip left {} prose end {prose}",
+            hits[0].left
+        );
+        assert!(
+            (hits[0].width - (padded - prose - (bare - prose) + 2. * pad)).abs() < 3.
+                || hits[0].width > 2. * pad,
+            "chip width {}",
+            hits[0].width
+        );
     }
 
     #[test]
