@@ -83,6 +83,7 @@ impl Label {
             weight: self.weight,
             italic: false,
             underline: false,
+            strike: false,
             rtl: false,
             space: if self.wrap {
                 WhiteSpace::PreWrap
