@@ -1155,6 +1155,24 @@ pub(super) fn markdown_text(text: &str) -> String {
         .collect()
 }
 
+/// Inline-code spans of a Markdown source, as UTF-16 ranges into the
+/// displayed text `markdown_text` returns (fork slice,
+/// koko-windows-host): the scene text is flattened, so a host that
+/// paints the chip needs the spans carried beside it.
+#[cfg(not(exact_core_no_std))]
+pub(super) fn markdown_code_spans(text: &str) -> Vec<(u32, u32)> {
+    let mut at = 0u32;
+    let mut spans = Vec::new();
+    for piece in exact_markdown::pieces(text) {
+        let len = piece.text.encode_utf16().count() as u32;
+        if piece.inline_code && len > 0 {
+            spans.push((at, at + len));
+        }
+        at += len;
+    }
+    spans
+}
+
 pub(super) fn markdown<const SELECT: u32>(
     properties: &exact_core::scene_delta::Properties,
 ) -> bool {

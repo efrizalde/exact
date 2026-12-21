@@ -188,6 +188,9 @@ pub struct TerminalNodeMeta {
     pub role_log: bool,
     pub aria_busy: bool,
     pub markup_markdown: bool,
+    /// Inline-code spans of a Markdown text, UTF-16 ranges into its
+    /// displayed text (fork slice, koko-windows-host).
+    pub markdown_code: Vec<(u32, u32)>,
     pub has_press: bool,
     pub has_hover: bool,
     pub has_pan: bool,
@@ -1199,6 +1202,10 @@ where
             meta.aria_busy = carried_bool(&row, PropId::AccessibilityBusy);
             meta.markup_markdown = carried_str(&row, PropId::Markup)
                 .is_some_and(|m| m.eq_ignore_ascii_case("markdown"));
+            #[cfg(not(exact_core_no_std))]
+            if meta.markup_markdown {
+                meta.markdown_code = row.text.with_str(crate::carried::markdown_code_spans);
+            }
             let role_tokens = string(&row, StringProperty::RoleTokens);
             meta.role_log = row.properties.role() == Some(exact_scene::Role::Log as u32)
                 || role_tokens

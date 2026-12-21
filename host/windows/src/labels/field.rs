@@ -47,7 +47,11 @@ fn position(layout: &IDWriteTextLayout, at: u32) -> Result<(f32, f32, f32)> {
 }
 
 /// One rectangle per visual line a range covers.
-fn range(layout: &IDWriteTextLayout, from: u32, to: u32) -> Result<Vec<DWRITE_HIT_TEST_METRICS>> {
+pub(super) fn range(
+    layout: &IDWriteTextLayout,
+    from: u32,
+    to: u32,
+) -> Result<Vec<DWRITE_HIT_TEST_METRICS>> {
     if from >= to {
         return Ok(Vec::new());
     }
@@ -207,6 +211,7 @@ impl Labels {
         let ink = |layout: IDWriteTextLayout, x: f32, y: f32, colour: u32, bounds: Rect| {
             let [r, g, b, _a] = colour.to_be_bytes().map(|v| f32::from(v) / 255.);
             Ink {
+                chips: Vec::new(),
                 layout,
                 transform: Matrix3x2::scale(sx, sy) * Matrix3x2::translation(x * sx, y * sy),
                 color: D2D1_COLOR_F { r, g, b, a: 1. },

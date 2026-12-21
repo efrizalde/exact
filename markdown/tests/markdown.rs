@@ -868,6 +868,12 @@ fn pieces_flatten_a_document_into_runs_one_engine_paints() {
         .iter()
         .any(|p| p.text == "code" && p.mono && p.role == Role::Code));
     assert!(out.iter().any(|p| p.text.starts_with("let a;") && p.mono));
+    // Only the span in prose is inline code; a block's lines are not.
+    assert!(out.iter().any(|p| p.text == "code" && p.inline_code));
+    assert!(out
+        .iter()
+        .filter(|p| p.text.starts_with("let a;"))
+        .all(|p| !p.inline_code));
     assert!(out
         .iter()
         .any(|p| p.text == "quoted" && p.role == Role::Quote));

@@ -986,7 +986,13 @@ pub(super) fn measure_points<const SELECT: u32>(
         let hyphens = paragraph_hyphens(r.typography.hyphens);
         let single_run;
         let multi_runs;
-        let runs: &[TextRun<'_>] = if r.runs.is_empty() {
+        let markdown_code =
+            if r.runs.is_empty() && SELECT & exact_core_plan::CARRIED != 0 && r.markdown {
+                crate::carried::markdown_code_spans(r.text)
+            } else {
+                alloc::vec::Vec::new()
+            };
+        let runs: &[TextRun<'_>] = if r.runs.is_empty() && markdown_code.is_empty() {
             let displayed = if SELECT & exact_core_plan::CARRIED != 0 && r.markdown {
                 alloc::borrow::Cow::Owned(crate::carried::markdown_text(r.text))
             } else {
@@ -995,6 +1001,51 @@ pub(super) fn measure_points<const SELECT: u32>(
             let shown = hyphens.shown(displayed);
             single_run = [TextRun::new(shown, style)];
             &single_run
+        } else if r.runs.is_empty() {
+            // Inline code measures in the mono face at the reader's
+            // scale, as the chip paints it (fork slice,
+            // koko-windows-host); the rest keeps the paragraph face.
+            let displayed = crate::carried::markdown_text(r.text);
+            let byte_at = |units: u32| {
+                let mut at = 0u32;
+                for (byte, ch) in displayed.char_indices() {
+                    if at == units {
+                        return byte;
+                    }
+                    at += ch.len_utf16() as u32;
+                }
+                displayed.len()
+            };
+            let mut parts: alloc::vec::Vec<TextRun<'_>> = alloc::vec::Vec::new();
+            let mut from = 0u32;
+            for &(start, end) in &markdown_code {
+                if start > from {
+                    let text = &displayed[byte_at(from)..byte_at(start)];
+                    parts.push(TextRun::new(
+                        hyphens.shown(alloc::borrow::Cow::Owned(text.into())),
+                        style,
+                    ));
+                }
+                let text = &displayed[byte_at(start)..byte_at(end)];
+                parts.push(TextRun::new(
+                    hyphens.shown(alloc::borrow::Cow::Owned(text.into())),
+                    TextStyle {
+                        font_size: style.font_size * 0.92,
+                        font_family: 6,
+                        ..style
+                    },
+                ));
+                from = end;
+            }
+            let tail = &displayed[byte_at(from)..];
+            if !tail.is_empty() {
+                parts.push(TextRun::new(
+                    hyphens.shown(alloc::borrow::Cow::Owned(tail.into())),
+                    style,
+                ));
+            }
+            multi_runs = parts;
+            &multi_runs
         } else {
             multi_runs = r
                 .runs
