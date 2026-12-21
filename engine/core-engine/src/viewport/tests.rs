@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 #[derive(Default)]
 struct Recorded {
-    runs: Vec<(String, f32, u16, f32, u16)>,
+    runs: Vec<(String, f32, u16, f32, u16, bool)>,
 }
 
 struct SpyPlatform(Rc<RefCell<Recorded>>);
@@ -26,6 +26,7 @@ impl StyledPlatform for SpyPlatform {
                 run.style.font_weight,
                 run.style.letter_spacing,
                 run.style.font_family,
+                run.style.font_style as u8 != 0,
             ));
             width += run.text.len() as f32 * run.style.font_size * 0.5;
             max_size = max_size.max(run.style.font_size);
@@ -63,7 +64,10 @@ fn measure_points_forwards_multi_run_styled_spans_to_styled_platform() {
     };
     let [w_single, _, _] = f(&single);
     assert_eq!(w_single, 40.0);
-    assert_eq!(log.borrow().runs, vec![("Hello".into(), 16.0, 400, 0.0, 0)]);
+    assert_eq!(
+        log.borrow().runs,
+        vec![("Hello".into(), 16.0, 400, 0.0, 0, false)]
+    );
 
     let markup = TextRequest {
         text: "**Hello**",
@@ -82,9 +86,43 @@ fn measure_points_forwards_multi_run_styled_spans_to_styled_platform() {
     assert_eq!(
         log.borrow().runs,
         vec![
-            ("run ".into(), 16.0, 400, 0.0, 0),
-            ("cargo test".into(), 16.0 * 0.92, 400, 0.0, 6),
-            (" now".into(), 16.0, 400, 0.0, 0),
+            ("run ".into(), 16.0, 400, 0.0, 0, false),
+            ("cargo test".into(), 16.0 * 0.92, 400, 0.0, 6, false),
+            (" now".into(), 16.0, 400, 0.0, 0, false),
+        ]
+    );
+    // Bold and italic measure in their own face; a link alone
+    // keeps the paragraph face, and nested styles combine.
+    let styled = TextRequest {
+        text: "**bold** and *italic* and [link](https://e.dev)",
+        markdown: true,
+        ..single
+    };
+    f(&styled);
+    assert_eq!(
+        log.borrow().runs,
+        vec![
+            ("bold".into(), 16.0, 700, 0.0, 0, false),
+            (" and ".into(), 16.0, 400, 0.0, 0, false),
+            ("italic".into(), 16.0, 400, 0.0, 0, true),
+            (" and ".into(), 16.0, 400, 0.0, 0, false),
+            ("link".into(), 16.0, 400, 0.0, 0, false),
+        ]
+    );
+    let nested = TextRequest {
+        text: "***both*** **[bold link](https://e.dev)** [`code`](https://e.dev)",
+        markdown: true,
+        ..single
+    };
+    f(&nested);
+    assert_eq!(
+        log.borrow().runs,
+        vec![
+            ("both".into(), 16.0, 700, 0.0, 0, true),
+            (" ".into(), 16.0, 400, 0.0, 0, false),
+            ("bold link".into(), 16.0, 700, 0.0, 0, false),
+            (" ".into(), 16.0, 400, 0.0, 0, false),
+            ("code".into(), 16.0 * 0.92, 400, 0.0, 6, false),
         ]
     );
     let plain = measure_points::<0>(Box::new(SpyPlatform(Rc::clone(&log))));
@@ -121,8 +159,8 @@ fn measure_points_forwards_multi_run_styled_spans_to_styled_platform() {
     assert_eq!(
         log.borrow().runs,
         vec![
-            ("Bold ".into(), 24.0, 700, 1.5, 0),
-            ("plain".into(), 12.0, 400, 0.0, 0),
+            ("Bold ".into(), 24.0, 700, 1.5, 0, false),
+            ("plain".into(), 12.0, 400, 0.0, 0, false),
         ]
     );
 }

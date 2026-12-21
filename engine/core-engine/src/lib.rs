@@ -190,7 +190,7 @@ mod terminal_reload;
 pub use exact_core_plan::CarryReport;
 #[cfg(not(exact_core_no_std))]
 pub use terminal_companion::{
-    DesktopCommand, FieldPreferences, ParagraphFacts, SnapFacts, TerminalCompanion,
+    DesktopCommand, FieldPreferences, MarkdownSpan, ParagraphFacts, SnapFacts, TerminalCompanion,
     TerminalNodeMeta, TerminalSurfaceSample,
 };
 pub use terminal_decorations::DecorationSpan;

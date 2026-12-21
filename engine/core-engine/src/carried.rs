@@ -1155,20 +1155,41 @@ pub(super) fn markdown_text(text: &str) -> String {
         .collect()
 }
 
-/// Inline-code spans of a Markdown source, as UTF-16 ranges into the
+/// Styled spans of a Markdown source, as UTF-16 ranges into the
 /// displayed text `markdown_text` returns (fork slice,
 /// koko-windows-host): the scene text is flattened, so a host that
-/// paints the chip needs the spans carried beside it.
+/// paints inline code, bold, italic, or links needs the spans
+/// carried beside it. Pieces already combine nested styles, so a
+/// bold link is one span with both flags; neighbours with the same
+/// flags merge.
 #[cfg(not(exact_core_no_std))]
-pub(super) fn markdown_code_spans(text: &str) -> Vec<(u32, u32)> {
+pub(super) fn markdown_spans(text: &str) -> Vec<crate::MarkdownSpan> {
     let mut at = 0u32;
-    let mut spans = Vec::new();
+    let mut spans: Vec<crate::MarkdownSpan> = Vec::new();
     for piece in exact_markdown::pieces(text) {
         let len = piece.text.encode_utf16().count() as u32;
-        if piece.inline_code && len > 0 {
-            spans.push((at, at + len));
-        }
+        let span = crate::MarkdownSpan {
+            start: at,
+            end: at + len,
+            code: piece.inline_code,
+            bold: piece.weight >= 600,
+            italic: piece.italic,
+            link: piece.role == exact_markdown::Role::Link || !piece.href.is_empty(),
+        };
         at += len;
+        if len == 0 || !(span.code || span.bold || span.italic || span.link) {
+            continue;
+        }
+        match spans.last_mut() {
+            Some(last)
+                if last.end == span.start
+                    && (last.code, last.bold, last.italic, last.link)
+                        == (span.code, span.bold, span.italic, span.link) =>
+            {
+                last.end = span.end;
+            }
+            _ => spans.push(span),
+        }
     }
     spans
 }

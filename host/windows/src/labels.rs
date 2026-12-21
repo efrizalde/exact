@@ -46,6 +46,8 @@ pub struct Style {
     pub size: f32,
     pub weight: u16,
     pub italic: bool,
+    /// A Markdown link's underline, set on its range in the layout.
+    pub underline: bool,
     pub rtl: bool,
     pub space: WhiteSpace,
     /// Plan font stack index (0 = system-ui); see `fonts`.
@@ -83,36 +85,52 @@ fn content(text: &str, space: WhiteSpace) -> Vec<u16> {
 
 /// `content` over styled runs: the same whitespace collapsing, with
 /// each run's surviving UTF-16 range kept so its face can be set on
-/// exactly its glyphs. A collapsed separator space joins the run
-/// whose word follows it.
-fn content_runs(runs: &[(&str, Style)], space: WhiteSpace) -> (Vec<u16>, Vec<(u32, u32, Style)>) {
+/// exactly its glyphs, tagged with the run it came from. A collapsed
+/// separator space keeps the face of the run that supplied the
+/// whitespace, so a styled run after it starts at its first glyph.
+fn content_runs(
+    runs: &[(&str, Style)],
+    space: WhiteSpace,
+) -> (Vec<u16>, Vec<(u32, u32, Style, usize)>) {
     let mut chars = Vec::new();
     let mut ranges = Vec::with_capacity(runs.len());
     if matches!(space, WhiteSpace::Pre | WhiteSpace::PreWrap) {
-        for (text, style) in runs {
+        for (index, (text, style)) in runs.iter().enumerate() {
             let start = chars.len() as u32;
             chars.extend(text.encode_utf16());
-            ranges.push((start, chars.len() as u32 - start, *style));
+            ranges.push((start, chars.len() as u32 - start, *style, index));
         }
         return (chars, ranges);
     }
-    let (mut started, mut pending) = (false, false);
-    for (text, style) in runs {
+    let mut started = false;
+    let mut pending: Option<(Style, usize)> = None;
+    for (index, (text, style)) in runs.iter().enumerate() {
         let mut start = None;
         for ch in text.chars() {
             if space == WhiteSpace::PreLine && ch == '\n' {
                 chars.push(10);
                 started = false;
-                pending = false;
+                pending = None;
             } else if ch.is_ascii_whitespace() {
-                pending |= started;
+                if started && pending.is_none() {
+                    pending = Some((*style, index));
+                }
             } else {
+                if let Some((supplier, from)) = pending.take() {
+                    let at = chars.len() as u32;
+                    chars.push(32);
+                    if start.is_none() {
+                        // The separator itself is never underlined,
+                        // even where its run is a link.
+                        let supplier = Style {
+                            underline: false,
+                            ..supplier
+                        };
+                        ranges.push((at, 1, supplier, from));
+                    }
+                }
                 if start.is_none() {
                     start = Some(chars.len() as u32);
-                }
-                if pending {
-                    chars.push(32);
-                    pending = false;
                 }
                 started = true;
                 let mut units = [0; 2];
@@ -120,16 +138,21 @@ fn content_runs(runs: &[(&str, Style)], space: WhiteSpace) -> (Vec<u16>, Vec<(u3
             }
         }
         if let Some(start) = start {
-            ranges.push((start, chars.len() as u32 - start, *style));
+            ranges.push((start, chars.len() as u32 - start, *style, index));
         }
     }
     (chars, ranges)
 }
 
-/// Split displayed text at its inline-code spans (UTF-16 ranges),
-/// marking each part code or prose. Spans outside the text or
-/// overlapping an earlier span are dropped.
-fn split_code_spans<'a>(text: &'a str, spans: &[(u32, u32)]) -> Vec<(&'a str, bool)> {
+/// Split displayed text at its styled Markdown spans (UTF-16
+/// ranges), marking each part with its span or none for prose.
+/// Spans outside the text, ending inside a surrogate pair, or
+/// overlapping an earlier span are dropped; a later valid span
+/// still applies.
+fn split_markdown_spans<'a>(
+    text: &'a str,
+    spans: &[exact_core_engine::MarkdownSpan],
+) -> Vec<(&'a str, Option<exact_core_engine::MarkdownSpan>)> {
     let byte_at = |units: u32| {
         let mut at = 0u32;
         for (byte, ch) in text.char_indices() {
@@ -142,25 +165,48 @@ fn split_code_spans<'a>(text: &'a str, spans: &[(u32, u32)]) -> Vec<(&'a str, bo
     };
     let mut parts = Vec::new();
     let mut from = 0u32;
-    for &(start, end) in spans {
-        if start < from || end <= start {
+    for span in spans {
+        if span.start < from || span.end <= span.start {
             continue;
         }
-        let (Some(a), Some(b), Some(c)) = (byte_at(from), byte_at(start), byte_at(end)) else {
+        let (Some(a), Some(b), Some(c)) = (byte_at(from), byte_at(span.start), byte_at(span.end))
+        else {
             continue;
         };
         if a < b {
-            parts.push((&text[a..b], false));
+            parts.push((&text[a..b], None));
         }
-        parts.push((&text[b..c], true));
-        from = end;
+        parts.push((&text[b..c], Some(*span)));
+        from = span.end;
     }
     if let Some(a) = byte_at(from) {
         if a < text.len() {
-            parts.push((&text[a..], false));
+            parts.push((&text[a..], None));
         }
     }
     parts
+}
+
+/// The link colour for ink of the given packed RGBA. A strongly
+/// coloured ink is the node's authored colour and stands; neutral
+/// ink takes the reader's light or dark link blue, chosen by the
+/// ink's luminance so a dark scheme's pale ink takes the pale blue.
+fn link_colour(ink: u32) -> D2D1_COLOR_F {
+    let [r, g, b, _] = ink.to_be_bytes().map(u32::from);
+    let spread = r.max(g).max(b) - r.min(g).min(b);
+    let [r, g, b] = if spread > 40 {
+        [r, g, b]
+    } else if (r * 299 + g * 587 + b * 114) / 1000 > 128 {
+        [0x40, 0x9c, 0xff]
+    } else {
+        [0x00, 0x66, 0xcc]
+    };
+    D2D1_COLOR_F {
+        r: r as f32 / 255.,
+        g: g as f32 / 255.,
+        b: b as f32 / 255.,
+        a: 1.,
+    }
 }
 
 impl Style {
@@ -275,14 +321,14 @@ impl Measurer {
         chars: &[u16],
         style: &Style,
         (width, height): (f32, f32),
-        runs: &[(u32, u32, Style)],
+        runs: &[(u32, u32, Style, usize)],
     ) -> Result<IDWriteTextLayout> {
         unsafe {
             let format = self.format(style)?;
             let layout =
                 self.factory
                     .CreateTextLayout(chars, &format, width.max(1.), height.max(1.))?;
-            for &(start, length, run) in runs {
+            for &(start, length, run, _) in runs {
                 if length == 0 {
                     continue;
                 }
@@ -307,6 +353,9 @@ impl Measurer {
                     },
                     range,
                 )?;
+                if run.underline {
+                    layout.SetUnderline(true, range)?;
+                }
                 if run.spacing != 0. {
                     layout.cast::<IDWriteTextLayout1>()?.SetCharacterSpacing(
                         0.,
@@ -369,6 +418,7 @@ impl Measurer {
             size: face.font_size,
             weight: face.font_weight,
             italic: face.font_style as u8 != 0,
+            underline: false,
             rtl: request.paragraph.direction as u8 != 0,
             space: request.paragraph.white_space,
             family: face.font_family,
@@ -462,7 +512,12 @@ pub(super) struct Labels {
     pub(super) grid: Grid,
     pub(super) shown: Grid,
     pub(super) measure: Measurer,
-    layouts: VecDeque<(Box<str>, Shape, Box<[(u32, u32)]>, IDWriteTextLayout)>,
+    layouts: VecDeque<(
+        Box<str>,
+        Shape,
+        Box<[exact_core_engine::MarkdownSpan]>,
+        IDWriteTextLayout,
+    )>,
     software: Option<Software>,
     pub(super) pending: Vec<Ink>,
     _apartment: Apartment,
@@ -507,6 +562,7 @@ impl Labels {
                 .filter(|&w| w > 0)
                 .unwrap_or(400),
             italic: meta.is_some_and(|m| m.font_slant != 0),
+            underline: false,
             rtl: paragraph.and_then(|p| p.rtl).unwrap_or(false),
             space: label.white_space,
             family: paragraph.map(|p| p.family).unwrap_or(0),
@@ -520,24 +576,35 @@ impl Labels {
             .row::<TextStyle>(id)
             .map_or(0, |(s, _)| s.alignment);
         let key = (style, rect.w, rect.h, label.button, alignment);
-        // Inline code in a Markdown label measures and paints as a
-        // mono run inside its chip (fork slice, koko-windows-host).
-        let code_spans: &[(u32, u32)] = meta.map_or(&[], |m| &m.markdown_code);
-        let code_style = Style {
-            size: style.size * 0.92,
-            family: 6,
-            ..style
-        };
-        let parts = split_code_spans(label.text, code_spans);
+        // Styled spans in a Markdown label measure and paint in
+        // their own face (fork slice, koko-windows-host): inline
+        // code mono inside its chip, bold at 700, italic slanted,
+        // a link underlined in the link colour.
+        let spans: &[exact_core_engine::MarkdownSpan] = meta.map_or(&[], |m| &m.markdown_spans);
+        let parts = split_markdown_spans(label.text, spans);
         let runs: Vec<(&str, Style)> = parts
             .iter()
-            .map(|(text, code)| (*text, if *code { code_style } else { style }))
+            .map(|(text, span)| {
+                let run = span.map_or(style, |span| Style {
+                    size: if span.code {
+                        style.size * 0.92
+                    } else {
+                        style.size
+                    },
+                    weight: if span.bold { 700 } else { style.weight },
+                    italic: style.italic || span.italic,
+                    underline: span.link,
+                    family: if span.code { 6 } else { style.family },
+                    ..style
+                });
+                (*text, run)
+            })
             .collect();
         let (chars, ranges) = content_runs(&runs, style.space);
         // The same layout may still be in a displayed text layer. Set its
         // alignments only on a miss. Every paint recomputes origin and clip.
-        let cached = self.layouts.iter().find(|(s, k, spans, _)| {
-            *k == key && s.as_ref() == label.text && spans.as_ref() == code_spans
+        let cached = self.layouts.iter().find(|(s, k, cached_spans, _)| {
+            *k == key && s.as_ref() == label.text && cached_spans.as_ref() == spans
         });
         let layout = if let Some((_, _, _, layout)) = cached {
             layout.clone()
@@ -559,12 +626,8 @@ impl Labels {
                 }
             }
             if label.text.len() <= 256 {
-                self.layouts.push_front((
-                    label.text.into(),
-                    key,
-                    code_spans.into(),
-                    layout.clone(),
-                ));
+                self.layouts
+                    .push_front((label.text.into(), key, spans.into(), layout.clone()));
                 self.layouts.truncate(32);
             }
             layout
@@ -588,35 +651,56 @@ impl Labels {
             // One chip per visual line a code span covers: the ink
             // at a whisper of alpha for the ground, a hairline of
             // it for the border, padded past the glyphs and centred
-            // in the line box.
+            // in the line box. A link span's lines are kept as
+            // device rects so `Ink::draw` can repaint exactly those
+            // glyphs in the link colour, over the ink pass.
             let mut chips = Vec::new();
-            if !code_spans.is_empty() {
-                let kept = parts.iter().filter(|(text, _)| {
-                    matches!(style.space, WhiteSpace::Pre | WhiteSpace::PreWrap)
-                        || text.chars().any(|ch| !ch.is_ascii_whitespace())
-                });
-                for ((_, code), &(start, length, _)) in kept.zip(&ranges) {
-                    if !code {
+            let mut links = Vec::new();
+            if !spans.is_empty() {
+                for &(start, length, _, part) in &ranges {
+                    let Some(span) = parts.get(part).and_then(|(_, span)| *span) else {
+                        continue;
+                    };
+                    if !(span.code || span.link) {
+                        continue;
+                    }
+                    // A collapsed separator space carries its
+                    // supplier's part; it is not chip or link ink.
+                    let text = &chars[start as usize..(start + length) as usize];
+                    if !matches!(style.space, WhiteSpace::Pre | WhiteSpace::PreWrap)
+                        && text.iter().all(|unit| *unit == 32)
+                    {
                         continue;
                     }
                     for hit in field::range(&layout, start, start + length)? {
-                        let height = (style.size * 1.3).min(hit.height);
-                        let chip = Rect {
-                            x: rect.x + ((hit.left - 3.) * sx).round() as i32,
-                            y: rect.y
-                                + ((hit.top + (hit.height - height) / 2.) * sy).round()
-                                    as i32,
-                            w: ((hit.width + 6.) * sx).round() as i32,
-                            h: (height * sy).round() as i32,
-                        };
-                        let alpha = |a: u32| (label.ink & !255) | (a * (label.ink & 255) / 255);
-                        chips.push((chip, alpha(10), alpha(18)));
+                        if span.code {
+                            let height = (style.size * 1.3).min(hit.height);
+                            let chip = Rect {
+                                x: rect.x + ((hit.left - 3.) * sx).round() as i32,
+                                y: rect.y
+                                    + ((hit.top + (hit.height - height) / 2.) * sy).round() as i32,
+                                w: ((hit.width + 6.) * sx).round() as i32,
+                                h: (height * sy).round() as i32,
+                            };
+                            let alpha = |a: u32| (label.ink & !255) | (a * (label.ink & 255) / 255);
+                            chips.push((chip, alpha(10), alpha(18)));
+                        }
+                        if span.link {
+                            links.push(Rect {
+                                x: rect.x + ((hit.left - 1.) * sx).round() as i32,
+                                y: rect.y + (hit.top * sy).round() as i32,
+                                w: ((hit.width + 2.) * sx).round() as i32,
+                                h: (hit.height * sy).round() as i32,
+                            });
+                        }
                     }
                 }
             }
             let [r, g, b, _] = label.ink.to_be_bytes().map(|v| f32::from(v) / 255.);
             Ok(Some(Ink {
                 chips,
+                links,
+                link_colour: link_colour(label.ink),
                 layout,
                 transform: Matrix3x2::scale(sx, sy)
                     * Matrix3x2::translation(rect.x as f32, rect.y as f32),
@@ -668,6 +752,9 @@ pub(super) struct Ink {
     /// Inline-code chips under the glyphs: device rect, ground,
     /// border.
     chips: Vec<(Rect, u32, u32)>,
+    /// Link spans' device rects, repainted in `link_colour`.
+    links: Vec<Rect>,
+    link_colour: D2D1_COLOR_F,
     layout: IDWriteTextLayout,
     transform: Matrix3x2,
     color: D2D1_COLOR_F,
@@ -693,6 +780,37 @@ impl Ink {
                 brush,
                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
             );
+            // Repaint each link span's glyphs in the link colour,
+            // clipped to its visual lines; the underline the layout
+            // carries takes the same brush. The clip is pushed
+            // under an identity transform so its device rect means
+            // the same on the software tile and the device context.
+            for link in &self.links {
+                target.SetTransform(&Matrix3x2::identity());
+                target.PushAxisAlignedClip(
+                    &D2D_RECT_F {
+                        left: (link.x - x) as f32,
+                        top: (link.y - y) as f32,
+                        right: (link.x - x + link.w) as f32,
+                        bottom: (link.y - y + link.h) as f32,
+                    },
+                    D2D1_ANTIALIAS_MODE_ALIASED,
+                );
+                target.SetTransform(&Matrix3x2 {
+                    M31: self.transform.M31 - x as f32,
+                    M32: self.transform.M32 - y as f32,
+                    ..self.transform
+                });
+                brush.SetColor(&self.link_colour);
+                target.DrawTextLayout(
+                    Vector2::default(),
+                    &self.layout,
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                );
+                target.SetTransform(&Matrix3x2::identity());
+                target.PopAxisAlignedClip();
+            }
         }
     }
 }
@@ -856,6 +974,7 @@ mod tests {
             size: 14.,
             weight: 400,
             italic: false,
+            underline: false,
             rtl: false,
             space: WhiteSpace::PreWrap,
             family: 0,
@@ -1057,24 +1176,118 @@ mod tests {
         assert!((15. ..=21.).contains(&extra), "extra {extra}");
     }
     #[test]
-    fn inline_code_spans_split_the_displayed_text() {
+    fn inline_styled_spans_split_the_displayed_text() {
+        use exact_core_engine::MarkdownSpan;
+        let span = |start, end, code, bold, italic, link| MarkdownSpan {
+            start,
+            end,
+            code,
+            bold,
+            italic,
+            link,
+        };
         // UTF-16 ranges, as the companion carries them: the emoji
-        // before the span counts two units.
-        let parts = split_code_spans("a \u{1f600} run cargo test now", &[(9, 19)]);
+        // before the span counts two units. Nested styles ride one
+        // span with every flag set.
+        let code = span(9, 19, true, false, false, false);
+        let parts = split_markdown_spans("a \u{1f600} run cargo test now", &[code]);
         assert_eq!(
             parts,
             [
-                ("a \u{1f600} run ", false),
-                ("cargo test", true),
-                (" now", false)
+                ("a \u{1f600} run ", None),
+                ("cargo test", Some(code)),
+                (" now", None)
             ]
+        );
+        let nested = span(0, 4, false, true, true, true);
+        assert_eq!(
+            split_markdown_spans("both rest", &[nested]),
+            [("both", Some(nested)), (" rest", None)]
         );
         // A span past the text is dropped; a later valid span still
         // applies, and one overlapping an applied span is dropped.
+        let valid = span(1, 3, false, true, false, false);
         assert_eq!(
-            split_code_spans("plain", &[(0, 99), (1, 3), (2, 4)]),
-            [("p", false), ("la", true), ("in", false)]
+            split_markdown_spans(
+                "plain",
+                &[
+                    span(0, 99, true, false, false, false),
+                    valid,
+                    span(2, 4, false, false, true, false),
+                ],
+            ),
+            [("p", None), ("la", Some(valid)), ("in", None)]
         );
-        assert_eq!(split_code_spans("plain", &[]), [("plain", false)]);
+        // A span ending inside a surrogate pair is dropped, and the
+        // valid span after it still applies.
+        let after = span(3, 4, false, false, false, true);
+        assert_eq!(
+            split_markdown_spans(
+                "\u{1f600} x",
+                &[span(0, 1, false, true, false, false), after],
+            ),
+            [("\u{1f600} ", None), ("x", Some(after))]
+        );
+        // Adjacent spans both apply, with no prose between them.
+        let first = span(0, 1, false, true, false, false);
+        let second = span(1, 2, false, false, true, false);
+        assert_eq!(
+            split_markdown_spans("ab", &[first, second]),
+            [("a", Some(first)), ("b", Some(second))]
+        );
+        assert_eq!(split_markdown_spans("plain", &[]), [("plain", None)]);
+    }
+
+    #[test]
+    fn inline_separator_space_keeps_the_supplying_runs_face() {
+        // The space before a link is prose, not link ink: the link
+        // range starts at its first glyph and carries the underline,
+        // and the separator range is not underlined.
+        let plain = style(None, 0.);
+        let link = Style {
+            underline: true,
+            ..plain
+        };
+        let (chars, ranges) = content_runs(
+            &[("see ", plain), ("docs", link), (" now", plain)],
+            WhiteSpace::Normal,
+        );
+        assert_eq!(String::from_utf16(&chars).unwrap(), "see docs now");
+        let summary: Vec<(u32, u32, bool, usize)> = ranges
+            .iter()
+            .map(|(start, length, run, part)| (*start, *length, run.underline, *part))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (0, 3, false, 0),
+                (3, 1, false, 0),
+                (4, 4, true, 1),
+                (8, 1, false, 2),
+                (9, 3, false, 2)
+            ]
+        );
+    }
+
+    #[test]
+    fn inline_link_colour_follows_the_ink_scheme() {
+        // Dark ink on a light scheme takes the deep blue; pale ink
+        // on a dark scheme takes the pale blue.
+        let light = link_colour(0x1a1a1aff);
+        assert_eq!(
+            (light.r, light.g, light.b),
+            (0., 0x66 as f32 / 255., 0xcc as f32 / 255.)
+        );
+        // An authored colour stands over the theme blue.
+        let authored = link_colour(0x7c3aedff);
+        assert_eq!(
+            (authored.r, authored.g, authored.b),
+            (0x7c as f32 / 255., 0x3a as f32 / 255., 0xed as f32 / 255.)
+        );
+        let dark = link_colour(0xf2f2f2ff);
+        assert_eq!(
+            (dark.r, dark.g, dark.b),
+            (0x40 as f32 / 255., 0x9c as f32 / 255., 1.)
+        );
     }
 }

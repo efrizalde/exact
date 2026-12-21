@@ -18,6 +18,7 @@ fn label_style(field: &FieldStyle) -> Style {
         size: field.size,
         weight: field.weight,
         italic: field.italic,
+        underline: false,
         rtl: field.rtl,
         // A field keeps its spaces and breaks only where its value
         // does; a long line scrolls to its caret instead of wrapping.
@@ -212,6 +213,8 @@ impl Labels {
             let [r, g, b, _a] = colour.to_be_bytes().map(|v| f32::from(v) / 255.);
             Ink {
                 chips: Vec::new(),
+                links: Vec::new(),
+                link_colour: D2D1_COLOR_F::default(),
                 layout,
                 transform: Matrix3x2::scale(sx, sy) * Matrix3x2::translation(x * sx, y * sy),
                 color: D2D1_COLOR_F { r, g, b, a: 1. },

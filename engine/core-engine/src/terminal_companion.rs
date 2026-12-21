@@ -154,6 +154,20 @@ fn presentation<const SPARSE: bool>(
     }
 }
 
+/// One styled span of a Markdown text: a UTF-16 range into its
+/// displayed text and the inline styles that apply over it, nested
+/// styles combined (fork slice, koko-windows-host).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MarkdownSpan {
+    pub start: u32,
+    pub end: u32,
+    /// Inline code: the mono chip in prose, not a code block.
+    pub code: bool,
+    pub bold: bool,
+    pub italic: bool,
+    pub link: bool,
+}
+
 /// Per-node presentation facts read by `host/terminal` alongside `exact_scene::Snapshot`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TerminalNodeMeta {
@@ -188,9 +202,9 @@ pub struct TerminalNodeMeta {
     pub role_log: bool,
     pub aria_busy: bool,
     pub markup_markdown: bool,
-    /// Inline-code spans of a Markdown text, UTF-16 ranges into its
+    /// Styled spans of a Markdown text, UTF-16 ranges into its
     /// displayed text (fork slice, koko-windows-host).
-    pub markdown_code: Vec<(u32, u32)>,
+    pub markdown_spans: Vec<MarkdownSpan>,
     pub has_press: bool,
     pub has_hover: bool,
     pub has_pan: bool,
@@ -1204,7 +1218,7 @@ where
                 .is_some_and(|m| m.eq_ignore_ascii_case("markdown"));
             #[cfg(not(exact_core_no_std))]
             if meta.markup_markdown {
-                meta.markdown_code = row.text.with_str(crate::carried::markdown_code_spans);
+                meta.markdown_spans = row.text.with_str(crate::carried::markdown_spans);
             }
             let role_tokens = string(&row, StringProperty::RoleTokens);
             meta.role_log = row.properties.role() == Some(exact_scene::Role::Log as u32)

@@ -986,13 +986,13 @@ pub(super) fn measure_points<const SELECT: u32>(
         let hyphens = paragraph_hyphens(r.typography.hyphens);
         let single_run;
         let multi_runs;
-        let markdown_code =
+        let markdown_spans =
             if r.runs.is_empty() && SELECT & exact_core_plan::CARRIED != 0 && r.markdown {
-                crate::carried::markdown_code_spans(r.text)
+                crate::carried::markdown_spans(r.text)
             } else {
                 alloc::vec::Vec::new()
             };
-        let runs: &[TextRun<'_>] = if r.runs.is_empty() && markdown_code.is_empty() {
+        let runs: &[TextRun<'_>] = if r.runs.is_empty() && markdown_spans.is_empty() {
             let displayed = if SELECT & exact_core_plan::CARRIED != 0 && r.markdown {
                 alloc::borrow::Cow::Owned(crate::carried::markdown_text(r.text))
             } else {
@@ -1002,9 +1002,11 @@ pub(super) fn measure_points<const SELECT: u32>(
             single_run = [TextRun::new(shown, style)];
             &single_run
         } else if r.runs.is_empty() {
-            // Inline code measures in the mono face at the reader's
-            // scale, as the chip paints it (fork slice,
-            // koko-windows-host); the rest keeps the paragraph face.
+            // Styled spans measure in the face they paint in (fork
+            // slice, koko-windows-host): inline code in the mono
+            // face at the reader's scale, bold at 700, italic
+            // slanted; a link alone keeps the paragraph face, and
+            // so does the rest.
             let displayed = crate::carried::markdown_text(r.text);
             let byte_at = |units: u32| {
                 let mut at = 0u32;
@@ -1018,7 +1020,8 @@ pub(super) fn measure_points<const SELECT: u32>(
             };
             let mut parts: alloc::vec::Vec<TextRun<'_>> = alloc::vec::Vec::new();
             let mut from = 0u32;
-            for &(start, end) in &markdown_code {
+            for span in &markdown_spans {
+                let (start, end) = (span.start, span.end);
                 if start > from {
                     let text = &displayed[byte_at(from)..byte_at(start)];
                     parts.push(TextRun::new(
@@ -1030,8 +1033,18 @@ pub(super) fn measure_points<const SELECT: u32>(
                 parts.push(TextRun::new(
                     hyphens.shown(alloc::borrow::Cow::Owned(text.into())),
                     TextStyle {
-                        font_size: style.font_size * 0.92,
-                        font_family: 6,
+                        font_size: if span.code {
+                            style.font_size * 0.92
+                        } else {
+                            style.font_size
+                        },
+                        font_weight: if span.bold { 700 } else { style.font_weight },
+                        font_style: if span.italic {
+                            FontStyle::from_wire(1).unwrap_or(style.font_style)
+                        } else {
+                            style.font_style
+                        },
+                        font_family: if span.code { 6 } else { style.font_family },
                         ..style
                     },
                 ));
