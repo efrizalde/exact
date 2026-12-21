@@ -557,7 +557,7 @@ impl Window {
             let r = view.physical(face.area);
             field.line.set_contrast(view.contrast);
             field.set_width(face.area.w)?;
-            field.set_font(face, &self.measure)?;
+            field.set_font(&face, &self.measure)?;
             field.fit_text(view.text_scale, view.dpi, r)?;
             field.set_limit(face.max_length);
             field.revision.set(page.revision);
