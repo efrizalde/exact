@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 #[derive(Default)]
 struct Recorded {
-    runs: Vec<(String, f32, u16, f32)>,
+    runs: Vec<(String, f32, u16, f32, u16)>,
 }
 
 struct SpyPlatform(Rc<RefCell<Recorded>>);
@@ -25,6 +25,7 @@ impl StyledPlatform for SpyPlatform {
                 run.style.font_size,
                 run.style.font_weight,
                 run.style.letter_spacing,
+                run.style.font_family,
             ));
             width += run.text.len() as f32 * run.style.font_size * 0.5;
             max_size = max_size.max(run.style.font_size);
@@ -62,7 +63,7 @@ fn measure_points_forwards_multi_run_styled_spans_to_styled_platform() {
     };
     let [w_single, _, _] = f(&single);
     assert_eq!(w_single, 40.0);
-    assert_eq!(log.borrow().runs, vec![("Hello".into(), 16.0, 400, 0.0)]);
+    assert_eq!(log.borrow().runs, vec![("Hello".into(), 16.0, 400, 0.0, 0)]);
 
     let markup = TextRequest {
         text: "**Hello**",
@@ -71,6 +72,21 @@ fn measure_points_forwards_multi_run_styled_spans_to_styled_platform() {
     };
     f(&markup);
     assert_eq!(log.borrow().runs[0].0, "Hello");
+    // Inline code measures as its own mono run at the reader scale.
+    let code = TextRequest {
+        text: "run `cargo test` now",
+        markdown: true,
+        ..single
+    };
+    f(&code);
+    assert_eq!(
+        log.borrow().runs,
+        vec![
+            ("run ".into(), 16.0, 400, 0.0, 0),
+            ("cargo test".into(), 16.0 * 0.92, 400, 0.0, 6),
+            (" now".into(), 16.0, 400, 0.0, 0),
+        ]
+    );
     let plain = measure_points::<0>(Box::new(SpyPlatform(Rc::clone(&log))));
     plain(&markup);
     assert_eq!(log.borrow().runs[0].0, markup.text);
@@ -105,8 +121,8 @@ fn measure_points_forwards_multi_run_styled_spans_to_styled_platform() {
     assert_eq!(
         log.borrow().runs,
         vec![
-            ("Bold ".into(), 24.0, 700, 1.5),
-            ("plain".into(), 12.0, 400, 0.0),
+            ("Bold ".into(), 24.0, 700, 1.5, 0),
+            ("plain".into(), 12.0, 400, 0.0, 0),
         ]
     );
 }

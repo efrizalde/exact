@@ -126,6 +126,43 @@ fn content_runs(runs: &[(&str, Style)], space: WhiteSpace) -> (Vec<u16>, Vec<(u3
     (chars, ranges)
 }
 
+/// Split displayed text at its inline-code spans (UTF-16 ranges),
+/// marking each part code or prose. Spans outside the text or
+/// overlapping an earlier span are dropped.
+fn split_code_spans<'a>(text: &'a str, spans: &[(u32, u32)]) -> Vec<(&'a str, bool)> {
+    let byte_at = |units: u32| {
+        let mut at = 0u32;
+        for (byte, ch) in text.char_indices() {
+            if at == units {
+                return Some(byte);
+            }
+            at += ch.len_utf16() as u32;
+        }
+        (at == units).then_some(text.len())
+    };
+    let mut parts = Vec::new();
+    let mut from = 0u32;
+    for &(start, end) in spans {
+        if start < from || end <= start {
+            continue;
+        }
+        let (Some(a), Some(b), Some(c)) = (byte_at(from), byte_at(start), byte_at(end)) else {
+            continue;
+        };
+        if a < b {
+            parts.push((&text[a..b], false));
+        }
+        parts.push((&text[b..c], true));
+        from = end;
+    }
+    if let Some(a) = byte_at(from) {
+        if a < text.len() {
+            parts.push((&text[a..], false));
+        }
+    }
+    parts
+}
+
 impl Style {
     /// A format in the Windows face for the style's generic stack,
     /// for callers without the plan's shipped fonts.
@@ -425,7 +462,7 @@ pub(super) struct Labels {
     pub(super) grid: Grid,
     pub(super) shown: Grid,
     pub(super) measure: Measurer,
-    layouts: VecDeque<(Box<str>, Shape, IDWriteTextLayout)>,
+    layouts: VecDeque<(Box<str>, Shape, Box<[(u32, u32)]>, IDWriteTextLayout)>,
     software: Option<Software>,
     pub(super) pending: Vec<Ink>,
     _apartment: Apartment,
@@ -483,18 +520,34 @@ impl Labels {
             .row::<TextStyle>(id)
             .map_or(0, |(s, _)| s.alignment);
         let key = (style, rect.w, rect.h, label.button, alignment);
+        // Inline code in a Markdown label measures and paints as a
+        // mono run inside its chip (fork slice, koko-windows-host).
+        let code_spans: &[(u32, u32)] = meta.map_or(&[], |m| &m.markdown_code);
+        let code_style = Style {
+            size: style.size * 0.92,
+            family: 6,
+            ..style
+        };
+        let parts = split_code_spans(label.text, code_spans);
+        let runs: Vec<(&str, Style)> = parts
+            .iter()
+            .map(|(text, code)| (*text, if *code { code_style } else { style }))
+            .collect();
+        let (chars, ranges) = content_runs(&runs, style.space);
         // The same layout may still be in a displayed text layer. Set its
         // alignments only on a miss. Every paint recomputes origin and clip.
-        let cached = self
-            .layouts
-            .iter()
-            .find(|(s, k, _)| *k == key && s.as_ref() == label.text);
-        let layout = if let Some((_, _, layout)) = cached {
+        let cached = self.layouts.iter().find(|(s, k, spans, _)| {
+            *k == key && s.as_ref() == label.text && spans.as_ref() == code_spans
+        });
+        let layout = if let Some((_, _, _, layout)) = cached {
             layout.clone()
         } else {
-            let layout = self
-                .measure
-                .layout(label.text, &style, (rect.w as f32, rect.h as f32))?;
+            let layout = self.measure.layout_chars(
+                &chars,
+                &style,
+                (rect.w as f32, rect.h as f32),
+                &ranges,
+            )?;
             unsafe {
                 if label.button || alignment == 2 {
                     layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
@@ -506,8 +559,12 @@ impl Labels {
                 }
             }
             if label.text.len() <= 256 {
-                self.layouts
-                    .push_front((label.text.into(), key, layout.clone()));
+                self.layouts.push_front((
+                    label.text.into(),
+                    key,
+                    code_spans.into(),
+                    layout.clone(),
+                ));
                 self.layouts.truncate(32);
             }
             layout
@@ -528,8 +585,38 @@ impl Labels {
             if ink.is_empty() {
                 return Ok(None);
             }
+            // One chip per visual line a code span covers: the ink
+            // at a whisper of alpha for the ground, a hairline of
+            // it for the border, padded past the glyphs and centred
+            // in the line box.
+            let mut chips = Vec::new();
+            if !code_spans.is_empty() {
+                let kept = parts.iter().filter(|(text, _)| {
+                    matches!(style.space, WhiteSpace::Pre | WhiteSpace::PreWrap)
+                        || text.chars().any(|ch| !ch.is_ascii_whitespace())
+                });
+                for ((_, code), &(start, length, _)) in kept.zip(&ranges) {
+                    if !code {
+                        continue;
+                    }
+                    for hit in field::range(&layout, start, start + length)? {
+                        let height = (style.size * 1.3).min(hit.height);
+                        let chip = Rect {
+                            x: rect.x + ((hit.left - 3.) * sx).round() as i32,
+                            y: rect.y
+                                + ((hit.top + (hit.height - height) / 2.) * sy).round()
+                                    as i32,
+                            w: ((hit.width + 6.) * sx).round() as i32,
+                            h: (height * sy).round() as i32,
+                        };
+                        let alpha = |a: u32| (label.ink & !255) | (a * (label.ink & 255) / 255);
+                        chips.push((chip, alpha(10), alpha(18)));
+                    }
+                }
+            }
             let [r, g, b, _] = label.ink.to_be_bytes().map(|v| f32::from(v) / 255.);
             Ok(Some(Ink {
+                chips,
                 layout,
                 transform: Matrix3x2::scale(sx, sy)
                     * Matrix3x2::translation(rect.x as f32, rect.y as f32),
@@ -543,6 +630,11 @@ impl Labels {
     }
 
     fn paint(&mut self, frame: &mut Frame, ink: &Ink) -> Result<()> {
+        for &(chip, ground, border) in &ink.chips {
+            let radii = [(4, 4); 4];
+            frame.fill(chip, radii, ink.clip, ground);
+            frame.border(chip, radii, [1; 4], [border; 4], ink.clip);
+        }
         if self.software.is_none() {
             self.software = Some(Software::new()?);
         }
@@ -573,6 +665,9 @@ impl Labels {
 }
 
 pub(super) struct Ink {
+    /// Inline-code chips under the glyphs: device rect, ground,
+    /// border.
+    chips: Vec<(Rect, u32, u32)>,
     layout: IDWriteTextLayout,
     transform: Matrix3x2,
     color: D2D1_COLOR_F,
@@ -960,5 +1055,25 @@ mod tests {
         // trailing cluster and whole-pixel rounding.
         let extra = spaced - plain;
         assert!((15. ..=21.).contains(&extra), "extra {extra}");
+    }
+    #[test]
+    fn inline_code_spans_split_the_displayed_text() {
+        // UTF-16 ranges, as the companion carries them: the emoji
+        // before the span counts two units.
+        let parts = split_code_spans("a \u{1f600} run cargo test now", &[(9, 19)]);
+        assert_eq!(
+            parts,
+            [
+                ("a \u{1f600} run ", false),
+                ("cargo test", true),
+                (" now", false)
+            ]
+        );
+        // A span past the text, or over an earlier one, is dropped.
+        assert_eq!(
+            split_code_spans("plain", &[(0, 99), (1, 3)]),
+            [("plain", false)]
+        );
+        assert_eq!(split_code_spans("plain", &[]), [("plain", false)]);
     }
 }

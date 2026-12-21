@@ -45,6 +45,8 @@ pub struct Piece {
     pub italic: bool,
     /// Monospace.
     pub mono: bool,
+    /// An inline code span (a chip in prose), not a code block's lines.
+    pub inline_code: bool,
     /// Strikethrough.
     pub strike: bool,
     /// A link's target; empty otherwise.
@@ -107,6 +109,7 @@ impl Piece {
             weight: 0,
             italic: false,
             mono: false,
+            inline_code: false,
             strike: false,
             href: String::new(),
             role,
@@ -373,6 +376,7 @@ pub(crate) fn flatten(
                 weight: if flags & BOLD != 0 { 700 } else { weight },
                 italic: flags & ITALIC != 0,
                 mono: mono || flags & CODE != 0,
+                inline_code: flags & CODE != 0 && !mono,
                 strike: flags & STRIKE != 0,
                 href: if flags & LINK != 0 {
                     href
@@ -407,6 +411,7 @@ pub(crate) fn flatten(
                     && last.weight == p.weight
                     && last.italic == p.italic
                     && last.mono == p.mono
+                    && last.inline_code == p.inline_code
                     && last.strike == p.strike
                     && last.href == p.href
                     && last.role == p.role
@@ -475,6 +480,7 @@ fn atom_piece(
         weight: if flags & BOLD != 0 { 700 } else { weight },
         italic: flags & ITALIC != 0,
         mono: false,
+        inline_code: false,
         strike: flags & STRIKE != 0,
         href: String::new(),
         role: Role::Link,
