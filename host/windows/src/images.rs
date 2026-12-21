@@ -16,8 +16,10 @@
 //!   rasterized in a fixed neutral ink. The ink is coverage only:
 //!   the shared painter recolours a symbol to its node's `color`.
 //! - `http(s)://` URLs: fetched off the window thread (the carrier's
-//!   agent shape: no redirects, bounded deadlines, platform
-//!   certificates) and decoded by the same raster/SVG routes. The
+//!   agent shape: bounded deadlines, platform certificates),
+//!   following at most five redirects under the policy
+//!   [`redirect_target`] names — http(s) only, no https downgrade,
+//!   no userinfo — and decoded by the same raster/SVG routes. The
 //!   first ask answers nothing and starts the fetch; completion
 //!   wakes the loop, whose next settle asks again and paints it.
 //!
@@ -42,6 +44,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[path = "images/redirect.rs"]
+mod redirect;
+use redirect::{redirect_target, MAX_REDIRECTS};
+
 /// A source longer than this is not decoded (daemon images are data
 /// URLs; the Linux raster cap is 8 MiB of decoded bytes).
 const MAX_SOURCE: usize = 12 * 1024 * 1024;
@@ -62,6 +68,8 @@ const NEUTRAL_INK: u32 = 0x8a8f_98ff;
 /// completion wake to ask again, so a transcript full of remote
 /// images cannot spawn a thread per row.
 const MAX_FETCHES: usize = 8;
+/// One fetch's whole budget, redirect chain included.
+const FETCH_DEADLINE: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
 struct Shared {
@@ -126,17 +134,20 @@ impl Images {
     }
 }
 
-/// One http(s) image: the carrier's agent shape (no redirects, so a
-/// redirecting URL stays an empty box rather than following a chain
-/// the daemon carrier would refuse), body capped at the raster
-/// limit, decoded by content sniffing like a data URL.
+/// One http(s) image: the carrier's agent shape, redirects
+/// followed by hand under [`redirect_target`]'s policy (the agent
+/// itself follows none, so no hop escapes the caps), one deadline
+/// and one body cap across the whole chain, decoded by content
+/// sniffing like a data URL. The fetch sends no headers, cookies,
+/// or credentials of its own, so a hop to another origin carries
+/// nothing from the origin that redirected.
 fn fetch(url: &str) -> Option<Picture> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .max_redirects(0)
         .max_redirects_will_error(false)
         .timeout_connect(Some(Duration::from_secs(5)))
-        .timeout_global(Some(Duration::from_secs(15)))
+        .timeout_global(Some(FETCH_DEADLINE))
         .proxy(None)
         .tls_config(
             ureq::tls::TlsConfig::builder()
@@ -145,22 +156,42 @@ fn fetch(url: &str) -> Option<Picture> {
         )
         .build()
         .into();
-    let mut response = agent.get(url).call().ok()?;
-    if !response.status().is_success() {
-        return None;
+    let deadline = std::time::Instant::now() + FETCH_DEADLINE;
+    let mut url = url.to_owned();
+    let mut followed = 0;
+    loop {
+        let remaining = deadline.checked_duration_since(std::time::Instant::now())?;
+        if remaining.is_zero() {
+            return None;
+        }
+        let mut response = agent
+            .get(&url)
+            .config()
+            .timeout_global(Some(remaining))
+            .build()
+            .call()
+            .ok()?;
+        if response.status().is_success() {
+            let svg = response
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.starts_with("image/svg+xml"));
+            let bytes = response
+                .body_mut()
+                .with_config()
+                .limit(MAX_BYTES as u64)
+                .read_to_vec()
+                .ok()?;
+            return decode_bytes(&bytes, svg);
+        }
+        let location = response
+            .headers()
+            .get("location")
+            .and_then(|value| value.to_str().ok());
+        url = redirect_target(&url, response.status().as_u16(), location, followed)?;
+        followed += 1;
     }
-    let svg = response
-        .headers()
-        .get("content-type")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("image/svg+xml"));
-    let bytes = response
-        .body_mut()
-        .with_config()
-        .limit(MAX_BYTES as u64)
-        .read_to_vec()
-        .ok()?;
-    decode_bytes(&bytes, svg)
 }
 
 fn decode_bytes(bytes: &[u8], svg: bool) -> Option<Picture> {
@@ -1109,6 +1140,102 @@ mod tests {
             requests.load(Ordering::SeqCst),
             before,
             "404 not re-fetched"
+        );
+    }
+
+    /// End to end over a local server: a relative redirect chain
+    /// lands the picture, a loop stops at the hop cap, and a
+    /// `file:` hop is never dialed. The redirected request
+    /// carries no cookie or authorization header — the fetch
+    /// sends none, so none can leak to the next origin.
+    #[test]
+    fn an_http_image_follows_redirects_within_caps() {
+        use std::io::{Read as _, Write as _};
+        let png = exact_data_seam::encoding::unbase64(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==",
+        )
+        .expect("png fixture");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let served = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut request = [0u8; 2048];
+                let read = stream.read(&mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..read]).into_owned();
+                let path = request
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_owned();
+                served.lock().unwrap().push(request);
+                let (head, body): (String, &[u8]) = match path.as_str() {
+                    "/redir.png" => (
+                        "HTTP/1.1 302 Found\r\nlocation: /hop.png\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".into(),
+                        b"",
+                    ),
+                    "/hop.png" => (
+                        "HTTP/1.1 307 Temporary Redirect\r\nlocation: red.png\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".into(),
+                        b"",
+                    ),
+                    "/red.png" => (
+                        format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                            png.len()
+                        ),
+                        &png,
+                    ),
+                    "/loop.png" => (
+                        "HTTP/1.1 302 Found\r\nlocation: /loop.png\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".into(),
+                        b"",
+                    ),
+                    "/escape.png" => (
+                        "HTTP/1.1 302 Found\r\nlocation: file:///etc/passwd\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".into(),
+                        b"",
+                    ),
+                    _ => (
+                        "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                            .into(),
+                        b"",
+                    ),
+                };
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(body);
+            }
+        });
+        let picture = fetch(&format!("http://{addr}/redir.png")).expect("chain lands");
+        assert_eq!((picture.width, picture.height), (1, 1));
+        assert!((pixel(&picture, 0, 0) >> 24) > 0xf0, "red pixel");
+        {
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 3, "two hops then the picture: {seen:?}");
+            for request in seen.iter() {
+                let lower = request.to_ascii_lowercase();
+                assert!(
+                    !lower.contains("cookie:") && !lower.contains("authorization:"),
+                    "no credential headers on any hop: {request}"
+                );
+            }
+        }
+        assert!(
+            fetch(&format!("http://{addr}/loop.png")).is_none(),
+            "loop stops"
+        );
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            3 + MAX_REDIRECTS + 1,
+            "the loop is dialed once plus the capped hops"
+        );
+        assert!(
+            fetch(&format!("http://{addr}/escape.png")).is_none(),
+            "file: hop refused"
+        );
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            3 + MAX_REDIRECTS + 2,
+            "the escape target is never dialed"
         );
     }
 
