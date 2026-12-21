@@ -216,6 +216,8 @@ impl Labels {
                 chips: Vec::new(),
                 links: Vec::new(),
                 link_colour: D2D1_COLOR_F::default(),
+                muted: Vec::new(),
+                muted_colour: D2D1_COLOR_F::default(),
                 layout,
                 transform: Matrix3x2::scale(sx, sy) * Matrix3x2::translation(x * sx, y * sy),
                 color: D2D1_COLOR_F { r, g, b, a: 1. },
