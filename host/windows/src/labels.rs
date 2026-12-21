@@ -1528,7 +1528,7 @@ mod tests {
             unsafe { layout.GetMetrics(&mut metrics).unwrap() };
             (layout, metrics.width)
         };
-        let (_, bare) = width(&[("a ", plain), ("code", code), (" b", plain)]);
+        let (bare_layout, bare) = width(&[("a ", plain), ("code", code), (" b", plain)]);
         let (layout, padded) = width(&[
             ("a ", plain),
             (
@@ -1552,17 +1552,21 @@ mod tests {
         assert!((extra - 2. * pad).abs() < 1.5, "extra {extra} pads {}", 2. * pad);
         let hits = field::range(&layout, 2, 6).unwrap();
         assert_eq!(hits.len(), 1);
-        let (_, prose) = width(&[("a ", plain)]);
+        let bare_hits = field::range(&bare_layout, 2, 6).unwrap();
+        assert_eq!(bare_hits.len(), 1);
+        // The hit extent is the chip rect: same left as the bare
+        // span (the leading pad is inside it), wider by both pads.
         assert!(
-            (hits[0].left - prose).abs() < 1.5,
-            "chip left {} prose end {prose}",
-            hits[0].left
+            (hits[0].left - bare_hits[0].left).abs() < 1.5,
+            "chip left {} bare left {}",
+            hits[0].left,
+            bare_hits[0].left
         );
         assert!(
-            (hits[0].width - (padded - prose - (bare - prose) + 2. * pad)).abs() < 3.
-                || hits[0].width > 2. * pad,
-            "chip width {}",
-            hits[0].width
+            (hits[0].width - bare_hits[0].width - 2. * pad).abs() < 1.5,
+            "chip width {} bare width {}",
+            hits[0].width,
+            bare_hits[0].width
         );
     }
 
