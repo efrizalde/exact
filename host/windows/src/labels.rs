@@ -1069,10 +1069,11 @@ mod tests {
                 (" now", false)
             ]
         );
-        // A span past the text, or over an earlier one, is dropped.
+        // A span past the text is dropped; a later valid span still
+        // applies, and one overlapping an applied span is dropped.
         assert_eq!(
-            split_code_spans("plain", &[(0, 99), (1, 3)]),
-            [("plain", false)]
+            split_code_spans("plain", &[(0, 99), (1, 3), (2, 4)]),
+            [("p", false), ("la", true), ("in", false)]
         );
         assert_eq!(split_code_spans("plain", &[]), [("plain", false)]);
     }
