@@ -155,9 +155,12 @@ fn presentation<const SPARSE: bool>(
 }
 
 /// One styled span of a Markdown text: a UTF-16 range into its
-/// displayed text and the inline styles that apply over it, nested
-/// styles combined (fork slice, koko-windows-host).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// displayed text and the styles that apply over it, nested styles
+/// combined (fork slice, koko-windows-host). A span is carried
+/// wherever the reader's piece differs from plain prose, so measure
+/// and paint split the same runs: a heading's scale, a quote's
+/// muted role, a link's target.
+#[derive(Clone, Debug, PartialEq)]
 pub struct MarkdownSpan {
     pub start: u32,
     pub end: u32,
@@ -166,6 +169,41 @@ pub struct MarkdownSpan {
     pub bold: bool,
     pub italic: bool,
     pub link: bool,
+    /// Strikethrough (`~~gone~~`, a done task's text).
+    pub strike: bool,
+    /// Monospace: inline code, a code block's lines, a table.
+    pub mono: bool,
+    /// Quoted text: muted beside its `▎` bars.
+    pub quote: bool,
+    /// A marker glyph: quote bars, bullets, boxes, a rule, a
+    /// footnote mark. Muted like a quote, never italic.
+    pub marker: bool,
+    /// Font size relative to the node's own: a heading's scale, the
+    /// reader's 0.92 for inline code, a short block gap. One is
+    /// the node's size.
+    pub scale: f32,
+    /// A link's target; empty for every other span. The host
+    /// scheme-checks it before opening anything.
+    pub href: Box<str>,
+}
+
+impl Default for MarkdownSpan {
+    fn default() -> Self {
+        Self {
+            start: 0,
+            end: 0,
+            code: false,
+            bold: false,
+            italic: false,
+            link: false,
+            strike: false,
+            mono: false,
+            quote: false,
+            marker: false,
+            scale: 1.,
+            href: Box::default(),
+        }
+    }
 }
 
 /// Per-node presentation facts read by `host/terminal` alongside `exact_scene::Snapshot`.
@@ -1518,6 +1556,76 @@ component App
                 .values()
                 .any(|m| m.test_id.as_deref() == Some("row-1")),
             "virtualized row must appear in terminal companion"
+        );
+    }
+
+    #[test]
+    fn markdown_spans_carry_heading_strike_quote_and_link_target() {
+        // One Markdown node, every block the reader flattens: the
+        // companion spans must carry the heading's scale, the
+        // strike, the quote and its bars, and the link's target,
+        // or the host paints them flat and the link is paint only.
+        let source = "\
+component App
+  state prose = \"# Title\\n\\n~~gone~~ and [docs](https://example.test/x) and [bad](file:///etc/passwd)\\n\\n> quoted words\"
+  view
+    column
+      text prose markup=\"markdown\" testId=\"prose\"
+";
+        let plan = contract::compile(source).unwrap();
+        let mut engine: CoreEngine = CoreEngine::open_terminal(
+            plan,
+            1,
+            Box::new(Cell),
+            Viewport {
+                width: 640.,
+                height: 384.,
+                font: 16.,
+            },
+            exact_core_link::terminal(),
+        )
+        .unwrap();
+        engine.open("/").unwrap();
+        let (_rev, comp) = engine.take_revision_with_terminal(None).unwrap().unwrap();
+        let prose = comp
+            .nodes
+            .values()
+            .find(|m| m.test_id.as_deref() == Some("prose"))
+            .expect("prose node in terminal companion");
+        let spans = &prose.markdown_spans;
+        let heading = spans
+            .iter()
+            .find(|s| s.scale > 1.)
+            .expect("heading span carries its scale");
+        assert_eq!((heading.start, heading.end), (0, 5));
+        assert!((heading.scale - 1.6).abs() < 0.001 && heading.bold);
+        assert!(
+            spans.iter().any(|s| s.strike),
+            "struck span carried: {spans:?}"
+        );
+        let docs = spans
+            .iter()
+            .find(|s| &*s.href == "https://example.test/x")
+            .expect("link span carries its target");
+        assert!(docs.link);
+        assert!(
+            spans.iter().any(|s| &*s.href == "file:///etc/passwd"),
+            "a refused scheme still rides the span; the host refuses it"
+        );
+        assert!(
+            spans.iter().any(|s| s.quote),
+            "quoted span carried: {spans:?}"
+        );
+        assert!(
+            spans.iter().any(|s| s.marker),
+            "quote bars carried as a marker: {spans:?}"
+        );
+        // Neighbours that paint alike merge, but two links over
+        // different targets never merge into one span.
+        assert_eq!(
+            spans.iter().filter(|s| s.link).count(),
+            2,
+            "two links, two spans: {spans:?}"
         );
     }
 }

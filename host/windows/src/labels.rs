@@ -48,6 +48,8 @@ pub struct Style {
     pub italic: bool,
     /// A Markdown link's underline, set on its range in the layout.
     pub underline: bool,
+    /// A Markdown strikethrough, set on its range in the layout.
+    pub strike: bool,
     pub rtl: bool,
     pub space: WhiteSpace,
     /// Plan font stack index (0 = system-ui); see `fonts`.
@@ -120,10 +122,12 @@ fn content_runs(
                     let at = chars.len() as u32;
                     chars.push(32);
                     if start.is_none() {
-                        // The separator itself is never underlined,
-                        // even where its run is a link.
+                        // The separator itself is never underlined
+                        // or struck, even where its run is a link or
+                        // struck text.
                         let supplier = Style {
                             underline: false,
+                            strike: false,
                             ..supplier
                         };
                         ranges.push((at, 1, supplier, from));
@@ -176,7 +180,7 @@ fn split_markdown_spans<'a>(
         if a < b {
             parts.push((&text[a..b], None));
         }
-        parts.push((&text[b..c], Some(*span)));
+        parts.push((&text[b..c], Some(span.clone())));
         from = span.end;
     }
     if let Some(a) = byte_at(from) {
@@ -205,6 +209,34 @@ fn link_colour(ink: u32) -> D2D1_COLOR_F {
         r: r as f32 / 255.,
         g: g as f32 / 255.,
         b: b as f32 / 255.,
+        a: 1.,
+    }
+}
+
+/// The muted colour for quoted text and marker glyphs, from the
+/// ink as `link_colour` reads it: neutral ink takes the scheme's
+/// grey (pale ink on a dark scheme the paler grey), and a strongly
+/// coloured ink is mixed halfway to that grey so an authored colour
+/// stays itself, quieter.
+fn muted_colour(ink: u32) -> D2D1_COLOR_F {
+    let [r, g, b, _] = ink.to_be_bytes().map(u32::from);
+    let spread = r.max(g).max(b) - r.min(g).min(b);
+    let grey = if (r * 299 + g * 587 + b * 114) / 1000 > 128 {
+        0x9c
+    } else {
+        0x6b
+    };
+    let mix = |v: u32| {
+        if spread > 40 {
+            (v + grey) / 2
+        } else {
+            grey
+        }
+    };
+    D2D1_COLOR_F {
+        r: mix(r) as f32 / 255.,
+        g: mix(g) as f32 / 255.,
+        b: mix(b) as f32 / 255.,
         a: 1.,
     }
 }
@@ -356,6 +388,9 @@ impl Measurer {
                 if run.underline {
                     layout.SetUnderline(true, range)?;
                 }
+                if run.strike {
+                    layout.SetStrikethrough(true, range)?;
+                }
                 if run.spacing != 0. {
                     layout.cast::<IDWriteTextLayout1>()?.SetCharacterSpacing(
                         0.,
@@ -419,6 +454,7 @@ impl Measurer {
             weight: face.font_weight,
             italic: face.font_style as u8 != 0,
             underline: false,
+            strike: false,
             rtl: request.paragraph.direction as u8 != 0,
             space: request.paragraph.white_space,
             family: face.font_family,
@@ -520,6 +556,11 @@ pub(super) struct Labels {
     )>,
     software: Option<Software>,
     pub(super) pending: Vec<Ink>,
+    /// The displayed frame's Markdown link rects in device
+    /// pixels, with their targets: a click that lands on one
+    /// opens it. Rebuilt by every paint pass; the frame on
+    /// screen is the one a click is aimed at.
+    pub(super) link_hits: Vec<(Rect, Box<str>)>,
     _apartment: Apartment,
 }
 
@@ -535,9 +576,26 @@ impl Labels {
                 layouts: VecDeque::new(),
                 software: None,
                 pending: Vec::new(),
+                link_hits: Vec::new(),
                 _apartment: apartment,
             })
         }
+    }
+
+    /// A paint pass starts: the previous frame's link targets
+    /// retire, and this pass's labels record their own.
+    pub(super) fn begin_frame(&mut self) {
+        self.link_hits.clear();
+    }
+
+    /// The Markdown link target at a device point of the
+    /// displayed frame, topmost last-painted first.
+    pub(super) fn link_at(&self, x: i32, y: i32) -> Option<Box<str>> {
+        self.link_hits
+            .iter()
+            .rev()
+            .find(|(rect, _)| rect.contains(x, y))
+            .map(|(_, href)| href.clone())
     }
 
     fn prepare(&mut self, view: &View<'_>, frame: &Frame, label: Label<'_>) -> Result<Option<Ink>> {
@@ -563,6 +621,7 @@ impl Labels {
                 .unwrap_or(400),
             italic: meta.is_some_and(|m| m.font_slant != 0),
             underline: false,
+            strike: false,
             rtl: paragraph.and_then(|p| p.rtl).unwrap_or(false),
             space: label.white_space,
             family: paragraph.map(|p| p.family).unwrap_or(0),
@@ -577,24 +636,25 @@ impl Labels {
             .map_or(0, |(s, _)| s.alignment);
         let key = (style, rect.w, rect.h, label.button, alignment);
         // Styled spans in a Markdown label measure and paint in
-        // their own face (fork slice, koko-windows-host): inline
-        // code mono inside its chip, bold at 700, italic slanted,
-        // a link underlined in the link colour.
+        // their own face (fork slice, koko-windows-host): a
+        // heading at its scale, code mono inside its chip, bold
+        // at 700, italic slanted, struck text struck in the
+        // layout, a link underlined in the link colour, quoted
+        // text and markers muted. Measure splits the same spans
+        // at the same scale, so the wrap it chose is the wrap
+        // painted here.
         let spans: &[exact_core_engine::MarkdownSpan] = meta.map_or(&[], |m| &m.markdown_spans);
         let parts = split_markdown_spans(label.text, spans);
         let runs: Vec<(&str, Style)> = parts
             .iter()
             .map(|(text, span)| {
-                let run = span.map_or(style, |span| Style {
-                    size: if span.code {
-                        style.size * 0.92
-                    } else {
-                        style.size
-                    },
+                let run = span.as_ref().map_or(style, |span| Style {
+                    size: style.size * span.scale,
                     weight: if span.bold { 700 } else { style.weight },
                     italic: style.italic || span.italic,
                     underline: span.link,
-                    family: if span.code { 6 } else { style.family },
+                    strike: span.strike,
+                    family: if span.mono { 6 } else { style.family },
                     ..style
                 });
                 (*text, run)
@@ -651,17 +711,20 @@ impl Labels {
             // One chip per visual line a code span covers: the ink
             // at a whisper of alpha for the ground, a hairline of
             // it for the border, padded past the glyphs and centred
-            // in the line box. A link span's lines are kept as
-            // device rects so `Ink::draw` can repaint exactly those
-            // glyphs in the link colour, over the ink pass.
+            // in the line box. A link or muted span's lines are
+            // kept as device rects so `Ink::draw` can repaint
+            // exactly those glyphs in their colour, over the ink
+            // pass; a link's rects also stand as its click target
+            // where the scheme may open.
             let mut chips = Vec::new();
             let mut links = Vec::new();
+            let mut muted = Vec::new();
             if !spans.is_empty() {
                 for &(start, length, _, part) in &ranges {
-                    let Some(span) = parts.get(part).and_then(|(_, span)| *span) else {
+                    let Some(span) = parts.get(part).and_then(|(_, span)| span.as_ref()) else {
                         continue;
                     };
-                    if !(span.code || span.link) {
+                    if !(span.code || span.link || span.quote || span.marker) {
                         continue;
                     }
                     // A collapsed separator space carries its
@@ -674,7 +737,7 @@ impl Labels {
                     }
                     for hit in field::range(&layout, start, start + length)? {
                         if span.code {
-                            let height = (style.size * 1.3).min(hit.height);
+                            let height = (style.size * span.scale * 1.42).min(hit.height);
                             let chip = Rect {
                                 x: rect.x + ((hit.left - 3.) * sx).round() as i32,
                                 y: rect.y
@@ -685,13 +748,22 @@ impl Labels {
                             let alpha = |a: u32| (label.ink & !255) | (a * (label.ink & 255) / 255);
                             chips.push((chip, alpha(10), alpha(18)));
                         }
+                        let line = Rect {
+                            x: rect.x + ((hit.left - 1.) * sx).round() as i32,
+                            y: rect.y + (hit.top * sy).round() as i32,
+                            w: ((hit.width + 2.) * sx).round() as i32,
+                            h: (hit.height * sy).round() as i32,
+                        };
                         if span.link {
-                            links.push(Rect {
-                                x: rect.x + ((hit.left - 1.) * sx).round() as i32,
-                                y: rect.y + (hit.top * sy).round() as i32,
-                                w: ((hit.width + 2.) * sx).round() as i32,
-                                h: (hit.height * sy).round() as i32,
-                            });
+                            links.push(line);
+                            if crate::links::openable(&span.href) {
+                                let target = line.intersect(clip.rect);
+                                if !target.is_empty() {
+                                    self.link_hits.push((target, span.href.clone()));
+                                }
+                            }
+                        } else if span.quote || span.marker {
+                            muted.push(line);
                         }
                     }
                 }
@@ -701,6 +773,8 @@ impl Labels {
                 chips,
                 links,
                 link_colour: link_colour(label.ink),
+                muted,
+                muted_colour: muted_colour(label.ink),
                 layout,
                 transform: Matrix3x2::scale(sx, sy)
                     * Matrix3x2::translation(rect.x as f32, rect.y as f32),
@@ -755,6 +829,9 @@ pub(super) struct Ink {
     /// Link spans' device rects, repainted in `link_colour`.
     links: Vec<Rect>,
     link_colour: D2D1_COLOR_F,
+    /// Quote and marker spans' device rects, repainted muted.
+    muted: Vec<Rect>,
+    muted_colour: D2D1_COLOR_F,
     layout: IDWriteTextLayout,
     transform: Matrix3x2,
     color: D2D1_COLOR_F,
@@ -780,12 +857,19 @@ impl Ink {
                 brush,
                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
             );
-            // Repaint each link span's glyphs in the link colour,
-            // clipped to its visual lines; the underline the layout
-            // carries takes the same brush. The clip is pushed
-            // under an identity transform so its device rect means
-            // the same on the software tile and the device context.
-            for link in &self.links {
+            // Repaint each link span's glyphs in the link colour
+            // and each quote or marker span's muted, clipped to
+            // their visual lines; a link's underline, which the
+            // layout carries, takes the same brush. The clip is
+            // pushed under an identity transform so its device
+            // rect means the same on the software tile and the
+            // device context.
+            for (link, colour) in self
+                .links
+                .iter()
+                .map(|rect| (rect, &self.link_colour))
+                .chain(self.muted.iter().map(|rect| (rect, &self.muted_colour)))
+            {
                 target.SetTransform(&Matrix3x2::identity());
                 target.PushAxisAlignedClip(
                     &D2D_RECT_F {
@@ -801,7 +885,7 @@ impl Ink {
                     M32: self.transform.M32 - y as f32,
                     ..self.transform
                 });
-                brush.SetColor(&self.link_colour);
+                brush.SetColor(colour);
                 target.DrawTextLayout(
                     Vector2::default(),
                     &self.layout,
@@ -975,6 +1059,7 @@ mod tests {
             weight: 400,
             italic: false,
             underline: false,
+            strike: false,
             rtl: false,
             space: WhiteSpace::PreWrap,
             family: 0,
@@ -1185,12 +1270,16 @@ mod tests {
             bold,
             italic,
             link,
+            ..MarkdownSpan::default()
         };
         // UTF-16 ranges, as the companion carries them: the emoji
         // before the span counts two units. Nested styles ride one
         // span with every flag set.
         let code = span(9, 19, true, false, false, false);
-        let parts = split_markdown_spans("a \u{1f600} run cargo test now", &[code]);
+        let parts = split_markdown_spans(
+            "a \u{1f600} run cargo test now",
+            std::slice::from_ref(&code),
+        );
         assert_eq!(
             parts,
             [
@@ -1201,7 +1290,7 @@ mod tests {
         );
         let nested = span(0, 4, false, true, true, true);
         assert_eq!(
-            split_markdown_spans("both rest", &[nested]),
+            split_markdown_spans("both rest", std::slice::from_ref(&nested)),
             [("both", Some(nested)), (" rest", None)]
         );
         // A span past the text is dropped; a later valid span still
@@ -1212,7 +1301,7 @@ mod tests {
                 "plain",
                 &[
                     span(0, 99, true, false, false, false),
-                    valid,
+                    valid.clone(),
                     span(2, 4, false, false, true, false),
                 ],
             ),
@@ -1224,7 +1313,7 @@ mod tests {
         assert_eq!(
             split_markdown_spans(
                 "\u{1f600} x",
-                &[span(0, 1, false, true, false, false), after],
+                &[span(0, 1, false, true, false, false), after.clone()],
             ),
             [("\u{1f600} ", None), ("x", Some(after))]
         );
@@ -1232,7 +1321,7 @@ mod tests {
         let first = span(0, 1, false, true, false, false);
         let second = span(1, 2, false, false, true, false);
         assert_eq!(
-            split_markdown_spans("ab", &[first, second]),
+            split_markdown_spans("ab", &[first.clone(), second.clone()]),
             [("a", Some(first)), ("b", Some(second))]
         );
         assert_eq!(split_markdown_spans("plain", &[]), [("plain", None)]);
@@ -1267,6 +1356,127 @@ mod tests {
                 (9, 3, false, 2)
             ]
         );
+    }
+
+    #[test]
+    fn heading_scale_and_strike_reach_the_layout() {
+        // The runs prepare builds for a heading span and a struck
+        // span: the heading glyphs stand at the reader's scale in
+        // the layout itself, and the strike is the layout's, so
+        // paint and the measured wrap cannot disagree.
+        let measure = Measurer::new().unwrap();
+        let plain = style(None, 0.);
+        let heading = Style {
+            size: plain.size * 1.6,
+            weight: 700,
+            ..plain
+        };
+        let struck = Style {
+            strike: true,
+            ..plain
+        };
+        let (chars, ranges) = content_runs(
+            &[("Title ", heading), ("gone", struck), (" kept", plain)],
+            WhiteSpace::PreWrap,
+        );
+        let layout = measure
+            .layout_chars(&chars, &plain, (400., 400.), &ranges)
+            .unwrap();
+        unsafe {
+            let mut range = DWRITE_TEXT_RANGE::default();
+            let size = layout.GetFontSize(0, &mut range).unwrap();
+            assert!((size - 22.4).abs() < 0.01, "heading size {size}");
+            assert_eq!((range.startPosition, range.length), (0, 6));
+            assert!(!layout.GetStrikethrough(0, &mut range).unwrap().as_bool());
+            assert!(layout.GetStrikethrough(6, &mut range).unwrap().as_bool());
+            assert_eq!((range.startPosition, range.length), (6, 4));
+            assert!(!layout.GetStrikethrough(11, &mut range).unwrap().as_bool());
+            // The heading line stands taller than a body line.
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            layout.GetMetrics(&mut metrics).unwrap();
+            let body = lines(&measure, "Title gone kept", &plain);
+            assert!(
+                metrics.height > body[0].height + 4.,
+                "heading height {} body {}",
+                metrics.height,
+                body[0].height
+            );
+        }
+        // A collapsed separator after struck text is not struck:
+        // the strike ends at the last glyph, as the underline does.
+        let (chars, ranges) =
+            content_runs(&[("gone ", struck), ("kept", plain)], WhiteSpace::Normal);
+        assert_eq!(String::from_utf16(&chars).unwrap(), "gone kept");
+        let flags: Vec<(u32, u32, bool)> = ranges
+            .iter()
+            .map(|(start, length, run, _)| (*start, *length, run.strike))
+            .collect();
+        assert_eq!(flags, [(0, 4, true), (4, 1, false), (5, 4, false)]);
+    }
+
+    #[test]
+    fn quote_and_marker_muted_colour_follows_the_ink_scheme() {
+        // Dark ink on a light scheme mutes to the deep grey; pale
+        // ink on a dark scheme to the pale grey; an authored
+        // colour mixes halfway instead of flattening to grey.
+        let light = muted_colour(0x1a1a1aff);
+        assert_eq!(
+            (light.r, light.g, light.b),
+            (0x6b as f32 / 255., 0x6b as f32 / 255., 0x6b as f32 / 255.)
+        );
+        let dark = muted_colour(0xf2f2f2ff);
+        assert_eq!(
+            (dark.r, dark.g, dark.b),
+            (0x9c as f32 / 255., 0x9c as f32 / 255., 0x9c as f32 / 255.)
+        );
+        let authored = muted_colour(0x7c3aedff);
+        assert!(authored.r > authored.g && authored.b > authored.r);
+        assert!(authored.b < 0xed as f32 / 255.);
+    }
+
+    #[test]
+    fn link_hits_answer_the_topmost_target_and_retire() {
+        let mut labels = Labels {
+            grid: Grid::ONE,
+            shown: Grid::ONE,
+            measure: Measurer::new().unwrap(),
+            layouts: VecDeque::new(),
+            software: None,
+            pending: Vec::new(),
+            link_hits: vec![
+                (
+                    Rect {
+                        x: 0,
+                        y: 0,
+                        w: 100,
+                        h: 20,
+                    },
+                    "https://under.example/".into(),
+                ),
+                (
+                    Rect {
+                        x: 10,
+                        y: 0,
+                        w: 50,
+                        h: 20,
+                    },
+                    "https://over.example/".into(),
+                ),
+            ],
+            _apartment: Apartment,
+        };
+        assert_eq!(
+            labels.link_at(20, 10).as_deref(),
+            Some("https://over.example/")
+        );
+        assert_eq!(
+            labels.link_at(80, 10).as_deref(),
+            Some("https://under.example/")
+        );
+        assert_eq!(labels.link_at(20, 20), None);
+        // A new paint pass retires the displayed frame's targets.
+        labels.begin_frame();
+        assert_eq!(labels.link_at(20, 10), None);
     }
 
     #[test]

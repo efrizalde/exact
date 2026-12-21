@@ -423,6 +423,7 @@ mod tests {
             weight: 400,
             italic: false,
             underline: false,
+            strike: false,
             rtl: false,
             space: WhiteSpace::Normal,
             family,

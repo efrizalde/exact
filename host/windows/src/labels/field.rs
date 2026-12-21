@@ -19,6 +19,7 @@ fn label_style(field: &FieldStyle) -> Style {
         weight: field.weight,
         italic: field.italic,
         underline: false,
+        strike: false,
         rtl: field.rtl,
         // A field keeps its spaces and breaks only where its value
         // does; a long line scrolls to its caret instead of wrapping.

@@ -5,6 +5,7 @@ pub use display::{Frame, Held, Host};
 mod bundle;
 mod carrier;
 mod images;
+mod links;
 mod module;
 pub use bundle::{load as load_bundle, Bundle};
 pub use carrier::FetchHttp;
@@ -13,7 +14,7 @@ use exact_plan::Plan;
 pub use module::{ModuleCalls, ModuleSession, RawModule};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 use std::{collections::HashMap, time::Duration};
 
@@ -307,6 +308,10 @@ pub struct Targets {
     /// The focused field's caret in client pixels, packed
     /// x<<32|y, where the IME candidate window belongs.
     caret: Arc<AtomicU64>,
+    /// The displayed frame's Markdown link rects in client
+    /// pixels, so the window thread can show the hand cursor
+    /// over one without asking the engine.
+    link_rects: Arc<Mutex<Vec<(i32, i32, i32, i32)>>>,
 }
 
 impl Targets {
@@ -320,6 +325,21 @@ impl Targets {
     pub fn caret(&self) -> (i32, i32) {
         let packed = self.caret.load(Ordering::Acquire);
         ((packed >> 32) as u32 as i32, packed as u32 as i32)
+    }
+
+    #[cfg_attr(not(all(windows, feature = "directwrite")), allow(dead_code))]
+    fn set_link_rects(&self, rects: Vec<(i32, i32, i32, i32)>) {
+        *self.link_rects.lock().unwrap() = rects;
+    }
+
+    /// Whether a client point stands over a Markdown link of
+    /// the displayed frame.
+    pub fn over_link(&self, x: i32, y: i32) -> bool {
+        self.link_rects
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|&(rx, ry, rw, rh)| x >= rx && x < rx + rw && y >= ry && y < ry + rh)
     }
 }
 
@@ -348,6 +368,13 @@ struct Viewport {
     revision: u64,
     pixels: (u32, u32),
     shown: (u32, u32),
+    /// The Markdown link the pointer went down on, where it did:
+    /// releasing over the same link opens it, releasing elsewhere
+    /// is a drag, not a click.
+    pressed_link: Option<Box<str>>,
+    /// Where an opened link goes; `None` is the shell. Tests
+    /// record instead of opening a browser.
+    link_opener: Option<Box<dyn FnMut(&str) -> bool + Send>>,
     #[cfg(all(windows, feature = "directwrite"))]
     labels: Option<labels::Labels>,
 }
@@ -510,6 +537,8 @@ impl Display {
                 revision: 0,
                 pixels,
                 shown: pixels,
+                pressed_link: None,
+                link_opener: None,
                 #[cfg(all(windows, feature = "directwrite"))]
                 labels,
             },
@@ -699,6 +728,18 @@ fn copy_selection<C: display::Calls, H: display::Http>(
     Ok(())
 }
 
+/// The Markdown link target at a client point of the displayed
+/// frame, where the DirectWrite painter recorded one. The bitmap
+/// painter records none, so its links stay paint.
+fn link_at(view: &Viewport, x: i32, y: i32) -> Option<Box<str>> {
+    #[cfg(all(windows, feature = "directwrite"))]
+    if let Some(labels) = &view.labels {
+        return labels.link_at(x, y);
+    }
+    let _ = (view, x, y);
+    None
+}
+
 fn dispatch_frame<
     C: display::Calls,
     H: display::Http,
@@ -746,6 +787,11 @@ fn dispatch_frame<
             // A click places the caret and a drag extends the
             // selection; both report through selectionchange.
             let down = matches!(input, Input::Down(..));
+            if down {
+                if let Some(view) = view.as_deref_mut() {
+                    view.pressed_link = link_at(view, px, py);
+                }
+            }
             let before = editable_field(host).map(|field| (field, host.selection(field)));
             let (x, y) = position(host, view.as_deref(), px, py);
             if down {
@@ -760,10 +806,37 @@ fn dispatch_frame<
             }
         }
         Input::Up(px, py) => {
-            let (x, y) = position(host, view.as_deref(), px, py);
-            host.pointer_up(x, y)?;
+            // A click on a Markdown link opens it and presses
+            // nothing under it; the press is retired, not
+            // activated. Any other release is the host's.
+            let opened = view.as_deref_mut().and_then(|view| {
+                let pressed = view.pressed_link.take()?;
+                (link_at(view, px, py).as_deref() == Some(&*pressed)).then_some((view, pressed))
+            });
+            match opened {
+                Some((view, href)) => {
+                    host.pointer_leave();
+                    match view.link_opener.as_mut() {
+                        Some(opener) => {
+                            opener(&href);
+                        }
+                        None => {
+                            links::open(&href);
+                        }
+                    }
+                }
+                None => {
+                    let (x, y) = position(host, view.as_deref(), px, py);
+                    host.pointer_up(x, y)?;
+                }
+            }
         }
-        Input::Cancel => host.pointer_leave(),
+        Input::Cancel => {
+            if let Some(view) = view.as_deref_mut() {
+                view.pressed_link = None;
+            }
+            host.pointer_leave()
+        }
         Input::Wheel(px, py, dy) => {
             let (x, y) = position(host, view.as_deref(), px, py);
             host.wheel(x, y, dy)?;
@@ -985,6 +1058,7 @@ fn dispatch_frame<
             ) => {
                 commands.clear();
                 labels.grid = display::frame::Grid::new(host.size(), dest);
+                labels.begin_frame();
                 let painted = host.stage_native_layers::<HARDWARE>(
                     pixels,
                     labels,
@@ -1032,6 +1106,13 @@ fn dispatch_frame<
             #[cfg(all(windows, feature = "directwrite"))]
             if let Some(labels) = &mut v.labels {
                 labels.shown = labels.grid;
+                v.targets.set_link_rects(
+                    labels
+                        .link_hits
+                        .iter()
+                        .map(|(rect, _)| (rect.x, rect.y, rect.w, rect.h))
+                        .collect(),
+                );
             }
             v.text = text;
             v.publish(changed, same_port);
@@ -1648,5 +1729,61 @@ mod fetch_paste_tests {
             .dispatch(Input::DragLeave(files), &mut show)
             .unwrap();
         assert_eq!(display.host.text("leaves").as_deref(), Some("2"));
+    }
+}
+
+#[cfg(all(test, windows, feature = "directwrite"))]
+mod markdown_link_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[test]
+    fn markdown_link_click_opens_only_on_the_link() {
+        // A transcript in miniature: one openable link, one
+        // file: link that must stay paint, and prose around them.
+        let plan = contract::compile(
+            "component App\n\
+             \x20 state prose = \"see [docs](https://example.test/x) and [bad](file:///etc/passwd) now\"\n\
+             \x20 view\n\
+             \x20   column\n\
+             \x20     text prose markup=\"markdown\" testId=\"prose\" font-size=14 line-height=\"23px\"\n",
+        )
+        .unwrap();
+        let program = Program::admit_with(plan, "/", false)
+            .unwrap()
+            .with_directwrite();
+        let mut display =
+            Display::start(&program, (640, 480), 96, Targets::default(), || {}, None).unwrap();
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let record = opened.clone();
+        display.view.link_opener = Some(Box::new(move |url| {
+            record.lock().unwrap().push(url.to_string());
+            true
+        }));
+        let mut show = |frame: Frame, _pixels: (u32, u32)| Ok(frame);
+        display.dispatch(Input::Expose, &mut show).unwrap();
+        // Only the https link recorded a click target.
+        let hits = &display.view.labels.as_ref().unwrap().link_hits;
+        assert_eq!(hits.len(), 1, "one openable link target: {hits:?}");
+        let (rect, href) = &hits[0];
+        assert_eq!(&**href, "https://example.test/x");
+        let (cx, cy) = (rect.x + rect.w / 2, rect.y + rect.h / 2);
+        assert!(display.view.targets.over_link(cx, cy));
+        // Down on the link, up off it: a drag, nothing opens.
+        display.dispatch(Input::Down(cx, cy), &mut show).unwrap();
+        display.dispatch(Input::Up(4, 400), &mut show).unwrap();
+        assert!(opened.lock().unwrap().is_empty());
+        // Down and up on the link: it opens, once.
+        display.dispatch(Input::Down(cx, cy), &mut show).unwrap();
+        display.dispatch(Input::Up(cx, cy), &mut show).unwrap();
+        assert_eq!(
+            opened.lock().unwrap().as_slice(),
+            ["https://example.test/x"]
+        );
+        // The target stands where it did, so a second click
+        // opens it again.
+        display.dispatch(Input::Down(cx, cy), &mut show).unwrap();
+        display.dispatch(Input::Up(cx, cy), &mut show).unwrap();
+        assert_eq!(opened.lock().unwrap().len(), 2);
     }
 }

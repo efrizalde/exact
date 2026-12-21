@@ -321,6 +321,20 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
                 Err(_) => PostQuitMessage(1),
             }
         }
+        WM_SETCURSOR if (lparam & 0xffff) as u32 == HTCLIENT => {
+            // The hand over a Markdown link of the displayed
+            // frame; the arrow everywhere else is the class
+            // cursor, left to the default procedure.
+            let mut point = POINT::default();
+            if GetCursorPos(&mut point) != 0
+                && ScreenToClient(hwnd, &mut point) != 0
+                && targets.over_link(point.x, point.y)
+            {
+                SetCursor(LoadCursorW(null_mut(), IDC_HAND));
+                return 1;
+            }
+            return DefWindowProcW(hwnd, message, wparam, lparam);
+        }
         WM_LBUTTONDOWN => {
             post(Input::Down(x, y));
             SetCapture(hwnd);

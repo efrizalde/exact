@@ -1158,33 +1158,78 @@ pub(super) fn markdown_text(text: &str) -> String {
 /// Styled spans of a Markdown source, as UTF-16 ranges into the
 /// displayed text `markdown_text` returns (fork slice,
 /// koko-windows-host): the scene text is flattened, so a host that
-/// paints inline code, bold, italic, or links needs the spans
-/// carried beside it. Pieces already combine nested styles, so a
-/// bold link is one span with both flags; neighbours with the same
-/// flags merge.
+/// paints headings, quotes, strikethrough, inline code, bold,
+/// italic, or links needs the spans carried beside it. Pieces
+/// already combine nested styles, so a bold link in a heading is
+/// one span with every flag and the heading's scale; neighbours
+/// that paint alike merge, and two links merge only over the same
+/// target.
 #[cfg(not(exact_core_no_std))]
 pub(super) fn markdown_spans(text: &str) -> Vec<crate::MarkdownSpan> {
+    use exact_markdown::Role;
     let mut at = 0u32;
     let mut spans: Vec<crate::MarkdownSpan> = Vec::new();
     for piece in exact_markdown::pieces(text) {
         let len = piece.text.encode_utf16().count() as u32;
+        // A link atom's destination rides its atom, not the piece.
+        let href = if piece.href.is_empty() {
+            piece.atom.as_ref().map_or("", |atom| atom.href.as_str())
+        } else {
+            &piece.href
+        };
         let span = crate::MarkdownSpan {
             start: at,
             end: at + len,
             code: piece.inline_code,
             bold: piece.weight >= 600,
             italic: piece.italic,
-            link: piece.role == exact_markdown::Role::Link || !piece.href.is_empty(),
+            link: piece.role == Role::Link || !href.is_empty(),
+            strike: piece.strike,
+            mono: piece.mono,
+            quote: piece.role == Role::Quote,
+            marker: piece.role == Role::Marker,
+            scale: piece.scale,
+            href: href.into(),
         };
         at += len;
-        if len == 0 || !(span.code || span.bold || span.italic || span.link) {
+        let styled = span.code
+            || span.bold
+            || span.italic
+            || span.link
+            || span.strike
+            || span.mono
+            || span.quote
+            || span.marker
+            || span.scale != 1.;
+        if len == 0 || !styled {
             continue;
         }
         match spans.last_mut() {
             Some(last)
                 if last.end == span.start
-                    && (last.code, last.bold, last.italic, last.link)
-                        == (span.code, span.bold, span.italic, span.link) =>
+                    && (
+                        last.code,
+                        last.bold,
+                        last.italic,
+                        last.link,
+                        last.strike,
+                        last.mono,
+                        last.quote,
+                        last.marker,
+                        last.scale,
+                        &*last.href,
+                    ) == (
+                        span.code,
+                        span.bold,
+                        span.italic,
+                        span.link,
+                        span.strike,
+                        span.mono,
+                        span.quote,
+                        span.marker,
+                        span.scale,
+                        &*span.href,
+                    ) =>
             {
                 last.end = span.end;
             }

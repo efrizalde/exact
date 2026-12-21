@@ -1003,10 +1003,11 @@ pub(super) fn measure_points<const SELECT: u32>(
             &single_run
         } else if r.runs.is_empty() {
             // Styled spans measure in the face they paint in (fork
-            // slice, koko-windows-host): inline code in the mono
-            // face at the reader's scale, bold at 700, italic
-            // slanted; a link alone keeps the paragraph face, and
-            // so does the rest.
+            // slice, koko-windows-host): a heading at its scale,
+            // code in the mono face at the reader's scale, bold at
+            // 700, italic slanted; strike, quote, marker, and link
+            // spans keep the paragraph face, as does the rest, so
+            // their paint-only styling cannot move a wrap.
             let displayed = crate::carried::markdown_text(r.text);
             let byte_at = |units: u32| {
                 let mut at = 0u32;
@@ -1033,18 +1034,14 @@ pub(super) fn measure_points<const SELECT: u32>(
                 parts.push(TextRun::new(
                     hyphens.shown(alloc::borrow::Cow::Owned(text.into())),
                     TextStyle {
-                        font_size: if span.code {
-                            style.font_size * 0.92
-                        } else {
-                            style.font_size
-                        },
+                        font_size: style.font_size * span.scale,
                         font_weight: if span.bold { 700 } else { style.font_weight },
                         font_style: if span.italic {
                             FontStyle::from_wire(1).unwrap_or(style.font_style)
                         } else {
                             style.font_style
                         },
-                        font_family: if span.code { 6 } else { style.font_family },
+                        font_family: if span.mono { 6 } else { style.font_family },
                         ..style
                     },
                 ));
