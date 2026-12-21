@@ -93,6 +93,7 @@ impl Label {
             family: 0,
             line_height: None,
             spacing: 0.,
+            leading: 0.,
             clamp: 0,
         }
     }
