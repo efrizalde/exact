@@ -1384,13 +1384,21 @@ mod tests {
             .unwrap();
         unsafe {
             let mut range = DWRITE_TEXT_RANGE::default();
-            let size = layout.GetFontSize(0, &mut range).unwrap();
+            let mut size = 0f32;
+            layout
+                .GetFontSize(0, &mut size, Some(&mut range))
+                .unwrap();
             assert!((size - 22.4).abs() < 0.01, "heading size {size}");
             assert_eq!((range.startPosition, range.length), (0, 6));
-            assert!(!layout.GetStrikethrough(0, &mut range).unwrap().as_bool());
-            assert!(layout.GetStrikethrough(6, &mut range).unwrap().as_bool());
+            let struck_at = |at: u32, range: &mut DWRITE_TEXT_RANGE| {
+                let mut has = windows::core::BOOL(0);
+                layout.GetStrikethrough(at, &mut has, Some(range)).unwrap();
+                has.as_bool()
+            };
+            assert!(!struck_at(0, &mut range));
+            assert!(struck_at(6, &mut range));
             assert_eq!((range.startPosition, range.length), (6, 4));
-            assert!(!layout.GetStrikethrough(11, &mut range).unwrap().as_bool());
+            assert!(!struck_at(11, &mut range));
             // The heading line stands taller than a body line.
             let mut metrics = DWRITE_TEXT_METRICS::default();
             layout.GetMetrics(&mut metrics).unwrap();
